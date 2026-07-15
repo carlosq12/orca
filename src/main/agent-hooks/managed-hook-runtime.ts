@@ -9,15 +9,11 @@ import {
   readManagedHookHostIdentity,
   scopeManagedHookHostIdentity
 } from './managed-hook-owner-identity'
+import type { AgentHookInstallManagedHooksResult } from '../../shared/agent-hook-relay'
 
 const execFileAsync = promisify(execFile)
 const GROK_HOME_MAX_LENGTH = 4096
 const GROK_HOME_PROBE_TIMEOUT_MS = 8_000
-
-export type ManagedHookInstallSummary = {
-  installers: number
-  errors: number
-}
 
 function defaultGrokHome(home: string): string {
   return `${home.replace(/\/+$/, '') || home}/.grok`
@@ -75,7 +71,7 @@ export async function resolveRelayGrokHome(home: string, signal?: AbortSignal): 
 export async function installManagedHooks(options?: {
   signal?: AbortSignal
   hostKeyFingerprint?: string
-}): Promise<ManagedHookInstallSummary> {
+}): Promise<AgentHookInstallManagedHooksResult> {
   options?.signal?.throwIfAborted()
   const home = homedir()
   const grokHomeDir = await resolveRelayGrokHome(home, options?.signal)
@@ -97,8 +93,10 @@ export async function installManagedHooks(options?: {
         }
       )
       return {
+        home,
         installers: results.length,
-        errors: results.filter((result) => result.state === 'error').length
+        errors: results.filter((result) => result.state === 'error').length,
+        statuses: results
       }
     },
     hostIdentity
