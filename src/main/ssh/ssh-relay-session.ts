@@ -516,7 +516,7 @@ export class SshRelaySession {
       return false
     }
 
-    await this.installManagedHooksOnRemote(mux)
+    await this.installManagedHooksOnRemote(mux, shouldContinue)
     if (shouldContinue && !shouldContinue()) {
       return false
     }
@@ -599,13 +599,17 @@ export class SshRelaySession {
   }
 
   // Why: hooks must exist before PTY spawn; relay-local work keeps all managed installs to one SSH round trip.
-  private async installManagedHooksOnRemote(mux: SshChannelMultiplexer): Promise<void> {
+  private async installManagedHooksOnRemote(
+    mux: SshChannelMultiplexer,
+    shouldContinue?: () => boolean
+  ): Promise<void> {
     if (!isRemoteAgentHooksEnabled() || !this.areAgentStatusHooksEnabled()) {
       this.recordAgentHookInstallReport(
         this.remoteCliBridgeEnv?.remoteHome ?? null,
         'skipped',
         'agent status hooks are disabled',
-        []
+        [],
+        shouldContinue
       )
       return
     }
@@ -618,7 +622,8 @@ export class SshRelaySession {
         this.remoteCliBridgeEnv.remoteHome,
         'skipped',
         'managed hook installers do not support Windows remotes',
-        []
+        [],
+        shouldContinue
       )
       return
     }
@@ -645,7 +650,8 @@ export class SshRelaySession {
         incomplete.length === 0
           ? null
           : `${incomplete.length} agent hook install(s) incomplete on the remote host`,
-        result.statuses
+        result.statuses,
+        shouldContinue
       )
     } catch (error) {
       // Why: teardown routinely cancels this best-effort request; only warn for
@@ -663,7 +669,8 @@ export class SshRelaySession {
           code === -32601
             ? 'remote relay does not support managed hook status details'
             : 'remote hook install was interrupted',
-          []
+          [],
+          shouldContinue
         )
         return
       }
@@ -675,7 +682,8 @@ export class SshRelaySession {
         this.remoteCliBridgeEnv?.remoteHome ?? null,
         'error',
         detail,
-        []
+        [],
+        shouldContinue
       )
     }
   }
@@ -684,8 +692,13 @@ export class SshRelaySession {
     remoteHome: string | null,
     state: RemoteAgentHookInstallReport['state'],
     detail: string | null,
-    statuses: RemoteAgentHookInstallReport['statuses']
+    statuses: RemoteAgentHookInstallReport['statuses'],
+    shouldContinue?: () => boolean
   ): void {
+    // Why: an aborted reconnect may finish late; only its current owner may replace host status.
+    if (shouldContinue && !shouldContinue()) {
+      return
+    }
     this.agentHookInstallReport = {
       targetId: this.targetId,
       remoteHome,
