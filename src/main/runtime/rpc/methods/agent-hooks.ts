@@ -4,9 +4,7 @@ import { defineMethod, type RpcMethod } from '../core'
 
 export const AGENT_HOOK_METHODS: RpcMethod[] = [
   defineMethod({
-    // Why: hooks on SSH remotes are installed host-side, so only the running
-    // runtime can answer where they actually landed. The CLI's offline check
-    // of local files reported `installed` for hosts it never inspected (#8711).
+    // Why: only the runtime owns SSH sessions and can report where their hooks landed (#8711).
     name: 'agentHooks.status',
     params: null,
     handler: () => ({
