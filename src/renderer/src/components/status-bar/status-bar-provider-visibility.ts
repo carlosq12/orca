@@ -8,10 +8,8 @@ export type UsageProviderSettings = Pick<
   | 'opencodeSessionCookie'
   | 'geminiCliOAuthEnabled'
 > & {
-  // Why: legacy checked-item signal; no longer durable alone (auth-on-disk is).
-  antigravityUsageConfigured: boolean
   // Why: main probes Windows Credential Manager `gemini:antigravity` each fetch.
-  antigravityAuthConfigured?: boolean
+  antigravityAuthConfigured: boolean
   // Why: MiniMax/Grok sign-in live on disk, not in settings; main sets these each poll.
   minimaxCookieConfigured: boolean
   grokAuthConfigured: boolean
@@ -96,8 +94,7 @@ export function hasUsageProviderSettingsForProvider(
     return Boolean(settings.opencodeSessionCookie?.trim())
   }
   if (providerId === 'antigravity') {
-    // Why: quota comes from Windows Credential Manager, not PATH. Only auth-on-disk
-    // is durable — a checked item alone would pin a permanent "--" bar.
+    // Why: only auth-on-disk is durable; a checked item alone would pin a permanent "--" bar.
     return settings.antigravityAuthConfigured === true
   }
   if (providerId === 'minimax') {

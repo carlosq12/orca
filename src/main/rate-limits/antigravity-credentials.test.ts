@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  isAntigravityTokenExpired,
   parseAntigravityCredentialBlob,
   readAntigravityCredentials
 } from './antigravity-credentials'
@@ -19,30 +18,19 @@ describe('parseAntigravityCredentialBlob', () => {
     )
     expect(creds).toEqual({
       accessToken: 'ya29.access',
-      refreshToken: '1//refresh',
-      expiry: '2026-07-18T12:00:00Z'
+      refreshToken: '1//refresh'
     })
   })
 
   it('rejects invalid blobs', () => {
     expect(parseAntigravityCredentialBlob('not-json')).toBeNull()
     expect(parseAntigravityCredentialBlob('{}')).toBeNull()
+  })
+
+  it('accepts a current access token when no refresh token is stored', () => {
     expect(
       parseAntigravityCredentialBlob(JSON.stringify({ token: { access_token: 'x' } }))
-    ).toBeNull()
-  })
-})
-
-describe('isAntigravityTokenExpired', () => {
-  it('treats missing and unparseable expiry as expired', () => {
-    expect(isAntigravityTokenExpired(null)).toBe(true)
-    expect(isAntigravityTokenExpired('not-a-date')).toBe(true)
-  })
-
-  it('applies a 15-minute skew', () => {
-    const now = Date.parse('2026-07-18T12:00:00.000Z')
-    expect(isAntigravityTokenExpired('2026-07-18T12:10:00.000Z', now)).toBe(true)
-    expect(isAntigravityTokenExpired('2026-07-18T12:20:00.000Z', now)).toBe(false)
+    ).toEqual({ accessToken: 'x', refreshToken: null })
   })
 })
 
@@ -60,5 +48,11 @@ describe('readAntigravityCredentials', () => {
     } finally {
       Object.defineProperty(process, 'platform', { value: original })
     }
+  })
+
+  it('honors cancellation before platform probing', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('stopped'))
+    await expect(readAntigravityCredentials(controller.signal)).rejects.toThrow('stopped')
   })
 })

@@ -7,9 +7,7 @@ import {
 } from './antigravity-api-client'
 import {
   hasAntigravityAuthConfigured,
-  isAntigravityTokenExpired,
   readAntigravityCredentials,
-  type AntigravityCredentials,
   type AntigravityCredentialsReadResult
 } from './antigravity-credentials'
 import { buildAntigravityRateLimitsFromQuota } from './antigravity-quota-aggregation'
@@ -47,51 +45,37 @@ function errored(error: string, extras?: Partial<ProviderRateLimits>): ProviderR
   }
 }
 
-async function resolveAccessToken(
-  credentials: AntigravityCredentials
-): Promise<{ accessToken: string; refreshed: boolean } | { error: string }> {
-  let accessToken = credentials.accessToken
-  let refreshed = false
-  if (isAntigravityTokenExpired(credentials.expiry)) {
-    const fresh = await refreshAntigravityAccessToken(credentials.refreshToken)
-    if (fresh) {
-      accessToken = fresh
-      refreshed = true
-    }
-    // Why: still try stored access_token if refresh is unavailable (no client env).
-  }
-  if (!accessToken) {
-    return { error: 'Antigravity access token missing' }
-  }
-  return { accessToken, refreshed }
-}
-
 async function syncQuota(
   accessToken: string,
-  projectId: string | null
+  projectId: string | null,
+  signal?: AbortSignal
 ): Promise<ProviderRateLimits | { unauthorized: true } | { error: string }> {
-  const summary = await fetchAntigravityQuotaSummary(accessToken, projectId)
-  const modelsResult = await fetchAntigravityModels(accessToken, projectId)
-  if ('errorStatus' in modelsResult) {
-    if (modelsResult.errorStatus === 401) {
-      return { unauthorized: true }
-    }
-    // Models failure is hard when summary is also missing.
-    if (!summary) {
-      return { error: `Antigravity quota API failed (HTTP ${modelsResult.errorStatus})` }
-    }
-    return buildAntigravityRateLimitsFromQuota({ summary, models: null })
+  const [summaryResult, modelsResult] = await Promise.all([
+    fetchAntigravityQuotaSummary(accessToken, projectId, signal),
+    fetchAntigravityModels(accessToken, projectId, signal)
+  ])
+  const summaryError = 'errorStatus' in summaryResult ? summaryResult.errorStatus : null
+  const modelsError = 'errorStatus' in modelsResult ? modelsResult.errorStatus : null
+  if (summaryError === 401 || modelsError === 401) {
+    return { unauthorized: true }
+  }
+  if (summaryError !== null && modelsError !== null) {
+    return { error: `Antigravity quota API failed (HTTP ${summaryError || modelsError})` }
   }
   return buildAntigravityRateLimitsFromQuota({
-    summary,
-    models: modelsResult
+    summary: 'errorStatus' in summaryResult ? null : summaryResult,
+    models: 'errorStatus' in modelsResult ? null : modelsResult
   })
 }
 
 export async function fetchAntigravityRateLimits(options?: {
   credentialsReadResult?: AntigravityCredentialsReadResult
+  signal?: AbortSignal
 }): Promise<ProviderRateLimits> {
-  const credRead = options?.credentialsReadResult ?? (await readAntigravityCredentials())
+  const signal = options?.signal
+  signal?.throwIfAborted()
+  const credRead = options?.credentialsReadResult ?? (await readAntigravityCredentials(signal))
+  signal?.throwIfAborted()
 
   if (credRead.status === 'unsupported') {
     return unavailable(
@@ -106,22 +90,13 @@ export async function fetchAntigravityRateLimits(options?: {
   }
 
   try {
-    const tokenResult = await resolveAccessToken(credRead.credentials)
-    if ('error' in tokenResult) {
-      return errored(tokenResult.error, {
-        usageMetadata: {
-          failureKind: 'missing-credentials',
-          credentialSource: 'windows-credential-manager'
-        }
-      })
-    }
-
-    let accessToken = tokenResult.accessToken
-    let { projectId } = await fetchAntigravityCodeAssist(accessToken)
-    let result = await syncQuota(accessToken, projectId)
+    let accessToken = credRead.credentials.accessToken
+    let { projectId } = await fetchAntigravityCodeAssist(accessToken, signal)
+    let result = await syncQuota(accessToken, projectId, signal)
 
     if ('unauthorized' in result && result.unauthorized) {
-      const fresh = await refreshAntigravityAccessToken(credRead.credentials.refreshToken)
+      const { refreshToken } = credRead.credentials
+      const fresh = refreshToken ? await refreshAntigravityAccessToken(refreshToken, signal) : null
       if (!fresh) {
         return errored('Antigravity token refresh failed — sign in to Antigravity again', {
           usageMetadata: {
@@ -131,16 +106,17 @@ export async function fetchAntigravityRateLimits(options?: {
         })
       }
       accessToken = fresh
-      ;({ projectId } = await fetchAntigravityCodeAssist(accessToken))
-      result = await syncQuota(accessToken, projectId)
-      if ('unauthorized' in result && result.unauthorized) {
-        return errored('Antigravity quota API unauthorized after refresh', {
-          usageMetadata: {
-            failureKind: 'stale-token',
-            credentialSource: 'windows-credential-manager'
-          }
-        })
-      }
+      ;({ projectId } = await fetchAntigravityCodeAssist(accessToken, signal))
+      result = await syncQuota(accessToken, projectId, signal)
+    }
+
+    if ('unauthorized' in result) {
+      return errored('Antigravity quota API unauthorized after refresh', {
+        usageMetadata: {
+          failureKind: 'stale-token',
+          credentialSource: 'windows-credential-manager'
+        }
+      })
     }
 
     if ('error' in result && !('status' in result)) {
@@ -152,8 +128,11 @@ export async function fetchAntigravityRateLimits(options?: {
       })
     }
 
-    return result as ProviderRateLimits
+    return result
   } catch (err) {
+    if (signal?.aborted) {
+      throw signal.reason
+    }
     return errored(err instanceof Error ? err.message : 'Unknown Antigravity usage error', {
       usageMetadata: {
         failureKind: 'network',

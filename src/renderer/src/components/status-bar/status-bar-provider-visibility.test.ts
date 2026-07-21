@@ -70,7 +70,7 @@ function usageSettings(overrides: Partial<UsageProviderSettings> = {}): UsagePro
     claudeManagedAccounts: [],
     opencodeSessionCookie: '',
     geminiCliOAuthEnabled: false,
-    antigravityUsageConfigured: false,
+    antigravityAuthConfigured: false,
     minimaxCookieConfigured: false,
     grokAuthConfigured: false,
     ...overrides
@@ -120,10 +120,6 @@ describe('hasUsageProviderSettings', () => {
     expect(
       hasUsageProviderSettings(usageSettings({ opencodeSessionCookie: ' session=abc ' }))
     ).toBe(true)
-    // Why: checked item alone is not durable; Credential Manager auth is.
-    expect(hasUsageProviderSettings(usageSettings({ antigravityUsageConfigured: true }))).toBe(
-      false
-    )
     expect(hasUsageProviderSettings(usageSettings({ antigravityAuthConfigured: true }))).toBe(true)
     expect(hasUsageProviderSettings(usageSettings({ minimaxCookieConfigured: true }))).toBe(true)
     expect(hasUsageProviderSettings(usageSettings({ grokAuthConfigured: true }))).toBe(true)
@@ -159,13 +155,7 @@ describe('hasUsageProviderSettingsForProvider', () => {
     expect(hasUsageProviderSettingsForProvider('grok', usageSettings())).toBe(false)
   })
 
-  it('treats only Antigravity auth-on-disk as durable (not checked item / Gemini OAuth)', () => {
-    expect(
-      hasUsageProviderSettingsForProvider(
-        'antigravity',
-        usageSettings({ antigravityUsageConfigured: true })
-      )
-    ).toBe(false)
+  it('treats only Antigravity auth-on-disk as durable', () => {
     expect(
       hasUsageProviderSettingsForProvider(
         'antigravity',
@@ -315,13 +305,7 @@ describe('getVisibleUsageProvider', () => {
   })
 
   it('keeps Antigravity visible while pending only when auth is on disk', () => {
-    expect(
-      getVisibleUsageProvider(
-        'antigravity',
-        null,
-        usageSettings({ antigravityUsageConfigured: true })
-      )
-    ).toBe(null)
+    expect(getVisibleUsageProvider('antigravity', null, usageSettings())).toBe(null)
     expect(
       getVisibleUsageProvider(
         'antigravity',
@@ -340,7 +324,7 @@ describe('getVisibleUsageProvider', () => {
           provider: 'antigravity',
           error: 'Antigravity login not found — sign in to Antigravity first'
         }),
-        usageSettings({ antigravityUsageConfigured: true })
+        usageSettings()
       )
     ).toBe(null)
   })

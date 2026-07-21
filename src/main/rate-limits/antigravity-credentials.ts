@@ -5,8 +5,7 @@ const execFileAsync = promisify(execFile)
 
 export type AntigravityCredentials = {
   accessToken: string
-  refreshToken: string
-  expiry: string | null
+  refreshToken: string | null
 }
 
 export type AntigravityCredentialsReadResult =
@@ -15,10 +14,7 @@ export type AntigravityCredentialsReadResult =
   | { status: 'error'; error: string }
   | { status: 'ok'; credentials: AntigravityCredentials }
 
-const STALE_SKEW_MS = 15 * 60 * 1000
-
-// Why: Antigravity 4.x stores OAuth as JSON under Windows Credential Manager
-// target `gemini:antigravity` (same as Token-Anxiety-Dashboard / Antigravity-Manager).
+// Why: current Windows installs store OAuth JSON under this Credential Manager target.
 export function parseAntigravityCredentialBlob(text: string): AntigravityCredentials | null {
   let json: unknown
   try {
@@ -35,30 +31,13 @@ export function parseAntigravityCredentialBlob(text: string): AntigravityCredent
   }
   const accessToken = (token as { access_token?: unknown }).access_token
   const refreshToken = (token as { refresh_token?: unknown }).refresh_token
-  const expiry = (token as { expiry?: unknown }).expiry
   if (typeof accessToken !== 'string' || accessToken.length === 0) {
-    return null
-  }
-  if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
     return null
   }
   return {
     accessToken,
-    refreshToken,
-    expiry: typeof expiry === 'string' ? expiry : null
+    refreshToken: typeof refreshToken === 'string' && refreshToken.length > 0 ? refreshToken : null
   }
-}
-
-// Why: treat missing/unparseable expiry or within 15 minutes of now as stale (TAD).
-export function isAntigravityTokenExpired(expiry: string | null, nowMs = Date.now()): boolean {
-  if (!expiry) {
-    return true
-  }
-  const expiresAt = Date.parse(expiry)
-  if (!Number.isFinite(expiresAt)) {
-    return true
-  }
-  return nowMs + STALE_SKEW_MS >= expiresAt
 }
 
 function buildCredReadPowerShell(): string {
@@ -100,7 +79,7 @@ function buildCredReadPowerShell(): string {
   ].join('\n')
 }
 
-async function readWindowsCredentialBlob(): Promise<string | null> {
+async function readWindowsCredentialBlob(signal?: AbortSignal): Promise<string | null> {
   const script = buildCredReadPowerShell()
   try {
     const { stdout } = await execFileAsync(
@@ -110,12 +89,16 @@ async function readWindowsCredentialBlob(): Promise<string | null> {
         encoding: 'utf-8',
         windowsHide: true,
         timeout: 10_000,
-        maxBuffer: 2 * 1024 * 1024
+        maxBuffer: 2 * 1024 * 1024,
+        signal
       }
     )
     const text = typeof stdout === 'string' ? stdout.trim() : ''
     return text.length > 0 ? text : null
   } catch (err) {
+    if (signal?.aborted) {
+      throw signal.reason
+    }
     const code =
       err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined
     // exit 2 = no credential entry
@@ -126,13 +109,17 @@ async function readWindowsCredentialBlob(): Promise<string | null> {
   }
 }
 
-export async function readAntigravityCredentials(): Promise<AntigravityCredentialsReadResult> {
+export async function readAntigravityCredentials(
+  signal?: AbortSignal
+): Promise<AntigravityCredentialsReadResult> {
+  signal?.throwIfAborted()
   if (process.platform !== 'win32') {
-    // Why: TAD only implements Windows Credential Manager for Antigravity today.
+    // Why: this credential target is Windows-specific; other stores need separate readers.
     return { status: 'unsupported' }
   }
   try {
-    const blob = await readWindowsCredentialBlob()
+    const blob = await readWindowsCredentialBlob(signal)
+    signal?.throwIfAborted()
     if (!blob) {
       return { status: 'missing' }
     }
@@ -142,6 +129,9 @@ export async function readAntigravityCredentials(): Promise<AntigravityCredentia
     }
     return { status: 'ok', credentials }
   } catch {
+    if (signal?.aborted) {
+      throw signal.reason
+    }
     return { status: 'error', error: 'Unable to read Antigravity credentials' }
   }
 }

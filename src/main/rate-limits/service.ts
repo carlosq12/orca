@@ -23,7 +23,6 @@ import {
   probeAntigravityAuthConfigured
 } from './antigravity-usage-fetcher'
 import { readAntigravityCredentials } from './antigravity-credentials'
-import { mergeAntigravityWindows } from './antigravity-quota-aggregation'
 import { fetchKimiRateLimits } from './kimi-fetcher'
 import { fetchGrokRateLimits } from './grok-fetcher'
 import { readGrokAuthSession } from './grok-auth'
@@ -1324,8 +1323,8 @@ export class RateLimitService {
     // Why: getState() is hot (renderer pushes + mobile snapshots); keep Grok's sync auth-file probe on fetch cycles instead.
     const grokAuthReadResult = readGrokAuthSession()
     this.grokAuthConfigured = grokAuthReadResult.status === 'ok'
-    const antigravityAuthReadResult = await readAntigravityCredentials()
-    this.antigravityAuthConfigured = probeAntigravityAuthConfigured(antigravityAuthReadResult)
+    // Why: credential lookup may spawn PowerShell on Windows, so start it without delaying every provider.
+    const antigravityAuthReadPromise = readAntigravityCredentials(signal)
 
     // Discard stale data on config change — it belongs to a different session/workspace.
     const currentConfigHash = `${cookie}|${workspaceIdOverride}`
@@ -1371,41 +1370,43 @@ export class RateLimitService {
       (value) => ({ status: 'fulfilled', value }) as const,
       (reason) => ({ status: 'rejected', reason }) as const
     )
+    const antigravityResultPromise = antigravityAuthReadPromise
+      .then(async (credentialsReadResult) => {
+        signal.throwIfAborted()
+        const rateLimits = await fetchAntigravityRateLimits({ credentialsReadResult, signal })
+        return { credentialsReadResult, rateLimits }
+      })
+      .then(
+        (value) => ({ status: 'fulfilled', value }) as const,
+        (reason) => ({ status: 'rejected', reason }) as const
+      )
 
-    const [
-      claudeResult,
-      codexResult,
-      geminiResult,
-      antigravityResult,
-      opencodeGoResult,
-      kimiResult,
-      miniMaxResult
-    ] = await Promise.allSettled([
-      fetchClaudeRateLimits({
-        authPreparation: claudeAuthPreparation,
-        allowPtyFallback: this.shouldAllowClaudePtyFallback(claudeAuthPreparation),
-        allowUsagePanelSupplement: this.shouldAllowClaudeUsagePanelSupplement(),
-        networkProxySettings: this.networkProxySettingsResolver?.(),
-        signal
-      }),
-      missingWslCodexHome ??
-        fetchCodexRateLimits({
-          codexHomePath,
-          allowPtyFallback: this.shouldAllowCodexPtyFallback(),
+    const [claudeResult, codexResult, geminiResult, opencodeGoResult, kimiResult, miniMaxResult] =
+      await Promise.allSettled([
+        fetchClaudeRateLimits({
+          authPreparation: claudeAuthPreparation,
+          allowPtyFallback: this.shouldAllowClaudePtyFallback(claudeAuthPreparation),
+          allowUsagePanelSupplement: this.shouldAllowClaudeUsagePanelSupplement(),
+          networkProxySettings: this.networkProxySettingsResolver?.(),
           signal
         }),
-      fetchGeminiRateLimits(geminiCliOAuthEnabled),
-      fetchAntigravityRateLimits({ credentialsReadResult: antigravityAuthReadResult }),
-      fetchOpenCodeGoRateLimits(cookie, workspaceIdOverride || undefined),
-      fetchKimiRateLimits(),
-      miniMaxConfigResult.error
-        ? Promise.resolve(this.getMiniMaxCredentialError(miniMaxConfigResult.error))
-        : fetchMiniMaxRateLimits({
-            cookie: miniMaxCookie,
-            groupId: miniMaxGroupId,
-            models: miniMaxModels
-          })
-    ])
+        missingWslCodexHome ??
+          fetchCodexRateLimits({
+            codexHomePath,
+            allowPtyFallback: this.shouldAllowCodexPtyFallback(),
+            signal
+          }),
+        fetchGeminiRateLimits(geminiCliOAuthEnabled),
+        fetchOpenCodeGoRateLimits(cookie, workspaceIdOverride || undefined),
+        fetchKimiRateLimits(),
+        miniMaxConfigResult.error
+          ? Promise.resolve(this.getMiniMaxCredentialError(miniMaxConfigResult.error))
+          : fetchMiniMaxRateLimits({
+              cookie: miniMaxCookie,
+              groupId: miniMaxGroupId,
+              models: miniMaxModels
+            })
+      ])
 
     if (signal.aborted) {
       return
@@ -1449,24 +1450,6 @@ export class RateLimitService {
               geminiResult.reason instanceof Error ? geminiResult.reason.message : 'Unknown error',
             status: 'error'
           } satisfies ProviderRateLimits)
-
-    const antigravityRaw =
-      antigravityResult.status === 'fulfilled'
-        ? antigravityResult.value
-        : ({
-            provider: 'antigravity',
-            session: null,
-            weekly: null,
-            buckets: [],
-            updatedAt: Date.now(),
-            error:
-              antigravityResult.reason instanceof Error
-                ? antigravityResult.reason.message
-                : 'Unknown error',
-            status: 'error'
-          } satisfies ProviderRateLimits)
-    // Why: merge omitted exhausted windows so all four Antigravity bars stay visible (TAD).
-    const antigravity = mergeAntigravityWindows(antigravityRaw, previousState.antigravity)
 
     const opencodeGo =
       opencodeGoResult.status === 'fulfilled'
@@ -1534,7 +1517,6 @@ export class RateLimitService {
       this.trackActiveFailureStreak('codex', codex)
     }
     this.trackActiveFailureStreak('gemini', gemini)
-    this.trackActiveFailureStreak('antigravity', antigravity)
     if (shouldApplyOpencode) {
       this.trackActiveFailureStreak('opencode-go', opencodeGo)
     }
@@ -1559,7 +1541,6 @@ export class RateLimitService {
           : this.applyStalePolicy(opencodeGo, previousState.opencodeGo)
         : this.state.opencodeGo,
       kimi: this.applyStalePolicy(kimi, previousState.kimi),
-      antigravity: this.applyStalePolicy(antigravity, previousState.antigravity),
       minimax: shouldApplyMiniMax
         ? miniMaxConfigChanged
           ? miniMax
@@ -1567,10 +1548,31 @@ export class RateLimitService {
         : this.state.minimax
     })
 
-    const grokResult = await grokResultPromise
+    const [antigravityResult, grokResult] = await Promise.all([
+      antigravityResultPromise,
+      grokResultPromise
+    ])
     if (signal.aborted) {
       return
     }
+    this.antigravityAuthConfigured =
+      antigravityResult.status === 'fulfilled' &&
+      probeAntigravityAuthConfigured(antigravityResult.value.credentialsReadResult)
+    const antigravity =
+      antigravityResult.status === 'fulfilled'
+        ? antigravityResult.value.rateLimits
+        : ({
+            provider: 'antigravity',
+            session: null,
+            weekly: null,
+            buckets: [],
+            updatedAt: Date.now(),
+            error:
+              antigravityResult.reason instanceof Error
+                ? antigravityResult.reason.message
+                : 'Unknown error',
+            status: 'error'
+          } satisfies ProviderRateLimits)
     const grok =
       grokResult.status === 'fulfilled'
         ? grokResult.value
@@ -1582,9 +1584,11 @@ export class RateLimitService {
             error: grokResult.reason instanceof Error ? grokResult.reason.message : 'Unknown error',
             status: 'error'
           } satisfies ProviderRateLimits)
+    this.trackActiveFailureStreak('antigravity', antigravity)
     this.trackActiveFailureStreak('grok', grok)
     this.updateState({
       ...this.state,
+      antigravity: this.applyStalePolicy(antigravity, previousState.antigravity),
       grok: this.applyStalePolicy(grok, previousState.grok)
     })
   }

@@ -3,7 +3,6 @@ import {
   antigravityFamilyForGroup,
   antigravityWindowSlot,
   buildAntigravityRateLimitsFromQuota,
-  mergeAntigravityWindows,
   populateAntigravity5hFromModelsIfMissing,
   populateAntigravitySlotsFromSummary,
   remainingToUsedPercent,
@@ -11,7 +10,6 @@ import {
   antigravitySlotKey,
   type AntigravitySlotValue
 } from './antigravity-quota-aggregation'
-import type { ProviderRateLimits } from '../../shared/rate-limit-types'
 
 describe('antigravityFamilyForGroup', () => {
   it('classifies by displayName first', () => {
@@ -78,7 +76,6 @@ describe('populateAntigravitySlotsFromSummary', () => {
             {
               bucketId: 'gemini',
               window: 'weekly',
-              // Why: missing remainingFraction means exhausted (100% used).
               remainingFraction: null,
               resetTime: '2026-07-21T00:00:00Z'
             }
@@ -131,13 +128,13 @@ describe('populateAntigravitySlotsFromSummary', () => {
     })
 
     expect(limits.status).toBe('ok')
-    expect(limits.buckets?.map((b) => b.name)).toEqual(['Claude', 'Claude W', 'Gemini', 'Gemini W'])
+    expect(limits.buckets?.map((b) => b.name)).toEqual(['Claude', 'Claude W', 'Gemini'])
     expect(limits.buckets?.find((b) => b.name === 'Claude')?.usedPercent).toBe(32)
     expect(limits.buckets?.find((b) => b.name === 'Gemini')?.usedPercent).toBe(58)
-    expect(limits.buckets?.find((b) => b.name === 'Gemini W')?.usedPercent).toBe(100)
+    expect(limits.buckets?.find((b) => b.name === 'Gemini W')).toBeUndefined()
     // Session is the more constrained 5h window (Gemini 58% > Claude 32%).
     expect(limits.session?.usedPercent).toBe(58)
-    expect(limits.weekly?.usedPercent).toBe(100)
+    expect(limits.weekly?.usedPercent).toBe(18)
   })
 
   it('keeps the tighter remaining for duplicate family/window', () => {
@@ -179,143 +176,14 @@ describe('populateAntigravity5hFromModelsIfMissing', () => {
     })
     expect(slots.get(antigravitySlotKey('claude', '5h'))?.remaining).toBe(0.8)
   })
-})
-
-describe('mergeAntigravityWindows', () => {
-  it('restores missing windows from previous snapshot', () => {
-    const previous: ProviderRateLimits = {
-      provider: 'antigravity',
-      session: { usedPercent: 10, windowMinutes: 300, resetsAt: null, resetDescription: null },
-      weekly: null,
-      buckets: [
-        {
-          name: 'Claude',
-          usedPercent: 10,
-          windowMinutes: 300,
-          resetsAt: null,
-          resetDescription: null
-        },
-        {
-          name: 'Claude W',
-          usedPercent: 20,
-          windowMinutes: 10_080,
-          resetsAt: null,
-          resetDescription: null
-        },
-        {
-          name: 'Gemini',
-          usedPercent: 30,
-          windowMinutes: 300,
-          resetsAt: null,
-          resetDescription: null
-        },
-        {
-          name: 'Gemini W',
-          usedPercent: 40,
-          windowMinutes: 10_080,
-          resetsAt: null,
-          resetDescription: null
-        }
-      ],
-      updatedAt: 1,
-      error: null,
-      status: 'ok'
-    }
-
-    const next = buildAntigravityRateLimitsFromQuota({
-      summary: {
-        groups: [
-          {
-            displayName: 'Claude',
-            buckets: [
-              {
-                bucketId: 'claude',
-                window: '5h',
-                remainingFraction: 0.5,
-                resetTime: '2026-07-18T12:00:00Z'
-              }
-            ]
-          }
-        ]
-      },
-      models: null,
-      updatedAt: 2
+  it('skips metadata-only models instead of reporting exhausted quota', () => {
+    const slots = new Map()
+    populateAntigravity5hFromModelsIfMissing(slots, {
+      models: {
+        'claude-sonnet': {},
+        'gemini-pro': { quotaInfo: { remainingFraction: null } }
+      }
     })
-
-    const merged = mergeAntigravityWindows(next, previous)
-    expect(merged.buckets?.map((b) => b.name)).toEqual(['Claude', 'Claude W', 'Gemini', 'Gemini W'])
-    expect(merged.buckets?.find((b) => b.name === 'Claude')?.usedPercent).toBe(50)
-    expect(merged.buckets?.find((b) => b.name === 'Claude W')?.usedPercent).toBe(20)
-    expect(merged.buckets?.find((b) => b.name === 'Gemini')?.usedPercent).toBe(30)
-  })
-
-  it('does not invent 100% bars for slots never seen before', () => {
-    const previous: ProviderRateLimits = {
-      provider: 'antigravity',
-      session: null,
-      weekly: null,
-      buckets: [
-        {
-          name: 'Claude',
-          usedPercent: 5,
-          windowMinutes: 300,
-          resetsAt: null,
-          resetDescription: null
-        }
-      ],
-      updatedAt: 1,
-      error: null,
-      status: 'ok'
-    }
-    const next: ProviderRateLimits = {
-      provider: 'antigravity',
-      session: {
-        usedPercent: 5,
-        windowMinutes: 300,
-        resetsAt: null,
-        resetDescription: null
-      },
-      weekly: null,
-      buckets: [
-        {
-          name: 'Claude',
-          usedPercent: 5,
-          windowMinutes: 300,
-          resetsAt: null,
-          resetDescription: null
-        }
-      ],
-      updatedAt: 2,
-      error: null,
-      status: 'ok'
-    }
-    const merged = mergeAntigravityWindows(next, previous)
-    // Why: only Claude was ever observed — do not fake Gemini/weekly at 100%.
-    expect(merged.buckets?.map((b) => b.name)).toEqual(['Claude'])
-  })
-
-  it('does not invent missing 5h when summary only has weekly and models failed', () => {
-    const next = buildAntigravityRateLimitsFromQuota({
-      summary: {
-        groups: [
-          {
-            displayName: 'Claude',
-            buckets: [
-              {
-                bucketId: 'claude',
-                window: 'weekly',
-                remainingFraction: 0.5,
-                resetTime: '2026-07-20T00:00:00Z'
-              }
-            ]
-          }
-        ]
-      },
-      models: null,
-      updatedAt: 2
-    })
-    const merged = mergeAntigravityWindows(next, null)
-    expect(merged.buckets?.map((b) => b.name)).toEqual(['Claude W'])
-    expect(merged.buckets?.some((b) => b.name === 'Claude' && b.usedPercent === 100)).toBe(false)
+    expect(slots.size).toBe(0)
   })
 })

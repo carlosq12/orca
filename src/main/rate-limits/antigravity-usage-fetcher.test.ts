@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { netFetchMock } = vi.hoisted(() => ({
   netFetchMock: vi.fn()
@@ -10,8 +10,7 @@ vi.mock('electron', () => ({
 
 vi.mock('./antigravity-credentials', () => ({
   readAntigravityCredentials: vi.fn(),
-  hasAntigravityAuthConfigured: (result: { status: string }) => result.status === 'ok',
-  isAntigravityTokenExpired: vi.fn(() => false)
+  hasAntigravityAuthConfigured: (result: { status: string }) => result.status === 'ok'
 }))
 
 import { fetchAntigravityRateLimits } from './antigravity-usage-fetcher'
@@ -21,6 +20,10 @@ describe('fetchAntigravityRateLimits', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     netFetchMock.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
   })
 
   it('returns unavailable when credentials are missing', async () => {
@@ -102,8 +105,7 @@ describe('fetchAntigravityRateLimits', () => {
         status: 'ok',
         credentials: {
           accessToken: 'ya29.test',
-          refreshToken: '1//refresh',
-          expiry: '2099-01-01T00:00:00Z'
+          refreshToken: '1//refresh'
         }
       }
     })
@@ -123,5 +125,86 @@ describe('fetchAntigravityRateLimits', () => {
     )
     expect(summaryCall).toBeDefined()
     expect(String(summaryCall![0])).toMatch(/cloudcode-pa/)
+  })
+
+  it('treats a quota-summary 401 as unauthorized even when models succeed', async () => {
+    vi.stubEnv('ANTIGRAVITY_CLIENT_ID', '')
+    vi.stubEnv('ANTIGRAVITY_CLIENT_SECRET', '')
+    netFetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('loadCodeAssist')) {
+        return { ok: true, json: async () => ({}) }
+      }
+      if (String(url).includes('retrieveUserQuotaSummary')) {
+        return { ok: false, status: 401 }
+      }
+      if (String(url).includes('fetchAvailableModels')) {
+        return { ok: true, json: async () => ({ models: {} }) }
+      }
+      return { ok: false, status: 404 }
+    })
+
+    const result = await fetchAntigravityRateLimits({
+      credentialsReadResult: {
+        status: 'ok',
+        credentials: { accessToken: 'stale', refreshToken: 'refresh' }
+      }
+    })
+
+    expect(result.status).toBe('error')
+    expect(result.usageMetadata?.failureKind).toBe('stale-token')
+  })
+
+  it('keeps valid summary quota when the optional models fallback fails', async () => {
+    netFetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('loadCodeAssist')) {
+        return { ok: true, json: async () => ({}) }
+      }
+      if (String(url).includes('retrieveUserQuotaSummary')) {
+        return {
+          ok: true,
+          json: async () => ({
+            groups: [
+              {
+                displayName: 'Claude',
+                buckets: [{ window: '5h', remainingFraction: 0.6 }]
+              }
+            ]
+          })
+        }
+      }
+      return { ok: false, status: 503 }
+    })
+
+    const result = await fetchAntigravityRateLimits({
+      credentialsReadResult: {
+        status: 'ok',
+        credentials: { accessToken: 'token', refreshToken: null }
+      }
+    })
+
+    expect(result.status).toBe('ok')
+    expect(result.buckets).toEqual([
+      expect.objectContaining({ name: 'Claude', usedPercent: 40, windowMinutes: 300 })
+    ])
+  })
+
+  it('aborts in-flight quota requests', async () => {
+    const controller = new AbortController()
+    netFetchMock.mockImplementation((_url: string, init: RequestInit) => {
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+      })
+    })
+
+    const fetchPromise = fetchAntigravityRateLimits({
+      credentialsReadResult: {
+        status: 'ok',
+        credentials: { accessToken: 'token', refreshToken: null }
+      },
+      signal: controller.signal
+    })
+    controller.abort(new Error('stopped'))
+
+    await expect(fetchPromise).rejects.toThrow('stopped')
   })
 })

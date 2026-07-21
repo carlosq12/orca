@@ -1574,8 +1574,7 @@ describe('RateLimitService', () => {
       status: 'ok',
       credentials: {
         accessToken: 'a',
-        refreshToken: 'r',
-        expiry: '2099-01-01T00:00:00Z'
+        refreshToken: 'r'
       }
     })
 
@@ -1593,7 +1592,10 @@ describe('RateLimitService', () => {
       'Gemini W'
     ])
     expect(state.antigravityAuthConfigured).toBe(true)
-    expect(fetchAntigravityRateLimits).toHaveBeenCalled()
+    expect(fetchAntigravityRateLimits).toHaveBeenCalledWith({
+      credentialsReadResult: expect.objectContaining({ status: 'ok' }),
+      signal: expect.any(AbortSignal)
+    })
   })
 
   it('discards stale data when a provider becomes unavailable', async () => {

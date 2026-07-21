@@ -58,7 +58,7 @@ export function antigravitySlotKey(
   return `${family}:${slot}`
 }
 
-// Why: group displayName is authoritative; bucketId is fallback (Antigravity-Manager / TAD).
+// Why: the group label is authoritative; older responses may only identify the family in bucketId.
 export function antigravityFamilyForGroup(
   groupName: string,
   bucketId: string
@@ -136,8 +136,11 @@ export function populateAntigravitySlotsFromSummary(
       if (!slot) {
         continue
       }
-      // Why: missing remainingFraction means the pool is exhausted (TAD v1.2.1).
-      const remaining = typeof bucket.remainingFraction === 'number' ? bucket.remainingFraction : 0
+      // Why: metadata-only buckets do not prove exhaustion and must not become a false 100% bar.
+      if (typeof bucket.remainingFraction !== 'number') {
+        continue
+      }
+      const remaining = bucket.remainingFraction
       const reset = bucket.resetTime ?? ''
       upsertAntigravitySlot(slots, family, slot, remaining, reset)
     }
@@ -161,8 +164,10 @@ export function populateAntigravity5hFromModelsIfMissing(
       continue
     }
     const qi = info.quotaInfo
-    const remaining =
-      typeof qi?.remainingFraction === 'number' ? Math.min(1, Math.max(0, qi.remainingFraction)) : 0
+    if (typeof qi?.remainingFraction !== 'number') {
+      continue
+    }
+    const remaining = Math.min(1, Math.max(0, qi.remainingFraction))
     const reset = qi?.resetTime ?? ''
     const target = family === 'claude' ? claude : gemini
     if (!target || remaining < target.remaining) {
@@ -262,64 +267,6 @@ export function buildAntigravityRateLimitsFromQuota(input: {
     usageMetadata: {
       source: 'oauth',
       credentialSource: 'windows-credential-manager'
-    }
-  }
-}
-
-// Why: when the API omits a window that we previously showed, restore the prior
-// bar so the chip does not flap. Unlike TAD we do NOT invent 100% placeholders
-// for never-seen slots — that mixed real weekly with fake exhausted 5h when
-// models fallback failed after a weekly-only summary.
-export function mergeAntigravityWindows(
-  next: ProviderRateLimits,
-  previous: ProviderRateLimits | null | undefined
-): ProviderRateLimits {
-  if (next.provider !== 'antigravity') {
-    return next
-  }
-  if (next.status !== 'ok' && next.status !== 'error') {
-    return next
-  }
-
-  const nextBuckets = next.buckets ?? []
-  // Why: only merge when we already have named family windows. A session-only
-  // snapshot (tests / partial shapes) must not invent family bars.
-  if (nextBuckets.length === 0) {
-    return next
-  }
-
-  const byName = new Map(nextBuckets.map((b) => [b.name, b]))
-  let restored = false
-  for (const entry of ANTIGRAVITY_BUCKET_ORDER) {
-    if (byName.has(entry.name)) {
-      continue
-    }
-    const prevBucket = previous?.buckets?.find((b) => b.name === entry.name)
-    if (prevBucket) {
-      byName.set(entry.name, prevBucket)
-      restored = true
-    }
-  }
-
-  if (!restored) {
-    return next
-  }
-
-  const buckets = ANTIGRAVITY_BUCKET_ORDER.map((entry) => byName.get(entry.name)).filter(
-    (b): b is RateLimitBucket => b != null
-  )
-  const { session, weekly } = deriveAntigravitySessionWeekly(buckets)
-  return {
-    ...next,
-    session,
-    weekly,
-    buckets,
-    error: next.error,
-    status: buckets.length > 0 ? 'ok' : next.status,
-    usageMetadata: {
-      ...next.usageMetadata,
-      // Why: restored bars are last-known values, not a fresh official sample.
-      lastSuccessfulSource: previous?.usageMetadata?.source ?? next.usageMetadata?.source
     }
   }
 }

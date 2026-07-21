@@ -42,6 +42,7 @@ describe('ui-locale', () => {
   it('maps Traditional Chinese tags to zh-TW', () => {
     expect(normalizeSupportedUiLocale('zh-TW')).toBe('zh-TW')
     expect(normalizeSupportedUiLocale('zh-HK')).toBe('zh-TW')
+    expect(normalizeSupportedUiLocale('zh-MO')).toBe('zh-TW')
     expect(normalizeSupportedUiLocale('zh-Hant')).toBe('zh-TW')
   })
 

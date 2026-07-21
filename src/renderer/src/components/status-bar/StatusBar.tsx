@@ -2067,20 +2067,9 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
 
   const { claude, codex, gemini, opencodeGo, kimi, antigravity, minimax, grok } = rateLimits
 
-  // Why: a provider earns a bar from either a usable live snapshot or durable
-  // setup in Settings. The durable path keeps account switchers visible while
-  // usage snapshots hydrate, fail, or temporarily report unavailable.
-  // Detection-gating (see status-bar-agent-gating) additionally hides per-CLI
-  // bars when the agent isn't installed on PATH.
-  // Why: kept for settings shape compatibility; durable visibility uses
-  // antigravityAuthConfigured (Credential Manager), not the checked item alone.
-  const antigravityUsageConfigured =
-    statusBarItems.includes('antigravity') &&
-    isStatusBarItemAvailable('antigravity', detectedAgentIds)
   // Why: thread non-GlobalSettings durability flags so bars stay visible across reloads and snapshot refreshes.
   const usageSettings = {
     ...settings,
-    antigravityUsageConfigured,
     antigravityAuthConfigured: rateLimits.antigravityAuthConfigured,
     minimaxCookieConfigured: rateLimits.minimaxCookieConfigured,
     grokAuthConfigured: rateLimits.grokAuthConfigured
@@ -2111,8 +2100,7 @@ function StatusBarInner({ floatingTerminalOpen }: StatusBarProps): React.JSX.Ele
   // Why: Antigravity usage is Credential Manager auth, not PATH — same as MiniMax.
   // CLI detection still gates the settings toggle, not the usage meter itself.
   const showAntigravity = visibleAntigravity !== null && statusBarItems.includes('antigravity')
-  // Why: MiniMax is a cookie-auth provider, not a CLI on PATH, so detection-gating
-  // doesn't apply (same rationale as OpenCode Go below).
+  // Why: MiniMax is cookie-auth rather than a CLI, so PATH detection does not apply.
   const showMiniMax = visibleMiniMax !== null && statusBarItems.includes('minimax')
   const showGrok =
     visibleGrok !== null &&

@@ -22,9 +22,13 @@ export function normalizeSupportedUiLocale(locale: string | undefined): Supporte
   const tag = normalizeLocaleTag(locale)
   const primary = tag.split('-')[0]
   if (primary === 'zh') {
-    // Why: zh-TW is a first-class UI locale; map Traditional Chinese tags here
-    // instead of falling back to English.
-    if (tag.startsWith('zh-tw') || tag.startsWith('zh-hk') || tag.startsWith('zh-hant')) {
+    // Why: these regions use Traditional Chinese even when the locale omits an explicit Hant script.
+    if (
+      tag.startsWith('zh-tw') ||
+      tag.startsWith('zh-hk') ||
+      tag.startsWith('zh-mo') ||
+      tag.startsWith('zh-hant')
+    ) {
       return 'zh-TW'
     }
     return 'zh'

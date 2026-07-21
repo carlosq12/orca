@@ -6,7 +6,7 @@ import type {
 
 const API_TIMEOUT_MS = 15_000
 export const ANTIGRAVITY_USER_AGENT = 'vscode/1.X.X (Antigravity/4.2.1)'
-// Why: match Token-Anxiety-Dashboard base order (sandbox daily → daily → prod).
+// Why: some accounts are served by pre-production quota hosts before the production host.
 const ANTIGRAVITY_BASES = [
   'https://daily-cloudcode-pa.sandbox.googleapis.com',
   'https://daily-cloudcode-pa.googleapis.com',
@@ -40,7 +40,15 @@ function getAntigravityOAuthClient(): { clientId: string; clientSecret: string }
   return { clientId, clientSecret }
 }
 
-export async function refreshAntigravityAccessToken(refreshToken: string): Promise<string | null> {
+function withRequestTimeout(signal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(API_TIMEOUT_MS)
+  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+}
+
+export async function refreshAntigravityAccessToken(
+  refreshToken: string,
+  signal?: AbortSignal
+): Promise<string | null> {
   const client = getAntigravityOAuthClient()
   if (!client) {
     return null
@@ -57,7 +65,7 @@ export async function refreshAntigravityAccessToken(refreshToken: string): Promi
       refresh_token: refreshToken,
       grant_type: 'refresh_token'
     }).toString(),
-    signal: AbortSignal.timeout(API_TIMEOUT_MS)
+    signal: withRequestTimeout(signal)
   })
   if (!res.ok) {
     return null
@@ -87,7 +95,8 @@ function extractSubscriptionTier(data: AntigravityLoadResponse): string | null {
 async function postJson(
   url: string,
   accessToken: string,
-  body: unknown
+  body: unknown,
+  signal?: AbortSignal
 ): Promise<{ ok: true; status: number; data: unknown } | { ok: false; status: number }> {
   const res = await net.fetch(url, {
     method: 'POST',
@@ -98,7 +107,7 @@ async function postJson(
       'User-Agent': ANTIGRAVITY_USER_AGENT
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(API_TIMEOUT_MS)
+    signal: withRequestTimeout(signal)
   })
   if (!res.ok) {
     return { ok: false, status: res.status }
@@ -108,13 +117,22 @@ async function postJson(
 }
 
 export async function fetchAntigravityCodeAssist(
-  accessToken: string
+  accessToken: string,
+  signal?: AbortSignal
 ): Promise<{ projectId: string | null; subscriptionTier: string | null }> {
   for (const base of ANTIGRAVITY_BASES) {
-    const result = await postJson(`${base}/v1internal:loadCodeAssist`, accessToken, {
-      metadata: { ideType: 'ANTIGRAVITY' }
-    })
+    const result = await postJson(
+      `${base}/v1internal:loadCodeAssist`,
+      accessToken,
+      {
+        metadata: { ideType: 'ANTIGRAVITY' }
+      },
+      signal
+    )
     if (!result.ok) {
+      if (result.status === 401) {
+        break
+      }
       continue
     }
     const data = result.data as AntigravityLoadResponse
@@ -131,14 +149,15 @@ export async function fetchAntigravityCodeAssist(
 async function fetchWithProjectBodies(
   path: string,
   accessToken: string,
-  projectId: string | null
+  projectId: string | null,
+  signal?: AbortSignal
 ): Promise<{ ok: true; data: unknown } | { ok: false; status: number }> {
   let lastStatus = 0
   for (const base of ANTIGRAVITY_BASES) {
     const bodies: unknown[] =
       projectId && projectId.length > 0 ? [{ project: projectId }, {}] : [{}]
     for (const body of bodies) {
-      const result = await postJson(`${base}${path}`, accessToken, body)
+      const result = await postJson(`${base}${path}`, accessToken, body, signal)
       if (result.ok) {
         return { ok: true, data: result.data }
       }
@@ -146,7 +165,7 @@ async function fetchWithProjectBodies(
       if (result.status === 401) {
         return { ok: false, status: 401 }
       }
-      // Why: 403 may be project-scoped; retry empty body on same base (TAD).
+      // Why: 403 may be project-scoped, so retry the unscoped body on the same host.
       if (result.status === 403) {
         continue
       }
@@ -162,12 +181,14 @@ async function fetchWithProjectBodies(
 
 export async function fetchAntigravityModels(
   accessToken: string,
-  projectId: string | null
+  projectId: string | null,
+  signal?: AbortSignal
 ): Promise<AntigravityModelsResponse | { errorStatus: number }> {
   const result = await fetchWithProjectBodies(
     '/v1internal:fetchAvailableModels',
     accessToken,
-    projectId
+    projectId,
+    signal
   )
   if (!result.ok) {
     return { errorStatus: result.status }
@@ -177,15 +198,17 @@ export async function fetchAntigravityModels(
 
 export async function fetchAntigravityQuotaSummary(
   accessToken: string,
-  projectId: string | null
-): Promise<AntigravityQuotaSummaryResponse | null> {
+  projectId: string | null,
+  signal?: AbortSignal
+): Promise<AntigravityQuotaSummaryResponse | { errorStatus: number }> {
   const result = await fetchWithProjectBodies(
     '/v1internal:retrieveUserQuotaSummary',
     accessToken,
-    projectId
+    projectId,
+    signal
   )
   if (!result.ok) {
-    return null
+    return { errorStatus: result.status }
   }
   return (result.data ?? { groups: [] }) as AntigravityQuotaSummaryResponse
 }
