@@ -207,7 +207,8 @@ index 7b4b9e1f990fbf95b51528bb56dc9717f5b87532..310ba453b31430ed4752fdf6889455e1
 @@ -684,15 +713,73 @@ pty_getproc(int fd, char *tty) {
  #endif
  
- #if defined(__APPLE__)
+-#if defined(__APPLE__)
++#if defined(__APPLE__) || defined(__OpenBSD__)
 +static const char*
 +pty_errno_name(int errnum) {
 +  switch (errnum) {
