@@ -314,6 +314,12 @@ export function arePaneSplitSizesEqualized(root: HTMLElement | null): boolean {
   return !walkEqualizedPaneSplitSizes(root, false)
 }
 
+/** A ratio only sizes a split when it leaves both panes on screen; anything
+ *  else falls through to an even split, so callers must agree on the test. */
+export function isExplicitSplitRatio(ratio: number | undefined): ratio is number {
+  return ratio !== undefined && ratio > 0 && ratio < 1
+}
+
 /**
  * Create a flex split wrapper that replaces `existingContainer` in the DOM,
  * then places [existing] [divider] [new] inside it.
@@ -356,7 +362,7 @@ export function wrapInSplit(
 
   // Apply custom ratio if provided
   const ratio = opts?.ratio
-  if (ratio !== undefined && ratio > 0 && ratio < 1) {
+  if (isExplicitSplitRatio(ratio)) {
     existingContainer.style.flex = `${ratio} 1 0%`
     newContainer.style.flex = `${1 - ratio} 1 0%`
   }
