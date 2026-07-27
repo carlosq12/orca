@@ -18,6 +18,7 @@ import type {
 } from '../../shared/ssh-types'
 import { SSH_TERMINATE_RECONNECT_REQUIRED } from '../../shared/constants'
 import { isRuntimeOwnedSshTargetId } from '../../shared/execution-host'
+import type { RemoteAgentHookInstallReport } from '../../shared/agent-hook-types'
 import { isAuthError } from '../ssh/ssh-connection-utils'
 import { forceStopRelayForTarget } from '../ssh/ssh-relay-reset'
 import { isSshPtyNotFoundError } from '../providers/ssh-pty-errors'
@@ -150,6 +151,18 @@ export function getActiveSshAiVaultHostInfos(): SshRelayAiVaultHostInfo[] {
     }
     const info = session.getAiVaultHostInfo()
     return info ? [info] : []
+  })
+}
+
+/** Lists managed-hook install reports collected from active SSH relay sessions.
+ *
+ * Host-aware `agent hooks status` (#8711) needs the remote host result instead
+ * of substituting the desktop's local install state.
+ */
+export function getActiveSshAgentHookInstallReports(): RemoteAgentHookInstallReport[] {
+  return [...activeSessions.values()].flatMap((session) => {
+    const report = session.getAgentHookInstallReport()
+    return report ? [report] : []
   })
 }
 

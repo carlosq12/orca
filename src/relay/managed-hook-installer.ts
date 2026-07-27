@@ -1,20 +1,16 @@
 import { join } from 'node:path'
 import {
   AGENT_HOOK_INSTALL_MANAGED_HOOKS_METHOD,
-  type AgentHookInstallManagedHooksParams
+  type AgentHookInstallManagedHooksParams,
+  type AgentHookInstallManagedHooksResult
 } from '../shared/agent-hook-relay'
 import type { RelayDispatcher, RequestContext } from './dispatcher'
-
-export type ManagedHookInstallSummary = {
-  installers: number
-  errors: number
-}
 
 export type ManagedHookRuntime = {
   installManagedHooks: (options?: {
     signal?: AbortSignal
     hostKeyFingerprint?: string
-  }) => Promise<ManagedHookInstallSummary>
+  }) => Promise<AgentHookInstallManagedHooksResult>
 }
 
 const SHA256_HOST_KEY_PATTERN = /^SHA256:[A-Za-z\d+/]{43}$/
@@ -38,13 +34,14 @@ function loadManagedHookRuntime(): ManagedHookRuntime {
   return managedHookRuntime
 }
 
+/** Registers the relay request handler that installs managed hooks on the remote host. */
 export function registerManagedHookInstaller(
   dispatcher: Pick<RelayDispatcher, 'onRequest'>,
   loadRuntime: () => ManagedHookRuntime = loadManagedHookRuntime
 ): void {
   dispatcher.onRequest(
     AGENT_HOOK_INSTALL_MANAGED_HOOKS_METHOD,
-    async (params, context: RequestContext): Promise<ManagedHookInstallSummary> => {
+    async (params, context: RequestContext): Promise<AgentHookInstallManagedHooksResult> => {
       context.signal?.throwIfAborted()
       const hostKeyFingerprint = readHostKeyFingerprint(params)
       return await loadRuntime().installManagedHooks({
