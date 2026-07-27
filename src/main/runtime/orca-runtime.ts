@@ -25555,6 +25555,7 @@ export class OrcaRuntimeService {
     return null
   }
 
+  /** Builds a terminal summary for a renderer graph leaf, which is always visible. */
   private buildTerminalSummary(
     leaf: RuntimeLeafRecord,
     worktreesById: Map<string, ResolvedWorktree>
@@ -26911,6 +26912,7 @@ export class OrcaRuntimeService {
     }
   }
 
+  /** Builds a terminal summary for a PTY handle using its current renderer adoption state. */
   private buildPtyTerminalSummary(
     pty: RuntimePtyWorktreeRecord,
     worktreesById: Map<string, ResolvedWorktree>
