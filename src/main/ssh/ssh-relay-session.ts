@@ -231,7 +231,11 @@ export class SshRelaySession {
     }
   }
 
-  // Why: SSH agents read host-side hooks, so the CLI must not substitute local install state (#8711).
+  /** Returns the latest managed-hook install result for this SSH host.
+   *
+   * SSH agents read host-side hooks, so the CLI must not substitute local
+   * install state when reporting remote status (#8711).
+   */
   getAgentHookInstallReport(): RemoteAgentHookInstallReport | null {
     return this.agentHookInstallReport
   }
@@ -596,7 +600,11 @@ export class SshRelaySession {
     })
   }
 
-  // Why: hooks must exist before PTY spawn; relay-local work keeps all managed installs to one SSH round trip.
+  /** Installs managed hooks through the relay before PTY spawn.
+   *
+   * Keeping the work relay-local lets all managed hook installs complete in one
+   * SSH control-channel round trip.
+   */
   private async installManagedHooksOnRemote(
     mux: SshChannelMultiplexer,
     shouldContinue?: () => boolean
@@ -686,6 +694,7 @@ export class SshRelaySession {
     }
   }
 
+  /** Stores a remote hook install report while guarding against stale reconnects. */
   private recordAgentHookInstallReport(
     remoteHome: string | null,
     state: RemoteAgentHookInstallReport['state'],

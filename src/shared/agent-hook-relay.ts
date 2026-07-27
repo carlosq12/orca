@@ -118,6 +118,7 @@ export type AgentHookInstallManagedHooksParams = {
   hostKeyFingerprint?: string
 }
 
+/** Result returned by the remote relay after installing managed agent hooks. */
 export type AgentHookInstallManagedHooksResult = {
   home: string
   installers: number
