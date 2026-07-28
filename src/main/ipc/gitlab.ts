@@ -21,6 +21,8 @@ import {
   normalizeGitLabSearchQuery
 } from '../gitlab/gitlab-preload-args'
 import { recordGitLabProjectRecent } from '../gitlab/gitlab-project-recents'
+import { normalizeGitLabUrl } from '../gitlab/project-ref-parser'
+import { setConfiguredGitLabUrl } from '../gitlab/gitlab-known-host-probe'
 import {
   addIssueComment,
   addMRInlineComment,
@@ -98,9 +100,14 @@ function repoConnectionId(repo: Repo): string | null {
   return repo.connectionId ?? null
 }
 
+function localGitOptions(store: Store, repo: Repo): LocalGitExecOptions {
+  const options = getLocalProjectWorktreeGitOptions(store, repo)
+  return options.wslDistro ? { wslDistro: options.wslDistro } : {}
+}
+
 function localGitOptionArgs(store: Store, repo: Repo): [] | [LocalGitExecOptions] {
-  const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
-  return localGitOptions.wslDistro ? [{ wslDistro: localGitOptions.wslDistro }] : []
+  const options = localGitOptions(store, repo)
+  return options.wslDistro ? [options] : []
 }
 
 function hostedReviewOptionArgs(store: Store, repo: Repo): [] | [HostedReviewExecutionOptions] {
@@ -111,6 +118,10 @@ function hostedReviewOptionArgs(store: Store, repo: Repo): [] | [HostedReviewExe
 }
 
 export function registerGitLabHandlers(store: Store): void {
+  setConfiguredGitLabUrl(store.getSettings().gitlabUrl)
+  store.onSettingsChanged((updates) => {
+    if ('gitlabUrl' in updates) setConfiguredGitLabUrl(updates.gitlabUrl)
+  })
   ipcMain.handle('gitlab:viewer', async () => {
     return getAuthenticatedViewer()
   })
@@ -181,7 +192,8 @@ export function registerGitLabHandlers(store: Store): void {
         repo.issueSourcePreference,
         normalizeGitLabSearchQuery(args.query),
         repoConnectionId(repo),
-        ...localGitOptionArgs(store, repo)
+        localGitOptions(store, repo),
+        normalizeGitLabUrl(store.getSettings().gitlabUrl)
       )
     }
   )

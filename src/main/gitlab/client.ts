@@ -386,19 +386,6 @@ export function getMergeRequestForBranchOrThrow(
   return getMergeRequestForBranch(repoPath, branch, linkedMRIid, connectionId, options, true)
 }
 
-function mrListStateFlags(state: MRListState): string[] {
-  switch (state) {
-    case 'opened':
-      return []
-    case 'merged':
-      return ['--merged']
-    case 'closed':
-      return ['--closed']
-    case 'all':
-      return ['--all']
-  }
-}
-
 /** List merge requests for a project via glab CLI, which handles self-hosted auth and project selection. */
 export async function listMergeRequests(
   repoPath: string,
@@ -408,7 +395,8 @@ export async function listMergeRequests(
   preference?: IssueSourcePreference,
   query?: string,
   connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {}
+  localGitOptions: LocalGitExecOptions = {},
+  _configuredGitLabUrl?: string
 ): Promise<ListMergeRequestsResult> {
   const knownHosts = await getGlabKnownHosts(connectionId, localGitOptions)
   // Why: MRs live on the user's fork (origin); route through the preference resolver so fork workflows share plumbing.
@@ -420,66 +408,16 @@ export async function listMergeRequests(
     localGitOptions
   )
   if (!projectRef) {
-    if (connectionId) {
-      // Why: SSH-backed repos have no local cwd; a cwd-less glab could resolve an unrelated project.
-      return {
-        items: [],
-        page,
-        perPage,
-        totalCount: 0,
-        totalPages: 0,
-        error: {
-          type: 'not_found',
-          message: 'No GitLab project found for this repository.'
-        }
+    return {
+      items: [],
+      page,
+      perPage,
+      totalCount: 0,
+      totalPages: 0,
+      error: {
+        type: 'not_found',
+        message: 'No GitLab project found for this repository.'
       }
-    }
-    // Why: fallback — let glab infer the project from cwd when the host isn't in getGlabKnownHosts.
-    const stateFlag = mrListStateFlags(state)
-    // Why: apply the same search as the API path, else queries are silently ignored on cwd-inferred repos (#6263).
-    const searchFlag = query?.trim() ? ['--search', query.trim()] : []
-    await acquire()
-    try {
-      const { stdout } = await glabExecFileAsync(
-        [
-          'mr',
-          'list',
-          '--output',
-          'json',
-          '--per-page',
-          String(perPage),
-          '--page',
-          String(page),
-          '--order',
-          'updated_at',
-          '--sort',
-          'desc',
-          ...stateFlag,
-          ...searchFlag
-        ],
-        glabRepoExecOptions(repoPath, connectionId, localGitOptions)
-      )
-      const data = JSON.parse(stdout) as Parameters<typeof mapMRToWorkItem>[0][]
-      return {
-        items: data.map((d) => mapMRToWorkItem(d, 'unknown')),
-        page,
-        perPage,
-        // Why: the CLI omits x-total headers, so totals are approximate.
-        totalCount: data.length,
-        totalPages: data.length < perPage ? page : page + 1
-      }
-    } catch (err) {
-      const stderr = err instanceof Error ? err.message : String(err)
-      return {
-        items: [],
-        page,
-        perPage,
-        totalCount: 0,
-        totalPages: 0,
-        error: classifyListIssuesError(stderr)
-      }
-    } finally {
-      release()
     }
   }
   // Why: GitLab's API uses an absent state param to mean "any"; drop it for 'all'.

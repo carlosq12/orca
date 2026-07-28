@@ -23,6 +23,7 @@ import { prepareLocalWorktreeRootsForRepos } from '../worktree-root-preparation'
 import { scheduleCurrentWorktreeBaseDirectoryWatcherSync } from './worktree-base-directory-watcher'
 import { applyPRBotAuthorOverride } from '../../shared/pr-bot-author-overrides'
 import { resolveEnvironment } from '../../shared/runtime-environment-store'
+import { normalizeGitLabUrl } from '../gitlab/project-ref-parser'
 
 // Why: the whitelist is the source-of-truth for which keys we emit on. Casting
 // to a Set once at module load lets the IPC handler's per-key membership
@@ -132,6 +133,9 @@ export function registerSettingsHandlers(
     }
     if ('uiLanguage' in args) {
       sanitizedArgs.uiLanguage = normalizeUiLanguage(args.uiLanguage)
+    }
+    if ('gitlabUrl' in args) {
+      sanitizedArgs.gitlabUrl = normalizeGitLabUrl(args.gitlabUrl)
     }
     if (args.theme) {
       nativeTheme.themeSource = args.theme
