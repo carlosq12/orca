@@ -3,16 +3,11 @@ import type { IssueSourcePreference } from '../../shared/types'
 import { getSshGitProvider } from '../providers/ssh-git-dispatch'
 import { clearProjectRefInFlight, runProjectRefProbeOnce } from './project-ref-inflight'
 import type { LocalGitExecOptions } from './gitlab-known-host-probe'
-import {
-  DEFAULT_GITLAB_HOSTS,
-  parseGitLabProjectRef,
-  type ProjectRef
-} from './project-ref-parser'
+import { DEFAULT_GITLAB_HOSTS, parseGitLabProjectRef, type ProjectRef } from './project-ref-parser'
 
 export { DEFAULT_GITLAB_HOSTS, parseGitLabProjectRef }
 export type { ProjectRef }
 export {
-  _resetKnownHostsCache,
   getGlabKnownHosts,
   parseGlabAuthStatusHosts,
   setConfiguredGitLabUrl

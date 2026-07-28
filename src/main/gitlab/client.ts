@@ -395,8 +395,7 @@ export async function listMergeRequests(
   preference?: IssueSourcePreference,
   query?: string,
   connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {},
-  _configuredGitLabUrl?: string
+  localGitOptions: LocalGitExecOptions = {}
 ): Promise<ListMergeRequestsResult> {
   const knownHosts = await getGlabKnownHosts(connectionId, localGitOptions)
   // Why: MRs live on the user's fork (origin); route through the preference resolver so fork workflows share plumbing.

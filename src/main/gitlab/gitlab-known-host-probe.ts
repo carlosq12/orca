@@ -1,27 +1,26 @@
-import { gitLabHostFromUrl, normalizeGitLabUrl } from './project-ref-parser'
+import { gitLabHostFromUrl } from '../../shared/gitlab-instance-url'
 
 export type LocalGitExecOptions = {
   wslDistro?: string
 }
 
-let configuredGitLabUrl = normalizeGitLabUrl(undefined)
+let configuredGitLabHost = ''
 
 export function setConfiguredGitLabUrl(value: unknown): void {
-  configuredGitLabUrl = normalizeGitLabUrl(value)
+  configuredGitLabHost = gitLabHostFromUrl(value)
 }
 
-/** @internal - retained for test compatibility; host discovery no longer caches. */
-export function _resetKnownHostsCache(): void {
-  configuredGitLabUrl = normalizeGitLabUrl(undefined)
-}
-
-/** @deprecated GitLab routing now uses the configured global instance. */
+/**
+ * The configured GitLab instance, as a single-entry host list, or empty when
+ * GitLab is unconfigured. Async and per-host parameters are retained because
+ * callers resolve remotes per execution host; the configured instance is
+ * global, so neither affects the result.
+ */
 export async function getGlabKnownHosts(
   _connectionId?: string | null,
   _localGitOptions: LocalGitExecOptions = {}
 ): Promise<readonly string[]> {
-  const host = gitLabHostFromUrl(configuredGitLabUrl)
-  return host ? [host] : []
+  return configuredGitLabHost ? [configuredGitLabHost] : []
 }
 
 export function parseGlabAuthStatusHosts(output: string): string[] {

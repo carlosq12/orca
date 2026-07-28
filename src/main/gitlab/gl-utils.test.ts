@@ -13,7 +13,6 @@ vi.mock('../git/runner', () => ({
 
 import {
   _getProjectRefCacheSize,
-  _resetKnownHostsCache,
   _resetProjectRefCache,
   classifyGlabError,
   classifyListIssuesError,
@@ -24,7 +23,8 @@ import {
   glabHostnameArgs,
   parseGlabApiResponse,
   parseGlabAuthStatusHosts,
-  resolveIssueSource
+  resolveIssueSource,
+  setConfiguredGitLabUrl
 } from './gl-utils'
 import { registerSshGitProvider, unregisterSshGitProvider } from '../providers/ssh-git-dispatch'
 
@@ -437,8 +437,17 @@ describe('parseGlabApiResponse', () => {
 
 describe('getGlabKnownHosts', () => {
   it('does not resolve a GitLab host until one is configured', async () => {
-    _resetKnownHostsCache()
+    setConfiguredGitLabUrl('')
 
+    await expect(getGlabKnownHosts()).resolves.toEqual([])
+    expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
+  })
+
+  it('reports the configured instance, port included, and drops it when cleared', async () => {
+    setConfiguredGitLabUrl('https://gitlab.example.com:8443')
+    await expect(getGlabKnownHosts()).resolves.toEqual(['gitlab.example.com:8443'])
+
+    setConfiguredGitLabUrl('not a url')
     await expect(getGlabKnownHosts()).resolves.toEqual([])
     expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
   })

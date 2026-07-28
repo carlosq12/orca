@@ -21,7 +21,6 @@ import {
   normalizeGitLabSearchQuery
 } from '../gitlab/gitlab-preload-args'
 import { recordGitLabProjectRecent } from '../gitlab/gitlab-project-recents'
-import { normalizeGitLabUrl } from '../gitlab/project-ref-parser'
 import { setConfiguredGitLabUrl } from '../gitlab/gitlab-known-host-probe'
 import {
   addIssueComment,
@@ -120,7 +119,9 @@ function hostedReviewOptionArgs(store: Store, repo: Repo): [] | [HostedReviewExe
 export function registerGitLabHandlers(store: Store): void {
   setConfiguredGitLabUrl(store.getSettings().gitlabUrl)
   store.onSettingsChanged((updates) => {
-    if ('gitlabUrl' in updates) setConfiguredGitLabUrl(updates.gitlabUrl)
+    if ('gitlabUrl' in updates) {
+      setConfiguredGitLabUrl(updates.gitlabUrl)
+    }
   })
   ipcMain.handle('gitlab:viewer', async () => {
     return getAuthenticatedViewer()
@@ -192,8 +193,7 @@ export function registerGitLabHandlers(store: Store): void {
         repo.issueSourcePreference,
         normalizeGitLabSearchQuery(args.query),
         repoConnectionId(repo),
-        localGitOptions(store, repo),
-        normalizeGitLabUrl(store.getSettings().gitlabUrl)
+        localGitOptions(store, repo)
       )
     }
   )
