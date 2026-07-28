@@ -70,7 +70,7 @@ describe('gitlab issue operations', () => {
 
     await expect(getIssue('/repo-root', 923)).resolves.toMatchObject({ number: 923 })
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-      ['api', 'projects/stablyai%2Forca/issues/923'],
+      ['api', '--hostname', 'gitlab.com', 'projects/stablyai%2Forca/issues/923'],
       { cwd: '/repo-root' }
     )
   })
@@ -156,7 +156,7 @@ describe('gitlab issue operations', () => {
 
     await getIssue('/repo-root', 1)
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-      ['api', 'projects/group%2Fsubgroup%2Fproject/issues/1'],
+      ['api', '--hostname', 'gitlab.com', 'projects/group%2Fsubgroup%2Fproject/issues/1'],
       { cwd: '/repo-root' }
     )
   })
@@ -170,6 +170,8 @@ describe('gitlab issue operations', () => {
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
       [
         'api',
+        '--hostname',
+        'gitlab.com',
         'projects/stablyai%2Forca/issues?per_page=5&order_by=updated_at&sort=desc&state=opened'
       ],
       { cwd: '/repo-root' }
@@ -234,6 +236,8 @@ describe('gitlab issue operations', () => {
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
       [
         'api',
+        '--hostname',
+        'gitlab.com',
         '-X',
         'POST',
         'projects/stablyai%2Forca/issues',
@@ -260,7 +264,7 @@ describe('gitlab issue operations', () => {
 
     await expect(updateIssue('/repo-root', 5, { state: 'closed' })).resolves.toEqual({ ok: true })
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-      ['issue', 'close', '5', '-R', 'stablyai/orca'],
+      ['issue', 'close', '5', '-R', 'stablyai/orca', '--hostname', 'gitlab.com'],
       { cwd: '/repo-root' }
     )
   })
@@ -293,6 +297,8 @@ describe('gitlab issue operations', () => {
         '5',
         '-R',
         'stablyai/orca',
+        '--hostname',
+        'gitlab.com',
         '--title',
         'Renamed',
         '--label',
@@ -317,7 +323,16 @@ describe('gitlab issue operations', () => {
     })
 
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-      ['api', '-X', 'PUT', 'projects/stablyai%2Forca/issues/5', '-f', 'description=Updated body'],
+      [
+        'api',
+        '--hostname',
+        'gitlab.com',
+        '-X',
+        'PUT',
+        'projects/stablyai%2Forca/issues/5',
+        '-f',
+        'description=Updated body'
+      ],
       { cwd: '/repo-root' }
     )
   })
@@ -392,7 +407,16 @@ describe('gitlab issue operations', () => {
       }
     })
     expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-      ['api', '-X', 'POST', 'projects/stablyai%2Forca/issues/5/notes', '-f', 'body=Hello'],
+      [
+        'api',
+        '--hostname',
+        'gitlab.com',
+        '-X',
+        'POST',
+        'projects/stablyai%2Forca/issues/5/notes',
+        '-f',
+        'body=Hello'
+      ],
       { cwd: '/repo-root' }
     )
   })

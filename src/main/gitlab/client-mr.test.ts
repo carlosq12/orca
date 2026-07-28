@@ -234,7 +234,7 @@ describe('gitlab client — MR operations', () => {
         headSha: 'deadbeef'
       })
       expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-        ['api', 'projects/g%2Fp/merge_requests/10'],
+        ['api', '--hostname', 'gitlab.com', 'projects/g%2Fp/merge_requests/10'],
         { cwd: '/repo' }
       )
     })
@@ -363,6 +363,8 @@ describe('gitlab client — MR operations', () => {
       expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
         [
           'api',
+          '--hostname',
+          'gitlab.com',
           'projects/g%2Fp/merge_requests?source_branch=feature%2Ffoo&order_by=updated_at&sort=desc&per_page=1'
         ],
         { cwd: '/repo' }
@@ -394,7 +396,7 @@ describe('gitlab client — MR operations', () => {
 
       await getMergeRequestForBranch('/repo', 'refs/heads/feature/bar')
       const callArgs = glabExecFileAsyncMock.mock.calls[0][0] as string[]
-      expect(callArgs[1]).toContain('source_branch=feature%2Fbar')
+      expect(callArgs.at(-1)).toContain('source_branch=feature%2Fbar')
     })
 
     it('returns null when no MR matches the branch', async () => {
@@ -418,7 +420,7 @@ describe('gitlab client — MR operations', () => {
       expect(mr?.number).toBe(9)
       expect(mr?.pipelineStatus).toBe('success')
       expect(glabExecFileAsyncMock).toHaveBeenLastCalledWith(
-        ['api', 'projects/g%2Fp/merge_requests/9'],
+        ['api', '--hostname', 'gitlab.com', 'projects/g%2Fp/merge_requests/9'],
         { cwd: '/repo' }
       )
     })
@@ -571,7 +573,7 @@ describe('gitlab client — MR operations', () => {
 
       expect(mr).toMatchObject({ number: 42, state: 'merged' })
       expect(glabExecFileAsyncMock).toHaveBeenLastCalledWith(
-        ['api', 'projects/g%2Fp/merge_requests/42'],
+        ['api', '--hostname', 'gitlab.com', 'projects/g%2Fp/merge_requests/42'],
         { cwd: '/repo' }
       )
     })
@@ -654,6 +656,8 @@ describe('gitlab client — MR operations', () => {
       })
       expect(glabApiWithHeadersMock).toHaveBeenCalledWith(
         [
+          '--hostname',
+          'gitlab.com',
           'projects/g%2Fp/merge_requests?page=1&per_page=20&order_by=updated_at&sort=desc&with_merge_status_recheck=false&state=opened'
         ],
         { cwd: '/repo' }
@@ -675,6 +679,8 @@ describe('gitlab client — MR operations', () => {
       )
       expect(glabApiWithHeadersMock).toHaveBeenCalledWith(
         [
+          '--hostname',
+          'gitlab.com',
           'projects/g%2Fp/merge_requests?page=1&per_page=20&order_by=updated_at&sort=desc&with_merge_status_recheck=false&state=opened'
         ],
         { cwd: '/repo', wslDistro: 'Ubuntu' }
@@ -719,7 +725,7 @@ describe('gitlab client — MR operations', () => {
         glabApiWithHeadersMock.mockResolvedValueOnce({ body: '[]', headers: {} })
         await listMergeRequests('/repo', state, 1, 20)
         const callArgs = glabApiWithHeadersMock.mock.calls[0][0] as string[]
-        expect(callArgs[0]).toContain(`state=${state}`)
+        expect(callArgs.at(-1)).toContain(`state=${state}`)
       }
     })
 
@@ -727,7 +733,7 @@ describe('gitlab client — MR operations', () => {
       glabApiWithHeadersMock.mockResolvedValueOnce({ body: '[]', headers: {} })
       await listMergeRequests('/repo', 'opened', 1, 20, undefined, 'fix login')
       const callArgs = glabApiWithHeadersMock.mock.calls[0][0] as string[]
-      expect(callArgs[0]).toContain('&search=fix%20login')
+      expect(callArgs.at(-1)).toContain('&search=fix%20login')
     })
 
     it('omits &search= for an empty or whitespace-only query', async () => {

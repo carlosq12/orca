@@ -61,7 +61,7 @@ vi.mock('./hosted-review', () => ({
   getHostedReviewForBranch: getHostedReviewForBranchMock
 }))
 
-import { _resetKnownHostsCache, _resetProjectRefCache } from '../gitlab/gl-utils'
+import { _resetProjectRefCache, setConfiguredGitLabUrl } from '../gitlab/gl-utils'
 import { getHostedReviewCreationEligibility } from './hosted-review-creation'
 
 function resetMocks(): void {
@@ -78,7 +78,7 @@ function resetMocks(): void {
   ]) {
     mock.mockReset()
   }
-  _resetKnownHostsCache()
+  setConfiguredGitLabUrl('')
   _resetProjectRefCache()
 }
 
@@ -100,20 +100,13 @@ describe('GitLab self-hosted hosted review creation eligibility', () => {
     })
   })
 
-  it('enables MR creation when glab recognizes the self-hosted origin host', async () => {
+  it('enables MR creation when the origin host is the configured instance', async () => {
+    setConfiguredGitLabUrl('https://gitlab.internal')
     glabExecFileAsyncMock.mockImplementation(async (args: string[]) => {
       if (args[0] === 'auth' && args[1] === 'status' && args.includes('--hostname')) {
         return {
           stdout: `gitlab.internal
   ✓ Logged in as user
-`,
-          stderr: ''
-        }
-      }
-      if (args[0] === 'auth' && args[1] === 'status') {
-        return {
-          stdout: `gitlab.com
-  ✓ Logged in to gitlab.com as user
 `,
           stderr: ''
         }
@@ -148,7 +141,8 @@ describe('GitLab self-hosted hosted review creation eligibility', () => {
     )
   })
 
-  it('classifies known-but-unauthenticated self-hosted GitLab as auth_required', async () => {
+  it('classifies the configured-but-unauthenticated instance as auth_required', async () => {
+    setConfiguredGitLabUrl('https://gitlab.internal')
     glabExecFileAsyncMock.mockImplementation(async (args: string[]) => {
       if (args[0] === 'auth' && args[1] === 'status' && args.includes('--hostname')) {
         const error = new Error('invalid token provided') as Error & {
@@ -160,16 +154,6 @@ describe('GitLab self-hosted hosted review creation eligibility', () => {
 `
         error.stderr = ''
         throw error
-      }
-      if (args[0] === 'auth' && args[1] === 'status') {
-        return {
-          stdout: `gitlab.com
-  ✓ Logged in to gitlab.com as user
-gitlab.internal
-  ! Invalid token provided
-`,
-          stderr: ''
-        }
       }
       return { stdout: '', stderr: '' }
     })
@@ -189,5 +173,21 @@ gitlab.internal
       blockedReason: 'auth_required',
       nextAction: 'authenticate'
     })
+  })
+
+  it('leaves a self-hosted remote unrecognized while no instance is configured', async () => {
+    glabExecFileAsyncMock.mockResolvedValue({ stdout: '', stderr: '' })
+
+    const result = await getHostedReviewCreationEligibility({
+      repoPath: '/repo',
+      branch: 'feature/self-hosted-mr',
+      base: 'main',
+      hasUncommittedChanges: false,
+      hasUpstream: true,
+      ahead: 0,
+      behind: 0
+    })
+    expect(result).toMatchObject({ provider: 'unsupported', canCreate: false })
+    expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
   })
 })
