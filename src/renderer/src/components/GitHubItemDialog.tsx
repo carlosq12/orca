@@ -104,6 +104,7 @@ import {
   getStoredTextDiffContent,
   getStoredTextDiffResult
 } from '@/components/editor/large-diff-section-content'
+import { shouldRequestCombinedDiffSectionLoad } from '@/components/editor/combined-diff-section-load-state'
 import { CHECK_COLOR, CHECK_ICON } from '@/components/right-sidebar/checks-panel-content'
 import {
   createGitHubChecksTabState,
@@ -2418,6 +2419,18 @@ function PRFilesCombinedDiffViewer({
     [baseSha, fileByPath, headSha, prNumber, prRepo, repoId, repoPath, sourceContext]
   )
 
+  const ensureCombinedDiffSectionLoaded = useCallback(
+    (index: number): void => {
+      const section = sectionsRef.current[index]
+      if (!shouldRequestCombinedDiffSectionLoad(section, loadingIndicesRef.current.has(index))) {
+        return
+      }
+      loadedIndicesRef.current.delete(index)
+      window.requestAnimationFrame(() => loadSection(index))
+    },
+    [loadSection]
+  )
+
   const retrySection = useCallback(
     (index: number) => {
       loadedIndicesRef.current.delete(index)
@@ -2520,13 +2533,14 @@ function PRFilesCombinedDiffViewer({
         sections: sectionsRef.current,
         sectionIndexByKey,
         toggleSection,
+        loadSection: ensureCombinedDiffSectionLoaded,
         scrollToIndex: (index) => virtualizer.scrollToIndex(index, { align: 'start' })
       })
       if (navigatedIndex !== null) {
         setActiveTreeSectionKey(sectionsRef.current[navigatedIndex]?.key ?? null)
       }
     },
-    [sectionIndexByKey, toggleSection, virtualizer]
+    [ensureCombinedDiffSectionLoaded, sectionIndexByKey, toggleSection, virtualizer]
   )
 
   const openFilesOnGitHub = useCallback(() => {
