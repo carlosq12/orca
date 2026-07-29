@@ -65,13 +65,20 @@ function hostedReviewLocalGitOptionArgs(
 }
 
 /**
- * Get the authenticated GitLab viewer.
- * Returns null when glab is unavailable, unauthenticated, or the lookup fails.
+ * Get the authenticated GitLab viewer on the configured instance.
+ * Returns null when GitLab is unconfigured, glab is unavailable or
+ * unauthenticated, or the lookup fails.
  */
 export async function getAuthenticatedViewer(): Promise<GitLabViewer | null> {
+  // Why: an unpinned `glab api user` infers the host from cwd/glab config, so it
+  // would identify the user against an instance we never configured.
+  const host = (await getGlabKnownHosts())[0]
+  if (!host) {
+    return null
+  }
   await acquire()
   try {
-    const { stdout } = await glabExecFileAsync(['api', 'user'])
+    const { stdout } = await glabExecFileAsync(['api', '--hostname', host, 'user'])
     const viewer = JSON.parse(stdout) as { username?: string; email?: string | null }
     if (!viewer.username?.trim()) {
       return null
@@ -93,17 +100,36 @@ export async function diagnoseAuth(): Promise<GitLabAuthDiagnostic> {
     : process.env.GLAB_TOKEN
       ? 'GLAB_TOKEN'
       : null
+  const configuredHost = (await getGlabKnownHosts())[0]
+  if (!configuredHost) {
+    // Why: an unscoped `glab auth status` enumerates every host glab knows, so
+    // reporting it would leak instances the user never configured. Nothing was
+    // probed here, so glab availability stays unclaimed.
+    return {
+      glabAvailable: false,
+      authenticated: false,
+      hosts: [],
+      activeHost: null,
+      envTokenInProcess,
+      error: 'No GitLab instance is configured'
+    }
+  }
   try {
     // Why: a host-global diagnostic must not wake an unrelated default WSL distro.
-    const { stdout, stderr } = await glabExecFileAsync(['auth', 'status'], {
-      allowDefaultWslFallback: false
-    })
+    const { stdout, stderr } = await glabExecFileAsync(
+      ['auth', 'status', '--hostname', configuredHost],
+      { allowDefaultWslFallback: false }
+    )
     const output = `${stdout}\n${stderr}`
-    const hosts = parseGlabAuthStatusHosts(output)
+    // Why: belt-and-braces — a glab whose status output widens past --hostname
+    // must not surface instances the user never configured.
+    const hosts = parseGlabAuthStatusHosts(output).filter((host) => host === configuredHost)
     return {
       glabAvailable: true,
       authenticated:
-        /logged in|authenticated|token/i.test(output) && !/not logged in/i.test(output),
+        hosts.length > 0 &&
+        /logged in|authenticated|token/i.test(output) &&
+        !/not logged in/i.test(output),
       hosts,
       activeHost: hosts[0] ?? null,
       envTokenInProcess,

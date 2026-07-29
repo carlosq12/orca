@@ -281,9 +281,51 @@ describe('gitlab client — MR operations', () => {
         hosts: ['gitlab.com'],
         activeHost: 'gitlab.com'
       })
-      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(['auth', 'status'], {
-        allowDefaultWslFallback: false
+      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
+        ['auth', 'status', '--hostname', 'gitlab.com'],
+        { allowDefaultWslFallback: false }
+      )
+    })
+
+    it('reports only the configured host when the status output lists others', async () => {
+      // Why: the report must never surface an instance the user never configured.
+      glabExecFileAsyncMock.mockResolvedValueOnce({
+        stdout: '✓ Logged in to gitlab.com as alice\n✓ Logged in to gitlab.example.com as alice\n',
+        stderr: ''
       })
+
+      await expect(diagnoseAuth()).resolves.toMatchObject({
+        authenticated: true,
+        hosts: ['gitlab.com'],
+        activeHost: 'gitlab.com'
+      })
+    })
+
+    it('reports unauthenticated when the configured host is absent from the status', async () => {
+      glabExecFileAsyncMock.mockResolvedValueOnce({
+        stdout: '✓ Logged in to gitlab.example.com as alice\n',
+        stderr: ''
+      })
+
+      await expect(diagnoseAuth()).resolves.toMatchObject({
+        glabAvailable: true,
+        authenticated: false,
+        hosts: [],
+        activeHost: null
+      })
+    })
+
+    it('fails closed without invoking glab when no instance is configured', async () => {
+      getGlabKnownHostsMock.mockResolvedValue([])
+
+      await expect(diagnoseAuth()).resolves.toMatchObject({
+        glabAvailable: false,
+        authenticated: false,
+        hosts: [],
+        activeHost: null,
+        error: 'No GitLab instance is configured'
+      })
+      expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
     })
   })
 
