@@ -804,6 +804,9 @@ export function EditorContent({
               key={activeFile.id}
               content={editBuffers[activeFile.id] ?? fc.content}
               filePath={activeFile.filePath}
+              readOnly={activeFile.readOnly === true}
+              onContentChange={activeFile.readOnly === true ? undefined : handleContentChange}
+              onSave={activeFile.readOnly === true ? undefined : handleSave}
             />
           ) : isCsv && mdViewMode === 'rich' ? (
             <CsvViewer
