@@ -21,6 +21,7 @@ import type {
   WorkspaceSessionState
 } from '../../shared/types'
 import { AGENT_STATUS_STALE_AFTER_MS } from '../../shared/agent-status-types'
+import { getConfiguredGitLabHost } from '../gitlab/gitlab-known-host-probe'
 import {
   reviewHeadRemoteRefComponent,
   REVIEW_HEAD_FETCH_TIMEOUT_MS
@@ -27810,6 +27811,8 @@ describe('OrcaRuntimeService', () => {
         getProjects,
         getSettings
       } as never)
+      // Count per-request reads only — construction reads settings once.
+      getSettings.mockClear()
 
       const { worktrees } = await runtime.getWorktreePs()
 
@@ -35185,6 +35188,30 @@ describe('OrcaRuntimeService', () => {
     )
 
     expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  // Why: the desktop wiring lives in registerCoreHandlers, which never runs under
+  // `orca serve` — without this the configured instance is empty on remote hosts
+  // and every host-pinned GitLab call is rejected.
+  it('sources the configured GitLab instance from the store and follows settings changes', () => {
+    const listeners: ((updates: Record<string, unknown>) => void)[] = []
+    const runtimeStore = {
+      ...store,
+      getSettings: () => ({ ...store.getSettings(), gitlabUrl: 'https://GitLab.Example.com' }),
+      onSettingsChanged: (listener: (updates: Record<string, unknown>) => void) => {
+        listeners.push(listener)
+        return () => {}
+      }
+    }
+
+    new OrcaRuntimeService(runtimeStore as never)
+    expect(getConfiguredGitLabHost()).toBe('gitlab.example.com')
+
+    listeners[0]({ gitlabUrl: 'https://gitlab.other.test' })
+    expect(getConfiguredGitLabHost()).toBe('gitlab.other.test')
+
+    listeners[0]({ gitlabUrl: '' })
+    expect(getConfiguredGitLabHost()).toBe('')
   })
 
   it('threads explicit origin preference through runtime WSL PR base resolution', async () => {
