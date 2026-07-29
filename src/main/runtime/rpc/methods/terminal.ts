@@ -84,11 +84,14 @@ type SnapshotFrameOptions = {
   source?: 'headless' | 'renderer'
   oscLinks?: TerminalOscLinkRange[]
   pendingEscapeTailAnsi?: string
+  alternateScreen?: boolean
+  scrollbackAnsiLength?: number
 }
 
 type SerializedSnapshot = {
   data: string
   scrollbackAnsi?: string
+  alternateScreen?: boolean
   cols: number
   rows: number
   seq?: number
@@ -568,6 +571,10 @@ function sendSnapshotFrames(
       source: options.source,
       oscLinks: options.oscLinks,
       pendingEscapeTailAnsi: options.pendingEscapeTailAnsi,
+      ...(options.alternateScreen === true ? { alternateScreen: true } : {}),
+      ...(typeof options.scrollbackAnsiLength === 'number'
+        ? { scrollbackAnsiLength: options.scrollbackAnsiLength }
+        : {}),
       truncated: options.truncated === true,
       truncatedByByteBudget: options.truncatedByByteBudget === true
     })
@@ -2004,6 +2011,11 @@ export const TERMINAL_METHODS: RpcAnyMethod[] = [
             source: serialized?.source,
             oscLinks: serialized?.oscLinks,
             pendingEscapeTailAnsi: serialized?.pendingEscapeTailAnsi,
+            alternateScreen: serialized?.alternateScreen,
+            scrollbackAnsiLength:
+              typeof serialized?.scrollbackAnsi === 'string'
+                ? serialized.scrollbackAnsi.length
+                : undefined,
             truncated: false,
             truncatedByByteBudget: serialized?.truncatedByByteBudget,
             data: serialized?.data ?? ''
