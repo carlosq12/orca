@@ -43,9 +43,10 @@ async function withPreflightTimeout<T>(command: string, commandPromise: Promise<
 
 export async function execLocalPreflightCommand(
   command: string,
-  args: string[]
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv } = {}
 ): Promise<PreflightCommandResult> {
-  const env = buildLocalPreflightEnv()
+  const env = options.env ?? buildLocalPreflightEnv()
   const commandPromise = execFileAsync(command, args, {
     encoding: 'utf-8',
     timeout: PREFLIGHT_COMMAND_TIMEOUT_MS,
@@ -57,9 +58,15 @@ export async function execLocalPreflightCommand(
 
 export async function execCommandInWsl(
   target: WslPreflightTarget,
-  command: string
+  command: string,
+  options: { env?: NodeJS.ProcessEnv } = {}
 ): Promise<PreflightCommandResult> {
-  const commandPromise = runPreflightCommandInWsl(target, command, PREFLIGHT_COMMAND_TIMEOUT_MS)
+  const commandPromise = runPreflightCommandInWsl(
+    target,
+    command,
+    PREFLIGHT_COMMAND_TIMEOUT_MS,
+    options.env
+  )
   return withPreflightTimeout('wsl.exe', commandPromise)
 }
 

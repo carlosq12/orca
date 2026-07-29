@@ -44,6 +44,9 @@ import { endSubprocessStdin } from '../../shared/subprocess-stdin-write'
 // Re-exported for existing importers; lightweight consumers should import from './exec-error' to avoid this heavy module.
 import { extractExecError, parseRetryAfterMs } from './exec-error'
 export { extractExecError, parseRetryAfterMs }
+// Same rationale: preflight probes need the ported-host redirect without the runner.
+import { redirectPortedHostnameToEnv } from './glab-ported-hostname-env'
+export { redirectPortedHostnameToEnv }
 
 // ─── Core resolution ────────────────────────────────────────────────
 
@@ -1500,33 +1503,6 @@ type GlabExecOptions = Omit<GitExecOptions, 'cwd'> & {
 }
 
 /** Async glab CLI execution; drop-in for execFileAsync('glab', …). Retry policy mirrors ghExecFileAsync. */
-/**
- * glab's `--hostname` rejects host:port, so a ported self-hosted GitLab must use the GITLAB_HOST env var instead — translate it.
- * @internal exported for tests.
- */
-export function redirectPortedHostnameToEnv(
-  args: string[],
-  options: GlabExecOptions
-): { args: string[]; options: GlabExecOptions } {
-  const i = args.indexOf('--hostname')
-  if (i === -1 || i + 1 >= args.length) {
-    return { args, options }
-  }
-  const host = args[i + 1]
-  if (!/^[^/\s]+:\d+$/.test(host)) {
-    return { args, options }
-  }
-  const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env), GITLAB_HOST: host }
-  if (process.platform === 'win32') {
-    // Why: spawn env stops at the wsl.exe boundary, so WSL glab loses the host:port binding unless WSLENV names GITLAB_HOST.
-    addWslEnvKeys(env, ['GITLAB_HOST'])
-  }
-  return {
-    args: [...args.slice(0, i), ...args.slice(i + 2)],
-    options: { ...options, env }
-  }
-}
-
 export async function glabExecFileAsync(
   args: string[],
   options: GlabExecOptions = {}

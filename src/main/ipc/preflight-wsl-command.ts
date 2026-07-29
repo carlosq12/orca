@@ -13,7 +13,8 @@ export type PreflightWslCommandResult = { stdout: string; stderr: string }
 export function runPreflightCommandInWsl(
   target: WslPreflightTarget,
   command: string,
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ): Promise<PreflightWslCommandResult> {
   const distroArgs = target.distro ? ['-d', target.distro] : []
   return execFileAsync(
@@ -27,7 +28,9 @@ export function runPreflightCommandInWsl(
     ],
     {
       encoding: 'utf-8',
-      timeout: timeoutMs
+      timeout: timeoutMs,
+      // Why: WSLENV-forwarded vars only cross the boundary when they are on wsl.exe's own spawn env.
+      ...(env ? { env } : {})
     }
   ) as Promise<PreflightWslCommandResult>
 }

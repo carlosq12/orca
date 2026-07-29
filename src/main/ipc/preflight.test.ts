@@ -270,6 +270,28 @@ describe('preflight', () => {
   })
 
   it('scopes glab auth status to the configured self-hosted instance', async () => {
+    setConfiguredGitLabUrl('https://gitlab.example.com')
+    execFileAsyncMock
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+      .mockResolvedValueOnce({ stdout: 'Logged in to gitlab.example.com\n' })
+
+    const status = await runPreflightCheck()
+
+    expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
+    expect(execFileAsyncMock).toHaveBeenNthCalledWith(
+      5,
+      'glab',
+      ['auth', 'status', '--hostname', 'gitlab.example.com'],
+      { encoding: 'utf-8', timeout: 5000 }
+    )
+  })
+
+  // Why: glab rejects `--hostname host:port` outright, so a ported instance must
+  // be scoped through GITLAB_HOST or the probe fails for every ported install.
+  it('scopes a ported self-hosted instance through GITLAB_HOST instead of --hostname', async () => {
     setConfiguredGitLabUrl('https://gitlab.example.com:8443')
     execFileAsyncMock
       .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
@@ -281,12 +303,14 @@ describe('preflight', () => {
     const status = await runPreflightCheck()
 
     expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
-    expect(execFileAsyncMock).toHaveBeenNthCalledWith(
-      5,
-      'glab',
-      ['auth', 'status', '--hostname', 'gitlab.example.com:8443'],
-      { encoding: 'utf-8', timeout: 5000 }
-    )
+    const [command, args, options] = execFileAsyncMock.mock.calls[4] as [
+      string,
+      string[],
+      { env?: NodeJS.ProcessEnv }
+    ]
+    expect(command).toBe('glab')
+    expect(args).toEqual(['auth', 'status'])
+    expect(options.env?.GITLAB_HOST).toBe('gitlab.example.com:8443')
   })
 
   it('does not report connected when only an unrelated GitLab host is authenticated', async () => {
@@ -378,9 +402,44 @@ describe('preflight', () => {
     expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
     expect(
       wslScripts.some((script) =>
-        /glab[\s\S]*auth status --hostname[\s\S]*gitlab\.example\.com/.test(script)
+        /glab[\s\S]*auth[\s\S]*status[\s\S]*--hostname[\s\S]*gitlab\.example\.com/.test(script)
       )
     ).toBe(true)
+  })
+
+  // Why: WSLENV is the only way GITLAB_HOST crosses the wsl.exe boundary, and it
+  // only applies to vars present on wsl.exe's own spawn env.
+  it('forwards a ported hostname to WSL glab through GITLAB_HOST and WSLENV', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'win32'
+    })
+    setConfiguredGitLabUrl('https://gitlab.example.com:8443')
+    const glabAuthCalls: { script: string; env?: NodeJS.ProcessEnv }[] = []
+    execFileAsyncMock.mockImplementation(async (command, args, options) => {
+      if (command !== 'wsl.exe') {
+        throw new Error(`unexpected command ${String(command)}`)
+      }
+      const script = String(args[5])
+      if (script.includes('--version')) {
+        return { stdout: 'version 1.0.0\n' }
+      }
+      if (!script.includes('glab')) {
+        return { stdout: 'github.com\n  - Active account: true\n' }
+      }
+      glabAuthCalls.push({ script, env: (options as { env?: NodeJS.ProcessEnv }).env })
+      return { stdout: 'Logged in to gitlab.example.com:8443\n' }
+    })
+
+    const status = await runPreflightCheck(false, { wslDistro: 'Ubuntu' })
+
+    expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
+    expect(glabAuthCalls).toHaveLength(1)
+    const [glabAuth] = glabAuthCalls
+    expect(glabAuth.script).not.toContain('--hostname')
+    expect(glabAuth.script).toMatch(/glab[\s\S]*auth[\s\S]*status/)
+    expect(glabAuth.env?.GITLAB_HOST).toBe('gitlab.example.com:8443')
+    expect(glabAuth.env?.WSLENV?.split(':')).toContain('GITLAB_HOST')
   })
 
   it('times out hung local preflight probes', async () => {
