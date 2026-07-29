@@ -259,8 +259,8 @@ type RunListCursor = {
   id: string
 }
 
-// Schema versions: v2 'heartbeat'+last_heartbeat_at, v3 delivered_at, v4 task-creator terminal, v5 task_title/display_name, v6 pane identity, v7 lightweight Runs, v8 crash-safe Run deliveries, v9 durable question threads, v10 Dispatch capabilities, v11 durable mutation receipts, v12 composed worker state, v18 post-v6 version-skew repair, v19 adopted legacy Runs and compatibility receipts, v20 legacy question backfill, v21 legacy scheduler-loss provenance, v22 dispatch assignee lookup.
-const SCHEMA_VERSION = 22
+// Schema versions: v2 'heartbeat'+last_heartbeat_at, v3 delivered_at, v4 task-creator terminal, v5 task_title/display_name, v6 pane identity, v7 lightweight Runs, v8 crash-safe Run deliveries, v9 durable question threads, v10 Dispatch capabilities, v11 durable mutation receipts, v12 composed worker state, v18 post-v6 version-skew repair, v19 adopted legacy Runs and compatibility receipts, v20 legacy question backfill, v21 legacy scheduler-loss provenance, v22 dispatch assignee lookup, v23 task worktree provenance.
+const SCHEMA_VERSION = 23
 
 function hardenOrchestrationDatabaseFiles(dbPath: string | ':memory:'): void {
   if (dbPath === ':memory:' || process.platform === 'win32') {
@@ -463,6 +463,8 @@ export class OrchestrationDb {
         run_id        TEXT NOT NULL DEFAULT '${LEGACY_RUN_ID}',
         parent_id     TEXT,
         created_by_terminal_handle TEXT,
+        worktree_id    TEXT,
+        branch         TEXT,
         task_title    TEXT,
         display_name  TEXT,
         spec          TEXT NOT NULL,
@@ -891,6 +893,15 @@ export class OrchestrationDb {
           CREATE INDEX IF NOT EXISTS idx_dispatch_assignee_handle
             ON dispatch_contexts(assignee_handle);
         `)
+      }
+      if (current < 23) {
+        if (!this.hasColumn('tasks', 'worktree_id')) {
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN worktree_id TEXT`)
+        }
+        if (!this.hasColumn('tasks', 'branch')) {
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN branch TEXT`)
+        }
+        this.db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_id)`)
       }
       this.createUndeliveredInboxIndexIfPossible()
 
@@ -3686,6 +3697,8 @@ export class OrchestrationDb {
     deps?: string[]
     parentId?: string
     createdByTerminalHandle?: string
+    worktreeId?: string
+    branch?: string
     runId?: string
   }): TaskRow {
     const runId = task.runId ?? LEGACY_RUN_ID
@@ -3713,13 +3726,15 @@ export class OrchestrationDb {
     })
     this.db
       .prepare(
-        'INSERT INTO tasks (id, run_id, parent_id, created_by_terminal_handle, task_title, display_name, spec, status, deps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO tasks (id, run_id, parent_id, created_by_terminal_handle, worktree_id, branch, task_title, display_name, spec, status, deps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
       .run(
         id,
         runId,
         task.parentId ?? null,
         task.createdByTerminalHandle ?? null,
+        task.worktreeId ?? null,
+        task.branch ?? null,
         display.taskTitle || null,
         display.displayName || null,
         task.spec,
@@ -3754,11 +3769,32 @@ export class OrchestrationDb {
     return this.db.prepare('SELECT * FROM tasks ORDER BY created_at').all() as TaskRow[]
   }
 
+  updateTaskProvenance(
+    taskId: string,
+    provenance: { worktreeId?: string | null; branch?: string | null }
+  ): TaskRow | undefined {
+    const updates: string[] = []
+    const params: (string | null)[] = []
+    if ('worktreeId' in provenance) {
+      updates.push('worktree_id = ?')
+      params.push(provenance.worktreeId ?? null)
+    }
+    if ('branch' in provenance) {
+      updates.push('branch = ?')
+      params.push(provenance.branch ?? null)
+    }
+    if (updates.length > 0) {
+      this.db.prepare(`UPDATE tasks SET ${updates.join(', ')} WHERE id = ?`).run(...params, taskId)
+    }
+    return this.getTask(taskId)
+  }
+
   // Why: LEFT JOIN keeps non-dispatched tasks (NULL assignee); the MAX(rowid) subquery matches getDispatchContext's most-recent-active-dispatch semantics.
   listTasksWithDispatch(filter?: {
     status?: TaskStatus
     ready?: boolean
     runId?: string
+    worktreeId?: string
   }): (TaskRow & {
     assignee_handle: string | null
     dispatch_id: string | null
@@ -3768,6 +3804,10 @@ export class OrchestrationDb {
     if (filter?.runId) {
       whereClauses.push('t.run_id = ?')
       params.push(filter.runId)
+    }
+    if (filter?.worktreeId) {
+      whereClauses.push('t.worktree_id = ?')
+      params.push(filter.worktreeId)
     }
     if (filter?.ready) {
       whereClauses.push("t.status = 'ready'")
@@ -4013,6 +4053,15 @@ export class OrchestrationDb {
         params.lastError ?? current.last_error,
         params.dispatchId
       )
+    if (params.worktreeId) {
+      const dispatch = this.getDispatchContextById(params.dispatchId)
+      if (dispatch) {
+        this.updateTaskProvenance(dispatch.task_id, {
+          worktreeId: params.worktreeId,
+          branch: null
+        })
+      }
+    }
     return this.getWorkerDispatch(params.dispatchId) as WorkerDispatchRow
   }
 
@@ -4116,6 +4165,7 @@ export class OrchestrationDb {
           ),
           params.dispatchId
         )
+      this.updateTaskProvenance(dispatch.task_id, { worktreeId: params.worktreeId, branch: null })
       this.db.exec('COMMIT')
       return capability
     } catch (error) {

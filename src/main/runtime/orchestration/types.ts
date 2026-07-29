@@ -246,6 +246,8 @@ export type TaskRow = {
   run_id: string
   parent_id: string | null
   created_by_terminal_handle: string | null
+  worktree_id: string | null
+  branch: string | null
   task_title: string | null
   display_name: string | null
   spec: string
