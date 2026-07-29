@@ -239,15 +239,12 @@ describe('gitlab client — MR operations', () => {
       )
     })
 
-    it('falls back to `glab mr view` when project ref is unresolved', async () => {
+    it('fails closed without invoking glab when project ref is unresolved', async () => {
+      // Why: `glab mr view` is unpinned — it would target whatever host glab
+      // infers from cwd/config rather than the configured instance.
       getProjectRefMock.mockResolvedValueOnce(null)
-      glabExecFileAsyncMock.mockResolvedValueOnce({
-        stdout: JSON.stringify({ iid: 5, title: 't', state: 'opened' })
-      })
-      await getMergeRequest('/repo', 5)
-      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(['mr', 'view', '5', '--output', 'json'], {
-        cwd: '/repo'
-      })
+      await expect(getMergeRequest('/repo', 5)).resolves.toBeNull()
+      expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
     })
 
     it('returns null when glab errors', async () => {

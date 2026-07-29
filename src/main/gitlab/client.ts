@@ -258,17 +258,19 @@ export async function getMergeRequest(
   const localGitOptions = localGitArgs[0] ?? {}
   const knownHosts = await getGlabKnownHosts(connectionId, localGitOptions)
   const projectRef = await getProjectRef(repoPath, knownHosts, connectionId, ...localGitArgs)
+  // Why: `glab mr view` infers the host from cwd/glab config, so an unresolved
+  // project would query an instance we never configured. Fail closed instead.
+  if (!projectRef) {
+    return null
+  }
   await acquire()
   try {
-    const args = projectRef
-      ? [
-          'api',
-          ...glabHostnameArgs(projectRef, connectionId),
-          `projects/${encodedProject(projectRef.path)}/merge_requests/${iid}`
-        ]
-      : ['mr', 'view', String(iid), '--output', 'json']
     const { stdout } = await glabExecFileAsync(
-      args,
+      [
+        'api',
+        ...glabHostnameArgs(projectRef, connectionId),
+        `projects/${encodedProject(projectRef.path)}/merge_requests/${iid}`
+      ],
       glabRepoExecOptions(repoPath, connectionId, localGitOptions)
     )
     const data = JSON.parse(stdout) as Parameters<typeof mapMRInfo>[0] & {
@@ -640,24 +642,23 @@ export async function listTodos(
   connectionId?: string | null,
   localGitOptions: LocalGitExecOptions = {}
 ): Promise<GitLabTodo[]> {
-  const projectRef = await getProjectRef(
-    repoPath,
-    await getGlabKnownHosts(connectionId, localGitOptions),
-    connectionId,
-    localGitOptions
-  )
+  const knownHosts = await getGlabKnownHosts(connectionId, localGitOptions)
+  const projectRef = await getProjectRef(repoPath, knownHosts, connectionId, localGitOptions)
   if (connectionId && !projectRef) {
+    return []
+  }
+  // Why: todos are user-scoped, but an unpinned `glab api` infers the host from
+  // cwd/glab config. Pin to the configured instance when origin isn't a GitLab
+  // remote (local/folder workspaces), and fail closed when nothing is configured.
+  const hostname = projectRef?.host ?? knownHosts[0]
+  if (!hostname) {
     return []
   }
   await acquire()
   try {
     // Why: per_page=50 keeps this cross-project view cheap; the UI only shows top-priority todos.
     const { stdout } = await glabExecFileAsync(
-      [
-        'api',
-        ...(projectRef ? glabHostnameArgs(projectRef, connectionId) : []),
-        'todos?state=pending&per_page=50'
-      ],
+      ['api', '--hostname', hostname, 'todos?state=pending&per_page=50'],
       glabRepoExecOptions(repoPath, connectionId, localGitOptions)
     )
     type RESTTodo = {
