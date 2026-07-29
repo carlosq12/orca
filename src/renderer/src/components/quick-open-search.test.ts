@@ -60,6 +60,12 @@ describe('quick-open-search', () => {
     expect(rankQuickOpenFiles('ab c', files)).toEqual([{ path: 'a1234b/c/file.ts', score: -1 }])
   })
 
+  it('keeps multi-term matches when an individual term scores negative one', () => {
+    const files = prepareQuickOpenFiles(['a123/b/c/file.ts'])
+
+    expect(rankQuickOpenFiles('ab c', files)).toEqual([{ path: 'a123/b/c/file.ts', score: -6 }])
+  })
+
   it('preserves the single-term negative-one exclusion', () => {
     const files = prepareQuickOpenFiles(['a123/b/file.ts'])
 

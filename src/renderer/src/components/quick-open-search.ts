@@ -60,7 +60,7 @@ export function rankQuickOpenFiles(
   const results: QuickOpenRankedResult[] = []
   for (const file of files) {
     const score = fuzzyMatchIndexedFileTerms(queryTerms, file)
-    if (score === null) {
+    if (score === null || (queryTerms.length === 1 && score === -1)) {
       continue
     }
 
@@ -100,7 +100,7 @@ function fuzzyMatchIndexedFileTerms(
   let totalScore = 0
   for (const queryTerm of queryTerms) {
     const score = fuzzyMatchIndexedFile(queryTerm, file)
-    if (score === -1) {
+    if (score === null) {
       return null
     }
     totalScore += score
@@ -108,7 +108,7 @@ function fuzzyMatchIndexedFileTerms(
   return totalScore
 }
 
-function fuzzyMatchIndexedFile(query: string, file: QuickOpenIndexedFile): number {
+function fuzzyMatchIndexedFile(query: string, file: QuickOpenIndexedFile): number | null {
   let qi = 0
   let score = 0
   let lastMatchIdx = -1
@@ -133,7 +133,7 @@ function fuzzyMatchIndexedFile(query: string, file: QuickOpenIndexedFile): numbe
   }
 
   if (qi < query.length) {
-    return -1
+    return null
   }
 
   if (file.lowerFilename.includes(query)) {
