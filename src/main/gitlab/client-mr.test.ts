@@ -323,8 +323,28 @@ describe('gitlab client — MR operations', () => {
 
       await expect(getRateLimit({ force: true })).resolves.toMatchObject({
         ok: true,
-        snapshot: { host: null, rest: null }
+        snapshot: { host: 'gitlab.com', rest: null }
       })
+    })
+
+    it('pins an omitted host to the configured instance', async () => {
+      // Why: an unpinned `glab api user` would probe whatever host glab infers
+      // from cwd/config rather than the configured instance.
+      glabApiWithHeadersMock.mockResolvedValueOnce({ body: '{}', headers: {} })
+
+      await getRateLimit({ force: true })
+
+      expect(glabApiWithHeadersMock).toHaveBeenCalledWith(['--hostname', 'gitlab.com', 'user'])
+    })
+
+    it('fails closed without invoking glab when no instance is configured', async () => {
+      getGlabKnownHostsMock.mockResolvedValue([])
+
+      await expect(getRateLimit({ force: true })).resolves.toEqual({
+        ok: false,
+        error: 'No GitLab instance is configured'
+      })
+      expect(glabApiWithHeadersMock).not.toHaveBeenCalled()
     })
 
     it('bounds cached rate-limit snapshots across many hosts', async () => {

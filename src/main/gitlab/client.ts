@@ -209,10 +209,14 @@ export async function getRateLimit(options?: {
   force?: boolean
   host?: string | null
 }): Promise<GetGitLabRateLimitResult> {
-  const host = options?.host?.trim() || null
-  const cacheKey = host ?? 'default'
+  // Why: an unpinned `glab api user` infers the host from cwd/glab config, so an
+  // omitted host would spend credentials against an instance we never configured.
+  const host = options?.host?.trim() || (await getGlabKnownHosts())[0] || null
+  if (!host) {
+    return { ok: false, error: 'No GitLab instance is configured' }
+  }
   pruneGitLabRateLimitCache()
-  const cached = gitLabRateLimitCache.get(cacheKey)
+  const cached = gitLabRateLimitCache.get(host)
   if (!options?.force && cached && Date.now() - cached.fetchedAt < GITLAB_RATE_LIMIT_CACHE_TTL_MS) {
     return { ok: true, snapshot: cached }
   }
@@ -220,10 +224,9 @@ export async function getRateLimit(options?: {
   await acquire()
   try {
     // Why: GitLab exposes REST budget headers inconsistently; a null bucket means this host omitted them.
-    const args = host ? ['--hostname', host, 'user'] : ['user']
-    const { headers } = await glabApiWithHeaders(args)
+    const { headers } = await glabApiWithHeaders(['--hostname', host, 'user'])
     const snapshot = parseGitLabRateLimitSnapshot(headers, host)
-    rememberGitLabRateLimitSnapshot(cacheKey, snapshot)
+    rememberGitLabRateLimitSnapshot(host, snapshot)
     return { ok: true, snapshot }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
