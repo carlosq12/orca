@@ -1,92 +1,31 @@
-import { glabExecFileAsync } from '../git/runner'
-import { getSshGitProviderGeneration } from '../providers/ssh-git-dispatch'
-import { DEFAULT_GITLAB_HOSTS, normalizeGitLabHost } from './project-ref-parser'
+import { gitLabHostFromUrl } from '../../shared/gitlab-instance-url'
 
 export type LocalGitExecOptions = {
   wslDistro?: string
 }
 
-const GLAB_KNOWN_HOSTS_TIMEOUT_MS = 10_000
-const knownHostsCacheByExecutionContext = new Map<string, readonly string[]>()
-const knownHostsInFlightByExecutionContext = new Map<string, Promise<readonly string[]>>()
+let configuredGitLabHost = ''
 
-function knownHostsExecutionKey(
-  connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {}
-): string {
-  if (connectionId) {
-    // Why: reconnecting can replace the SSH/relay execution host under the same id.
-    return `connection:${connectionId}:${getSshGitProviderGeneration(connectionId)}`
-  }
-  return localGitOptions.wslDistro ? `wsl:${localGitOptions.wslDistro}` : 'native'
+export function setConfiguredGitLabUrl(value: unknown): void {
+  configuredGitLabHost = gitLabHostFromUrl(value)
 }
 
-/** @internal - exposed for tests only */
-export function _resetKnownHostsCache(): void {
-  knownHostsCacheByExecutionContext.clear()
-  knownHostsInFlightByExecutionContext.clear()
+/** The configured instance host (`host[:port]`), or '' when GitLab is off. */
+export function getConfiguredGitLabHost(): string {
+  return configuredGitLabHost
 }
 
-export function rememberGlabKnownHost(
-  host: string,
-  connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {}
-): void {
-  const normalizedHost = normalizeGitLabHost(host)
-  const key = knownHostsExecutionKey(connectionId, localGitOptions)
-  const cached = knownHostsCacheByExecutionContext.get(key)
-  if (!cached || cached.map(normalizeGitLabHost).includes(normalizedHost)) {
-    return
-  }
-  knownHostsCacheByExecutionContext.set(key, [...cached, normalizedHost])
-}
-
+/**
+ * The configured GitLab instance, as a single-entry host list, or empty when
+ * GitLab is unconfigured. Async and per-host parameters are retained because
+ * callers resolve remotes per execution host; the configured instance is
+ * global, so neither affects the result.
+ */
 export async function getGlabKnownHosts(
-  connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {}
+  _connectionId?: string | null,
+  _localGitOptions: LocalGitExecOptions = {}
 ): Promise<readonly string[]> {
-  const key = knownHostsExecutionKey(connectionId, localGitOptions)
-  const cached = knownHostsCacheByExecutionContext.get(key)
-  if (cached) {
-    return cached
-  }
-  const inFlight = knownHostsInFlightByExecutionContext.get(key)
-  if (inFlight) {
-    return inFlight
-  }
-  const probe = probeGlabKnownHosts(key, connectionId, localGitOptions)
-  knownHostsInFlightByExecutionContext.set(key, probe)
-  try {
-    return await probe
-  } finally {
-    if (knownHostsInFlightByExecutionContext.get(key) === probe) {
-      knownHostsInFlightByExecutionContext.delete(key)
-    }
-  }
-}
-
-async function probeGlabKnownHosts(
-  key: string,
-  connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {}
-): Promise<readonly string[]> {
-  try {
-    // Why: auth config belongs to the executing host; do not share native, WSL,
-    // or reconnected SSH/relay results, and bound an otherwise global probe.
-    const { stdout, stderr } = await glabExecFileAsync(['auth', 'status'], {
-      timeout: GLAB_KNOWN_HOSTS_TIMEOUT_MS,
-      ...(!connectionId && localGitOptions.wslDistro
-        ? { wslDistro: localGitOptions.wslDistro }
-        : {})
-    })
-    const hosts = parseGlabAuthStatusHosts(`${stdout}\n${stderr}`)
-    const merged = Array.from(new Set([...DEFAULT_GITLAB_HOSTS, ...hosts]))
-    knownHostsCacheByExecutionContext.set(key, merged)
-    return merged
-  } catch {
-    // Keep failures uncached so auth or tunnel recovery is discovered later.
-    return [...DEFAULT_GITLAB_HOSTS]
-  }
+  return configuredGitLabHost ? [configuredGitLabHost] : []
 }
 
 export function parseGlabAuthStatusHosts(output: string): string[] {

@@ -234,20 +234,17 @@ describe('gitlab client — MR operations', () => {
         headSha: 'deadbeef'
       })
       expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-        ['api', 'projects/g%2Fp/merge_requests/10'],
+        ['api', '--hostname', 'gitlab.com', 'projects/g%2Fp/merge_requests/10'],
         { cwd: '/repo' }
       )
     })
 
-    it('falls back to `glab mr view` when project ref is unresolved', async () => {
+    it('fails closed without invoking glab when project ref is unresolved', async () => {
+      // Why: `glab mr view` is unpinned — it would target whatever host glab
+      // infers from cwd/config rather than the configured instance.
       getProjectRefMock.mockResolvedValueOnce(null)
-      glabExecFileAsyncMock.mockResolvedValueOnce({
-        stdout: JSON.stringify({ iid: 5, title: 't', state: 'opened' })
-      })
-      await getMergeRequest('/repo', 5)
-      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(['mr', 'view', '5', '--output', 'json'], {
-        cwd: '/repo'
-      })
+      await expect(getMergeRequest('/repo', 5)).resolves.toBeNull()
+      expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
     })
 
     it('returns null when glab errors', async () => {
@@ -284,9 +281,51 @@ describe('gitlab client — MR operations', () => {
         hosts: ['gitlab.com'],
         activeHost: 'gitlab.com'
       })
-      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(['auth', 'status'], {
-        allowDefaultWslFallback: false
+      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
+        ['auth', 'status', '--hostname', 'gitlab.com'],
+        { allowDefaultWslFallback: false }
+      )
+    })
+
+    it('reports only the configured host when the status output lists others', async () => {
+      // Why: the report must never surface an instance the user never configured.
+      glabExecFileAsyncMock.mockResolvedValueOnce({
+        stdout: '✓ Logged in to gitlab.com as alice\n✓ Logged in to gitlab.example.com as alice\n',
+        stderr: ''
       })
+
+      await expect(diagnoseAuth()).resolves.toMatchObject({
+        authenticated: true,
+        hosts: ['gitlab.com'],
+        activeHost: 'gitlab.com'
+      })
+    })
+
+    it('reports unauthenticated when the configured host is absent from the status', async () => {
+      glabExecFileAsyncMock.mockResolvedValueOnce({
+        stdout: '✓ Logged in to gitlab.example.com as alice\n',
+        stderr: ''
+      })
+
+      await expect(diagnoseAuth()).resolves.toMatchObject({
+        glabAvailable: true,
+        authenticated: false,
+        hosts: [],
+        activeHost: null
+      })
+    })
+
+    it('fails closed without invoking glab when no instance is configured', async () => {
+      getGlabKnownHostsMock.mockResolvedValue([])
+
+      await expect(diagnoseAuth()).resolves.toMatchObject({
+        glabAvailable: false,
+        authenticated: false,
+        hosts: [],
+        activeHost: null,
+        error: 'No GitLab instance is configured'
+      })
+      expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
     })
   })
 
@@ -326,8 +365,28 @@ describe('gitlab client — MR operations', () => {
 
       await expect(getRateLimit({ force: true })).resolves.toMatchObject({
         ok: true,
-        snapshot: { host: null, rest: null }
+        snapshot: { host: 'gitlab.com', rest: null }
       })
+    })
+
+    it('pins an omitted host to the configured instance', async () => {
+      // Why: an unpinned `glab api user` would probe whatever host glab infers
+      // from cwd/config rather than the configured instance.
+      glabApiWithHeadersMock.mockResolvedValueOnce({ body: '{}', headers: {} })
+
+      await getRateLimit({ force: true })
+
+      expect(glabApiWithHeadersMock).toHaveBeenCalledWith(['--hostname', 'gitlab.com', 'user'])
+    })
+
+    it('fails closed without invoking glab when no instance is configured', async () => {
+      getGlabKnownHostsMock.mockResolvedValue([])
+
+      await expect(getRateLimit({ force: true })).resolves.toEqual({
+        ok: false,
+        error: 'No GitLab instance is configured'
+      })
+      expect(glabApiWithHeadersMock).not.toHaveBeenCalled()
     })
 
     it('bounds cached rate-limit snapshots across many hosts', async () => {
@@ -363,6 +422,8 @@ describe('gitlab client — MR operations', () => {
       expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
         [
           'api',
+          '--hostname',
+          'gitlab.com',
           'projects/g%2Fp/merge_requests?source_branch=feature%2Ffoo&order_by=updated_at&sort=desc&per_page=1'
         ],
         { cwd: '/repo' }
@@ -394,7 +455,7 @@ describe('gitlab client — MR operations', () => {
 
       await getMergeRequestForBranch('/repo', 'refs/heads/feature/bar')
       const callArgs = glabExecFileAsyncMock.mock.calls[0][0] as string[]
-      expect(callArgs[1]).toContain('source_branch=feature%2Fbar')
+      expect(callArgs.at(-1)).toContain('source_branch=feature%2Fbar')
     })
 
     it('returns null when no MR matches the branch', async () => {
@@ -418,7 +479,7 @@ describe('gitlab client — MR operations', () => {
       expect(mr?.number).toBe(9)
       expect(mr?.pipelineStatus).toBe('success')
       expect(glabExecFileAsyncMock).toHaveBeenLastCalledWith(
-        ['api', 'projects/g%2Fp/merge_requests/9'],
+        ['api', '--hostname', 'gitlab.com', 'projects/g%2Fp/merge_requests/9'],
         { cwd: '/repo' }
       )
     })
@@ -571,7 +632,7 @@ describe('gitlab client — MR operations', () => {
 
       expect(mr).toMatchObject({ number: 42, state: 'merged' })
       expect(glabExecFileAsyncMock).toHaveBeenLastCalledWith(
-        ['api', 'projects/g%2Fp/merge_requests/42'],
+        ['api', '--hostname', 'gitlab.com', 'projects/g%2Fp/merge_requests/42'],
         { cwd: '/repo' }
       )
     })
@@ -654,6 +715,8 @@ describe('gitlab client — MR operations', () => {
       })
       expect(glabApiWithHeadersMock).toHaveBeenCalledWith(
         [
+          '--hostname',
+          'gitlab.com',
           'projects/g%2Fp/merge_requests?page=1&per_page=20&order_by=updated_at&sort=desc&with_merge_status_recheck=false&state=opened'
         ],
         { cwd: '/repo' }
@@ -675,6 +738,8 @@ describe('gitlab client — MR operations', () => {
       )
       expect(glabApiWithHeadersMock).toHaveBeenCalledWith(
         [
+          '--hostname',
+          'gitlab.com',
           'projects/g%2Fp/merge_requests?page=1&per_page=20&order_by=updated_at&sort=desc&with_merge_status_recheck=false&state=opened'
         ],
         { cwd: '/repo', wslDistro: 'Ubuntu' }
@@ -719,7 +784,7 @@ describe('gitlab client — MR operations', () => {
         glabApiWithHeadersMock.mockResolvedValueOnce({ body: '[]', headers: {} })
         await listMergeRequests('/repo', state, 1, 20)
         const callArgs = glabApiWithHeadersMock.mock.calls[0][0] as string[]
-        expect(callArgs[0]).toContain(`state=${state}`)
+        expect(callArgs.at(-1)).toContain(`state=${state}`)
       }
     })
 
@@ -727,7 +792,7 @@ describe('gitlab client — MR operations', () => {
       glabApiWithHeadersMock.mockResolvedValueOnce({ body: '[]', headers: {} })
       await listMergeRequests('/repo', 'opened', 1, 20, undefined, 'fix login')
       const callArgs = glabApiWithHeadersMock.mock.calls[0][0] as string[]
-      expect(callArgs[0]).toContain('&search=fix%20login')
+      expect(callArgs.at(-1)).toContain('&search=fix%20login')
     })
 
     it('omits &search= for an empty or whitespace-only query', async () => {
@@ -758,84 +823,18 @@ describe('gitlab client — MR operations', () => {
       expect(result.items[0].isCrossRepository).toBe(true)
     })
 
-    it('falls back to glab mr list when project ref is unresolved', async () => {
-      resolveIssueSourceMock.mockResolvedValueOnce({
-        source: null,
-        fellBack: false
-      })
-      glabExecFileAsyncMock.mockResolvedValueOnce({
-        stdout: JSON.stringify([
-          {
-            id: 300,
-            iid: 3,
-            title: 'fallback mr',
-            state: 'opened',
-            web_url: 'https://gitlab.com/-/merge_requests/3',
-            updated_at: '2026-05-05',
-            source_project_id: 5,
-            target_project_id: 5
-          }
-        ])
-      })
+    it('returns not_found without cwd inference when project ref is unresolved', async () => {
+      resolveIssueSourceMock.mockResolvedValueOnce({ source: null, fellBack: false })
+
       const result = await listMergeRequests('/repo', 'opened')
-      expect(result.items).toHaveLength(1)
-      expect(result.items[0].title).toBe('fallback mr')
-      expect(glabApiWithHeadersMock).not.toHaveBeenCalled()
-      expect(glabExecFileAsyncMock).toHaveBeenCalledWith(
-        [
-          'mr',
-          'list',
-          '--output',
-          'json',
-          '--per-page',
-          '20',
-          '--page',
-          '1',
-          '--order',
-          'updated_at',
-          '--sort',
-          'desc'
-        ],
-        { cwd: '/repo' }
-      )
-    })
 
-    it('threads --search into the cwd fallback when a query is supplied', async () => {
-      resolveIssueSourceMock.mockResolvedValueOnce({
-        source: null,
-        fellBack: false
-      })
-      glabExecFileAsyncMock.mockResolvedValueOnce({ stdout: '[]' })
-      await listMergeRequests('/repo', 'opened', 1, 20, undefined, 'fix login')
-      expect(glabApiWithHeadersMock).not.toHaveBeenCalled()
-      const callArgs = glabExecFileAsyncMock.mock.calls[0][0] as string[]
-      // Why (#6263): the cwd-inferred fallback must honor the typed query too.
-      const searchIdx = callArgs.indexOf('--search')
-      expect(searchIdx).toBeGreaterThanOrEqual(0)
-      expect(callArgs[searchIdx + 1]).toBe('fix login')
-    })
-
-    it('omits --search from the cwd fallback for a whitespace-only query', async () => {
-      resolveIssueSourceMock.mockResolvedValueOnce({
-        source: null,
-        fellBack: false
-      })
-      glabExecFileAsyncMock.mockResolvedValueOnce({ stdout: '[]' })
-      await listMergeRequests('/repo', 'opened', 1, 20, undefined, '   ')
-      const callArgs = glabExecFileAsyncMock.mock.calls[0][0] as string[]
-      expect(callArgs).not.toContain('--search')
-    })
-
-    it('classifies fallback errors into the result envelope', async () => {
-      resolveIssueSourceMock.mockResolvedValueOnce({
-        source: null,
-        fellBack: false
-      })
-      glabExecFileAsyncMock.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'))
-      const result = await listMergeRequests('/repo', 'opened')
-      expect(result.error?.type).toBe('permission_denied')
       expect(result.items).toEqual([])
+      expect(result.error).toEqual({
+        type: 'not_found',
+        message: 'No GitLab project found for this repository.'
+      })
       expect(glabApiWithHeadersMock).not.toHaveBeenCalled()
+      expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
     })
 
     it('does not run the cwd fallback for unresolved SSH repos', async () => {

@@ -121,6 +121,23 @@ describe('registerSettingsHandlers', () => {
     expect(event.returnValue).toEqual({ terminalMainSideEffectAuthority: false })
   })
 
+  it('normalizes the configured GitLab URL before persistence', async () => {
+    store.getSettings.mockReturnValue({ gitlabUrl: 'https://gitlab.com' })
+    store.updateSettings.mockReturnValue({ gitlabUrl: 'https://gitlab.example.com:8443' })
+    registerSettingsHandlers(store as never)
+    const handler = handleMock.mock.calls.find((call) => call[0] === 'settings:set')?.[1] as (
+      event: typeof settingsInvokeEvent,
+      args: { gitlabUrl: string }
+    ) => Promise<unknown>
+
+    await handler(settingsInvokeEvent, { gitlabUrl: ' HTTPS://GitLab.Example.com:8443/// ' })
+
+    expect(store.updateSettings).toHaveBeenCalledWith(
+      { gitlabUrl: 'https://gitlab.example.com:8443' },
+      { notifyListeners: true, originWebContentsId: 1 }
+    )
+  })
+
   it('rejects durable Active Server writes through generic settings:set', async () => {
     store.getSettings.mockReturnValue({ activeRuntimeEnvironmentId: null })
     store.updateSettings.mockReturnValue({ activeRuntimeEnvironmentId: null })

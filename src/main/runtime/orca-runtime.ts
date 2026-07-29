@@ -596,6 +596,7 @@ import {
   type GitLabIssueListState
 } from '../gitlab/gitlab-preload-args'
 import { recordGitLabProjectRecent } from '../gitlab/gitlab-project-recents'
+import { setConfiguredGitLabUrl } from '../gitlab/gitlab-known-host-probe'
 import { inspectSetupScriptImportCandidates } from '../../shared/setup-script-imports'
 import type {
   CreateHostedReviewInput,
@@ -1059,6 +1060,7 @@ type RuntimeStore = {
     prBotAuthorOverrides?: GlobalSettings['prBotAuthorOverrides']
     terminalQuickCommands?: GlobalSettings['terminalQuickCommands']
     gitlabProjects?: GlobalSettings['gitlabProjects']
+    gitlabUrl?: GlobalSettings['gitlabUrl']
     mobileAutoRestoreFitMs?: number | null
     mobileEmulatorEnabled?: boolean
     mobileEmulatorDefaultDeviceUdid?: string | null
@@ -1077,6 +1079,7 @@ type RuntimeStore = {
     updates: Partial<GlobalSettings>,
     options?: { notifyListeners?: boolean; originWebContentsId?: number }
   ) => unknown
+  onSettingsChanged?: Store['onSettingsChanged']
 }
 
 export type RuntimeAutomationCreateInput = Omit<
@@ -3015,6 +3018,16 @@ export class OrcaRuntimeService {
     }
   ) {
     this.store = store
+    // Why: the configured GitLab instance gates every host-pinned glab call and
+    // the known-hosts list, and the desktop wiring lives in registerCoreHandlers,
+    // which never runs under `orca serve`. Source it here — the runtime ctor runs
+    // in BOTH window and serve — so remote hosts resolve the same one instance.
+    setConfiguredGitLabUrl(store?.getSettings().gitlabUrl)
+    store?.onSettingsChanged?.((updates) => {
+      if ('gitlabUrl' in updates) {
+        setConfiguredGitLabUrl(updates.gitlabUrl)
+      }
+    })
     // Why: per-device tab selections must survive host restarts, or every phone snaps back to the first tab on return.
     const persistedClientTabSelections = store?.getMobileClientTabSelections?.()
     if (persistedClientTabSelections) {

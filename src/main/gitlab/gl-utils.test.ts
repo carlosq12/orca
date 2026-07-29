@@ -13,7 +13,6 @@ vi.mock('../git/runner', () => ({
 
 import {
   _getProjectRefCacheSize,
-  _resetKnownHostsCache,
   _resetProjectRefCache,
   classifyGlabError,
   classifyListIssuesError,
@@ -21,9 +20,11 @@ import {
   getGlabKnownHosts,
   getProjectRef,
   getProjectRefForRemote,
+  glabHostnameArgs,
   parseGlabApiResponse,
   parseGlabAuthStatusHosts,
-  resolveIssueSource
+  resolveIssueSource,
+  setConfiguredGitLabUrl
 } from './gl-utils'
 import { registerSshGitProvider, unregisterSshGitProvider } from '../providers/ssh-git-dispatch'
 
@@ -306,6 +307,19 @@ describe('glab error classification', () => {
   })
 })
 
+describe('glab hostname routing', () => {
+  it('routes local and remote project operations to the resolved self-hosted instance', () => {
+    const projectRef = { host: 'gitlab.internal', path: 'team/orca' }
+
+    expect(glabHostnameArgs(projectRef)).toEqual(['--hostname', 'gitlab.internal'])
+    expect(glabHostnameArgs(projectRef, 'conn-1')).toEqual(['--hostname', 'gitlab.internal'])
+  })
+
+  it('omits hostname only when no project was resolved', () => {
+    expect(glabHostnameArgs(null)).toEqual([])
+  })
+})
+
 describe('glab auth status host parsing', () => {
   it('extracts hosts from "Logged in to <host>" lines', () => {
     const out = `
@@ -422,179 +436,19 @@ describe('parseGlabApiResponse', () => {
 })
 
 describe('getGlabKnownHosts', () => {
-  beforeEach(() => {
-    glabExecFileAsyncMock.mockReset()
-    _resetKnownHostsCache()
+  it('does not resolve a GitLab host until one is configured', async () => {
+    setConfiguredGitLabUrl('')
+
+    await expect(getGlabKnownHosts()).resolves.toEqual([])
+    expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
   })
 
-  it('returns gitlab.com plus auth-status hosts, deduped', async () => {
-    glabExecFileAsyncMock.mockResolvedValueOnce({
-      stdout: '✓ Logged in to gitlab.com as user\n✓ Logged in to gitlab.example.com as user\n',
-      stderr: ''
-    })
+  it('reports the configured instance, port included, and drops it when cleared', async () => {
+    setConfiguredGitLabUrl('https://gitlab.example.com:8443')
+    await expect(getGlabKnownHosts()).resolves.toEqual(['gitlab.example.com:8443'])
 
-    await expect(getGlabKnownHosts()).resolves.toEqual(['gitlab.com', 'gitlab.example.com'])
-    expect(glabExecFileAsyncMock).toHaveBeenCalledWith(['auth', 'status'], { timeout: 10_000 })
-  })
-
-  it('falls back to default when glab auth status fails', async () => {
-    glabExecFileAsyncMock.mockRejectedValueOnce(new Error('glab not authenticated'))
-
-    await expect(getGlabKnownHosts()).resolves.toEqual(['gitlab.com'])
-  })
-
-  it('caches the result across calls', async () => {
-    glabExecFileAsyncMock.mockResolvedValueOnce({
-      stdout: '✓ Logged in to gitlab.com as user\n',
-      stderr: ''
-    })
-
-    await getGlabKnownHosts()
-    await getGlabKnownHosts()
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('coalesces many simultaneous callers in one execution context', async () => {
-    let resolveProbe!: (value: { stdout: string; stderr: string }) => void
-    glabExecFileAsyncMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveProbe = resolve
-        })
-    )
-
-    const probes = Array.from({ length: 64 }, () => getGlabKnownHosts())
-
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(1)
-    resolveProbe({ stdout: 'Logged in to gitlab.concurrent.test as user\n', stderr: '' })
-    const results = await Promise.all(probes)
-    expect(results.every((result) => result === results[0])).toBe(true)
-    expect(results[0]).toEqual(['gitlab.com', 'gitlab.concurrent.test'])
-  })
-
-  it('keeps simultaneous native, WSL distro, and connection probes isolated', async () => {
-    glabExecFileAsyncMock
-      .mockResolvedValueOnce({ stdout: 'Logged in to ubuntu.test as user\n', stderr: '' })
-      .mockResolvedValueOnce({ stdout: 'Logged in to debian.test as user\n', stderr: '' })
-      .mockResolvedValueOnce({ stdout: 'Logged in to native.test as user\n', stderr: '' })
-      .mockResolvedValueOnce({ stdout: 'Logged in to ssh.test as user\n', stderr: '' })
-
-    const [ubuntu, ubuntuAgain, debian, native, ssh] = await Promise.all([
-      getGlabKnownHosts(undefined, { wslDistro: 'Ubuntu' }),
-      getGlabKnownHosts(undefined, { wslDistro: 'Ubuntu' }),
-      getGlabKnownHosts(undefined, { wslDistro: 'Debian' }),
-      getGlabKnownHosts(),
-      getGlabKnownHosts('conn-1')
-    ])
-
-    expect(ubuntuAgain).toBe(ubuntu)
-    expect(ubuntu).toEqual(['gitlab.com', 'ubuntu.test'])
-    expect(debian).toEqual(['gitlab.com', 'debian.test'])
-    expect(native).toEqual(['gitlab.com', 'native.test'])
-    expect(ssh).toEqual(['gitlab.com', 'ssh.test'])
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(4)
-    expect(glabExecFileAsyncMock).toHaveBeenNthCalledWith(1, ['auth', 'status'], {
-      timeout: 10_000,
-      wslDistro: 'Ubuntu'
-    })
-    expect(glabExecFileAsyncMock).toHaveBeenNthCalledWith(2, ['auth', 'status'], {
-      timeout: 10_000,
-      wslDistro: 'Debian'
-    })
-  })
-
-  it('recognizes a self-hosted host on a non-default port', async () => {
-    glabExecFileAsyncMock.mockResolvedValueOnce({
-      stdout: '✓ Logged in to gitlab.example.com:8080 as user\n',
-      stderr: ''
-    })
-
-    await expect(getGlabKnownHosts()).resolves.toEqual(['gitlab.com', 'gitlab.example.com:8080'])
-  })
-
-  it('caches per connection — the local probe does not satisfy a connection probe', async () => {
-    glabExecFileAsyncMock
-      .mockResolvedValueOnce({ stdout: '✓ Logged in to gitlab.com as user\n', stderr: '' })
-      .mockResolvedValueOnce({
-        stdout: '✓ Logged in to gitlab.example.com:8080 as user\n',
-        stderr: ''
-      })
-
-    await expect(getGlabKnownHosts()).resolves.toEqual(['gitlab.com'])
-    await expect(getGlabKnownHosts('conn-1')).resolves.toEqual([
-      'gitlab.com',
-      'gitlab.example.com:8080'
-    ])
-    // A second probe for the same connection is served from cache.
-    await expect(getGlabKnownHosts('conn-1')).resolves.toEqual([
-      'gitlab.com',
-      'gitlab.example.com:8080'
-    ])
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('does not permanently cache the failure fallback — a later probe can re-discover hosts', async () => {
-    glabExecFileAsyncMock
-      .mockRejectedValueOnce(new Error('ssh tunnel not ready'))
-      .mockResolvedValueOnce({
-        stdout: '✓ Logged in to gitlab.example.com:8080 as user\n',
-        stderr: ''
-      })
-
-    // First probe fails → canonical default, NOT cached.
-    await expect(getGlabKnownHosts('conn-1')).resolves.toEqual(['gitlab.com'])
-    // Re-probe (e.g. after tunnel comes up) discovers the real host.
-    await expect(getGlabKnownHosts('conn-1')).resolves.toEqual([
-      'gitlab.com',
-      'gitlab.example.com:8080'
-    ])
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('removes a timed-out probe from in-flight state so a later call retries', async () => {
-    let rejectProbe!: (error: Error) => void
-    glabExecFileAsyncMock
-      .mockImplementationOnce(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectProbe = reject
-          })
-      )
-      .mockResolvedValueOnce({ stdout: 'Logged in to recovered.test as user\n', stderr: '' })
-
-    const first = getGlabKnownHosts(undefined, { wslDistro: 'Ubuntu' })
-    const concurrent = getGlabKnownHosts(undefined, { wslDistro: 'Ubuntu' })
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(1)
-    rejectProbe(new Error('wsl.exe timed out.'))
-
-    await expect(Promise.all([first, concurrent])).resolves.toEqual([
-      ['gitlab.com'],
-      ['gitlab.com']
-    ])
-    await expect(getGlabKnownHosts(undefined, { wslDistro: 'Ubuntu' })).resolves.toEqual([
-      'gitlab.com',
-      'recovered.test'
-    ])
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('does not reuse a successful result after an SSH provider reconnects', async () => {
-    const connectionId = 'conn-reconnected'
-    registerSshGitProvider(connectionId, {} as never)
-    glabExecFileAsyncMock
-      .mockResolvedValueOnce({ stdout: 'Logged in to old-tunnel.test as user\n', stderr: '' })
-      .mockResolvedValueOnce({ stdout: 'Logged in to new-tunnel.test as user\n', stderr: '' })
-
-    await expect(getGlabKnownHosts(connectionId)).resolves.toEqual([
-      'gitlab.com',
-      'old-tunnel.test'
-    ])
-    registerSshGitProvider(connectionId, {} as never)
-    await expect(getGlabKnownHosts(connectionId)).resolves.toEqual([
-      'gitlab.com',
-      'new-tunnel.test'
-    ])
-    expect(glabExecFileAsyncMock).toHaveBeenCalledTimes(2)
-    unregisterSshGitProvider(connectionId)
+    setConfiguredGitLabUrl('not a url')
+    await expect(getGlabKnownHosts()).resolves.toEqual([])
+    expect(glabExecFileAsyncMock).not.toHaveBeenCalled()
   })
 })

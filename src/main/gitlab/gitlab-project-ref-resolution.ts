@@ -1,26 +1,16 @@
-import { gitExecFileAsync, glabExecFileAsync } from '../git/runner'
+import { gitExecFileAsync } from '../git/runner'
 import type { IssueSourcePreference } from '../../shared/types'
 import { getSshGitProvider } from '../providers/ssh-git-dispatch'
 import { clearProjectRefInFlight, runProjectRefProbeOnce } from './project-ref-inflight'
-import {
-  parseGlabAuthStatusHosts,
-  rememberGlabKnownHost,
-  type LocalGitExecOptions
-} from './gitlab-known-host-probe'
-import {
-  DEFAULT_GITLAB_HOSTS,
-  normalizeGitLabHost,
-  parseGitLabProjectRef,
-  parseRemoteProjectRefCandidate,
-  type ProjectRef
-} from './project-ref-parser'
+import type { LocalGitExecOptions } from './gitlab-known-host-probe'
+import { DEFAULT_GITLAB_HOSTS, parseGitLabProjectRef, type ProjectRef } from './project-ref-parser'
 
 export { DEFAULT_GITLAB_HOSTS, parseGitLabProjectRef }
 export type { ProjectRef }
 export {
-  _resetKnownHostsCache,
   getGlabKnownHosts,
-  parseGlabAuthStatusHosts
+  parseGlabAuthStatusHosts,
+  setConfiguredGitLabUrl
 } from './gitlab-known-host-probe'
 export type { LocalGitExecOptions } from './gitlab-known-host-probe'
 
@@ -97,20 +87,6 @@ async function resolveProjectRefForRemote(
     if (result) {
       rememberProjectRefCacheEntry(cacheKey, result)
       return result
-    }
-    const remoteCandidate = parseRemoteProjectRefCandidate(stdout)
-    if (
-      remoteCandidate &&
-      (await isGlabConfiguredForRemoteHost(
-        repoPath,
-        remoteCandidate,
-        connectionId,
-        localGitOptions
-      ))
-    ) {
-      rememberGlabKnownHost(remoteCandidate.host, connectionId, localGitOptions)
-      rememberProjectRefCacheEntry(cacheKey, remoteCandidate)
-      return remoteCandidate
     }
   } catch {
     if (connectionId) {
@@ -215,30 +191,9 @@ export function glabRepoExecOptions(
 
 export function glabHostnameArgs(
   projectRef: Pick<ProjectRef, 'host'> | null | undefined,
-  connectionId?: string | null
+  _connectionId?: string | null
 ): string[] {
-  return connectionId && projectRef?.host ? ['--hostname', projectRef.host] : []
-}
-
-async function isGlabConfiguredForRemoteHost(
-  repoPath: string,
-  projectRef: Pick<ProjectRef, 'host'>,
-  connectionId?: string | null,
-  localGitOptions: LocalGitExecOptions = {}
-): Promise<boolean> {
-  try {
-    const result = await glabExecFileAsync(
-      ['auth', 'status', '--hostname', projectRef.host],
-      glabRepoExecOptions(repoPath, connectionId, localGitOptions)
-    )
-    return result !== undefined
-  } catch (error) {
-    const execLike = error as { stdout?: unknown; stderr?: unknown; message?: unknown }
-    const output =
-      [execLike.stdout, execLike.stderr, execLike.message]
-        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        .join('\n') || String(error)
-    const hosts = parseGlabAuthStatusHosts(output).map(normalizeGitLabHost)
-    return hosts.includes(normalizeGitLabHost(projectRef.host))
-  }
+  // Why: cwd inference is ambiguous when glab has multiple authenticated hosts;
+  // route every resolved project explicitly, including local and WSL repos.
+  return projectRef?.host ? ['--hostname', projectRef.host] : []
 }

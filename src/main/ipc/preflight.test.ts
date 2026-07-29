@@ -86,6 +86,7 @@ vi.mock('../gitea/client', () => ({
   getGiteaAuthStatus: getGiteaAuthStatusMock
 }))
 
+import { setConfiguredGitLabUrl } from '../gitlab/gitlab-known-host-probe'
 import {
   _resetPreflightCache,
   detectInstalledAgents,
@@ -154,6 +155,9 @@ describe('preflight', () => {
     getAzureDevOpsAuthStatusMock.mockResolvedValue(defaultAzureDevOpsStatus)
     getGiteaAuthStatusMock.mockResolvedValue(defaultGiteaStatus)
     _resetPreflightCache()
+    // Why: glab auth is only probed for the configured instance, so every
+    // pre-existing case needs one set before it can report authenticated.
+    setConfiguredGitLabUrl('https://gitlab.com')
     Object.defineProperty(process, 'platform', {
       configurable: true,
       value: 'darwin'
@@ -191,7 +195,7 @@ describe('preflight', () => {
     expect(status).toEqual({
       git: { installed: true },
       gh: { installed: true, authenticated: true },
-      glab: { installed: true, authenticated: true },
+      glab: { installed: true, authenticated: true, configured: true },
       bitbucket: defaultBitbucketStatus,
       azureDevOps: defaultAzureDevOpsStatus,
       gitea: defaultGiteaStatus
@@ -200,10 +204,15 @@ describe('preflight', () => {
       encoding: 'utf-8',
       timeout: 5000
     })
-    expect(execFileAsyncMock).toHaveBeenNthCalledWith(5, 'glab', ['auth', 'status'], {
-      encoding: 'utf-8',
-      timeout: 5000
-    })
+    expect(execFileAsyncMock).toHaveBeenNthCalledWith(
+      5,
+      'glab',
+      ['auth', 'status', '--hostname', 'gitlab.com'],
+      {
+        encoding: 'utf-8',
+        timeout: 5000
+      }
+    )
   })
 
   it('treats gh as unauthenticated when gh auth status fails without auth markers', async () => {
@@ -241,7 +250,7 @@ describe('preflight', () => {
 
     const status = await runPreflightCheck()
 
-    expect(status.glab).toEqual({ installed: false, authenticated: false })
+    expect(status.glab).toEqual({ installed: false, authenticated: false, configured: true })
     // Why: with glab uninstalled, glab auth status must not run — that
     // would surface a misleading "command not found" error in logs.
     expect(execFileAsyncMock).toHaveBeenCalledTimes(4)
@@ -257,7 +266,180 @@ describe('preflight', () => {
 
     const status = await runPreflightCheck()
 
-    expect(status.glab).toEqual({ installed: true, authenticated: false })
+    expect(status.glab).toEqual({ installed: true, authenticated: false, configured: true })
+  })
+
+  it('scopes glab auth status to the configured self-hosted instance', async () => {
+    setConfiguredGitLabUrl('https://gitlab.example.com')
+    execFileAsyncMock
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+      .mockResolvedValueOnce({ stdout: 'Logged in to gitlab.example.com\n' })
+
+    const status = await runPreflightCheck()
+
+    expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
+    expect(execFileAsyncMock).toHaveBeenNthCalledWith(
+      5,
+      'glab',
+      ['auth', 'status', '--hostname', 'gitlab.example.com'],
+      { encoding: 'utf-8', timeout: 5000 }
+    )
+  })
+
+  // Why: glab rejects `--hostname host:port` outright, so a ported instance must
+  // be scoped through GITLAB_HOST or the probe fails for every ported install.
+  it('scopes a ported self-hosted instance through GITLAB_HOST instead of --hostname', async () => {
+    setConfiguredGitLabUrl('https://gitlab.example.com:8443')
+    execFileAsyncMock
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+      .mockResolvedValueOnce({ stdout: 'Logged in to gitlab.example.com:8443\n' })
+
+    const status = await runPreflightCheck()
+
+    expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
+    const [command, args, options] = execFileAsyncMock.mock.calls[4] as [
+      string,
+      string[],
+      { env?: NodeJS.ProcessEnv }
+    ]
+    expect(command).toBe('glab')
+    expect(args).toEqual(['auth', 'status'])
+    expect(options.env?.GITLAB_HOST).toBe('gitlab.example.com:8443')
+  })
+
+  it('does not report connected when only an unrelated GitLab host is authenticated', async () => {
+    setConfiguredGitLabUrl('https://gitlab.example.com')
+    execFileAsyncMock
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+      // Why: glab exits non-zero for the queried host even though gitlab.com
+      // is logged in — an unscoped `glab auth status` would have exited 0.
+      .mockRejectedValueOnce({ stderr: 'no token found for gitlab.example.com\n' })
+
+    const status = await runPreflightCheck()
+
+    expect(status.glab).toEqual({ installed: true, authenticated: false, configured: true })
+  })
+
+  it('reports GitLab unconfigured and skips the auth probe when no instance URL is set', async () => {
+    setConfiguredGitLabUrl('')
+    execFileAsyncMock
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+
+    const status = await runPreflightCheck()
+
+    expect(status.glab).toEqual({ installed: true, authenticated: false, configured: false })
+    expect(execFileAsyncMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('re-probes glab auth when the configured instance changes or is cleared', async () => {
+    execFileAsyncMock
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+      .mockResolvedValueOnce({ stdout: 'Logged in to gitlab.com\n' })
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+      .mockRejectedValueOnce({ stderr: 'no token found for gitlab.example.com\n' })
+      .mockResolvedValueOnce({ stdout: 'git version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'gh version 2.0.0\n' })
+      .mockResolvedValueOnce({ stdout: 'glab version 1.92.1\n' })
+      .mockResolvedValueOnce({ stdout: 'github.com\n  - Active account: true\n' })
+
+    await expect(runPreflightCheck()).resolves.toMatchObject({
+      glab: { installed: true, authenticated: true, configured: true }
+    })
+
+    setConfiguredGitLabUrl('https://gitlab.example.com')
+    await expect(runPreflightCheck()).resolves.toMatchObject({
+      glab: { installed: true, authenticated: false, configured: true }
+    })
+
+    setConfiguredGitLabUrl('')
+    await expect(runPreflightCheck()).resolves.toMatchObject({
+      glab: { installed: true, authenticated: false, configured: false }
+    })
+  })
+
+  it('passes the configured hostname to glab auth status inside WSL', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'win32'
+    })
+    setConfiguredGitLabUrl('https://gitlab.example.com')
+    const wslScripts: string[] = []
+    execFileAsyncMock.mockImplementation(async (command, args) => {
+      if (command !== 'wsl.exe') {
+        throw new Error(`unexpected command ${String(command)}`)
+      }
+      const script = String(args[5])
+      wslScripts.push(script)
+      if (script.includes('--version')) {
+        return { stdout: 'version 1.0.0\n' }
+      }
+      if (script.includes('gh') && script.includes('auth status')) {
+        return { stdout: 'github.com\n  - Active account: true\n' }
+      }
+      return { stdout: 'Logged in to gitlab.example.com\n' }
+    })
+
+    const status = await runPreflightCheck(false, { wslDistro: 'Ubuntu' })
+
+    expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
+    expect(
+      wslScripts.some((script) =>
+        /glab[\s\S]*auth[\s\S]*status[\s\S]*--hostname[\s\S]*gitlab\.example\.com/.test(script)
+      )
+    ).toBe(true)
+  })
+
+  // Why: WSLENV is the only way GITLAB_HOST crosses the wsl.exe boundary, and it
+  // only applies to vars present on wsl.exe's own spawn env.
+  it('forwards a ported hostname to WSL glab through GITLAB_HOST and WSLENV', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'win32'
+    })
+    setConfiguredGitLabUrl('https://gitlab.example.com:8443')
+    const glabAuthCalls: { script: string; env?: NodeJS.ProcessEnv }[] = []
+    execFileAsyncMock.mockImplementation(async (command, args, options) => {
+      if (command !== 'wsl.exe') {
+        throw new Error(`unexpected command ${String(command)}`)
+      }
+      const script = String(args[5])
+      if (script.includes('--version')) {
+        return { stdout: 'version 1.0.0\n' }
+      }
+      if (!script.includes('glab')) {
+        return { stdout: 'github.com\n  - Active account: true\n' }
+      }
+      glabAuthCalls.push({ script, env: (options as { env?: NodeJS.ProcessEnv }).env })
+      return { stdout: 'Logged in to gitlab.example.com:8443\n' }
+    })
+
+    const status = await runPreflightCheck(false, { wslDistro: 'Ubuntu' })
+
+    expect(status.glab).toEqual({ installed: true, authenticated: true, configured: true })
+    expect(glabAuthCalls).toHaveLength(1)
+    const [glabAuth] = glabAuthCalls
+    expect(glabAuth.script).not.toContain('--hostname')
+    expect(glabAuth.script).toMatch(/glab[\s\S]*auth[\s\S]*status/)
+    expect(glabAuth.env?.GITLAB_HOST).toBe('gitlab.example.com:8443')
+    expect(glabAuth.env?.WSLENV?.split(':')).toContain('GITLAB_HOST')
   })
 
   it('times out hung local preflight probes', async () => {
@@ -525,7 +707,7 @@ describe('preflight', () => {
     expect(status).toEqual({
       git: { installed: true },
       gh: { installed: true, authenticated: true },
-      glab: { installed: true, authenticated: true },
+      glab: { installed: true, authenticated: true, configured: true },
       bitbucket: defaultBitbucketStatus,
       azureDevOps: defaultAzureDevOpsStatus,
       gitea: defaultGiteaStatus
@@ -553,7 +735,7 @@ describe('preflight', () => {
     expect(firstStatus).toEqual({
       git: { installed: true },
       gh: { installed: true, authenticated: false },
-      glab: { installed: true, authenticated: true },
+      glab: { installed: true, authenticated: true, configured: true },
       bitbucket: defaultBitbucketStatus,
       azureDevOps: defaultAzureDevOpsStatus,
       gitea: defaultGiteaStatus
@@ -561,7 +743,7 @@ describe('preflight', () => {
     expect(refreshedStatus).toEqual({
       git: { installed: true },
       gh: { installed: true, authenticated: true },
-      glab: { installed: true, authenticated: true },
+      glab: { installed: true, authenticated: true, configured: true },
       bitbucket: defaultBitbucketStatus,
       azureDevOps: defaultAzureDevOpsStatus,
       gitea: defaultGiteaStatus

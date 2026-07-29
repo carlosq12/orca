@@ -21,6 +21,11 @@ import {
   normalizeGitLabSearchQuery
 } from '../gitlab/gitlab-preload-args'
 import { recordGitLabProjectRecent } from '../gitlab/gitlab-project-recents'
+import { setConfiguredGitLabUrl } from '../gitlab/gitlab-known-host-probe'
+import {
+  assertConfiguredGitLabHost,
+  assertConfiguredProjectRef
+} from '../gitlab/configured-instance-host-guard'
 import {
   addIssueComment,
   addMRInlineComment,
@@ -98,9 +103,14 @@ function repoConnectionId(repo: Repo): string | null {
   return repo.connectionId ?? null
 }
 
+function localGitOptions(store: Store, repo: Repo): LocalGitExecOptions {
+  const options = getLocalProjectWorktreeGitOptions(store, repo)
+  return options.wslDistro ? { wslDistro: options.wslDistro } : {}
+}
+
 function localGitOptionArgs(store: Store, repo: Repo): [] | [LocalGitExecOptions] {
-  const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
-  return localGitOptions.wslDistro ? [{ wslDistro: localGitOptions.wslDistro }] : []
+  const options = localGitOptions(store, repo)
+  return options.wslDistro ? [options] : []
 }
 
 function hostedReviewOptionArgs(store: Store, repo: Repo): [] | [HostedReviewExecutionOptions] {
@@ -111,6 +121,12 @@ function hostedReviewOptionArgs(store: Store, repo: Repo): [] | [HostedReviewExe
 }
 
 export function registerGitLabHandlers(store: Store): void {
+  setConfiguredGitLabUrl(store.getSettings().gitlabUrl)
+  store.onSettingsChanged((updates) => {
+    if ('gitlabUrl' in updates) {
+      setConfiguredGitLabUrl(updates.gitlabUrl)
+    }
+  })
   ipcMain.handle('gitlab:viewer', async () => {
     return getAuthenticatedViewer()
   })
@@ -119,8 +135,12 @@ export function registerGitLabHandlers(store: Store): void {
 
   ipcMain.handle(
     'gitlab:rateLimit',
-    async (_event, args?: { force?: boolean; host?: string | null }) =>
-      getRateLimit({ force: Boolean(args?.force), host: args?.host ?? null })
+    async (_event, args?: { force?: boolean; host?: string | null }) => {
+      if (args?.host) {
+        assertConfiguredGitLabHost(args.host)
+      }
+      return getRateLimit({ force: Boolean(args?.force), host: args?.host ?? null })
+    }
   )
 
   ipcMain.handle('gitlab:projectSlug', async (_event, args: GitLabRepoSelectorArgs) => {
@@ -181,7 +201,7 @@ export function registerGitLabHandlers(store: Store): void {
         repo.issueSourcePreference,
         normalizeGitLabSearchQuery(args.query),
         repoConnectionId(repo),
-        ...localGitOptionArgs(store, repo)
+        localGitOptions(store, repo)
       )
     }
   )
@@ -448,7 +468,7 @@ export function registerGitLabHandlers(store: Store): void {
         args.reviewerIds,
         repo.issueSourcePreference,
         repoConnectionId(repo),
-        args.projectRef,
+        assertConfiguredProjectRef(args.projectRef),
         ...localGitOptionArgs(store, repo)
       )
     }
@@ -490,7 +510,7 @@ export function registerGitLabHandlers(store: Store): void {
         args.input,
         repo.issueSourcePreference,
         repoConnectionId(repo),
-        args.projectRef,
+        assertConfiguredProjectRef(args.projectRef),
         ...localGitOptionArgs(store, repo)
       )
     }
@@ -528,7 +548,7 @@ export function registerGitLabHandlers(store: Store): void {
         args.jobId,
         repo.issueSourcePreference,
         repoConnectionId(repo),
-        args.projectRef,
+        assertConfiguredProjectRef(args.projectRef),
         ...localGitOptionArgs(store, repo)
       )
     }
@@ -546,7 +566,7 @@ export function registerGitLabHandlers(store: Store): void {
         args.jobId,
         repo.issueSourcePreference,
         repoConnectionId(repo),
-        args.projectRef,
+        assertConfiguredProjectRef(args.projectRef),
         ...localGitOptionArgs(store, repo)
       )
     }
@@ -576,7 +596,8 @@ export function registerGitLabHandlers(store: Store): void {
       }
     ) => {
       const repo = assertRegisteredRepo(args, store)
-      const projectRef: ProjectRef = { host: args.host, path: args.path }
+      const host = assertConfiguredGitLabHost(args.host)
+      const projectRef: ProjectRef = { host, path: args.path }
       const result = await getWorkItemByProjectRef(
         repo.path,
         projectRef,
@@ -589,7 +610,7 @@ export function registerGitLabHandlers(store: Store): void {
       // produced an item. A 404 / auth failure shouldn't pollute the
       // user's recents list with project paths they can't read.
       if (result) {
-        recordGitLabProjectRecent(store, args.host, args.path)
+        recordGitLabProjectRecent(store, host, args.path)
       }
       return result
     }

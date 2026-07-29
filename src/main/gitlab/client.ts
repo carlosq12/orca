@@ -65,13 +65,20 @@ function hostedReviewLocalGitOptionArgs(
 }
 
 /**
- * Get the authenticated GitLab viewer.
- * Returns null when glab is unavailable, unauthenticated, or the lookup fails.
+ * Get the authenticated GitLab viewer on the configured instance.
+ * Returns null when GitLab is unconfigured, glab is unavailable or
+ * unauthenticated, or the lookup fails.
  */
 export async function getAuthenticatedViewer(): Promise<GitLabViewer | null> {
+  // Why: an unpinned `glab api user` infers the host from cwd/glab config, so it
+  // would identify the user against an instance we never configured.
+  const host = (await getGlabKnownHosts())[0]
+  if (!host) {
+    return null
+  }
   await acquire()
   try {
-    const { stdout } = await glabExecFileAsync(['api', 'user'])
+    const { stdout } = await glabExecFileAsync(['api', '--hostname', host, 'user'])
     const viewer = JSON.parse(stdout) as { username?: string; email?: string | null }
     if (!viewer.username?.trim()) {
       return null
@@ -93,17 +100,36 @@ export async function diagnoseAuth(): Promise<GitLabAuthDiagnostic> {
     : process.env.GLAB_TOKEN
       ? 'GLAB_TOKEN'
       : null
+  const configuredHost = (await getGlabKnownHosts())[0]
+  if (!configuredHost) {
+    // Why: an unscoped `glab auth status` enumerates every host glab knows, so
+    // reporting it would leak instances the user never configured. Nothing was
+    // probed here, so glab availability stays unclaimed.
+    return {
+      glabAvailable: false,
+      authenticated: false,
+      hosts: [],
+      activeHost: null,
+      envTokenInProcess,
+      error: 'No GitLab instance is configured'
+    }
+  }
   try {
     // Why: a host-global diagnostic must not wake an unrelated default WSL distro.
-    const { stdout, stderr } = await glabExecFileAsync(['auth', 'status'], {
-      allowDefaultWslFallback: false
-    })
+    const { stdout, stderr } = await glabExecFileAsync(
+      ['auth', 'status', '--hostname', configuredHost],
+      { allowDefaultWslFallback: false }
+    )
     const output = `${stdout}\n${stderr}`
-    const hosts = parseGlabAuthStatusHosts(output)
+    // Why: belt-and-braces — a glab whose status output widens past --hostname
+    // must not surface instances the user never configured.
+    const hosts = parseGlabAuthStatusHosts(output).filter((host) => host === configuredHost)
     return {
       glabAvailable: true,
       authenticated:
-        /logged in|authenticated|token/i.test(output) && !/not logged in/i.test(output),
+        hosts.length > 0 &&
+        /logged in|authenticated|token/i.test(output) &&
+        !/not logged in/i.test(output),
       hosts,
       activeHost: hosts[0] ?? null,
       envTokenInProcess,
@@ -209,10 +235,14 @@ export async function getRateLimit(options?: {
   force?: boolean
   host?: string | null
 }): Promise<GetGitLabRateLimitResult> {
-  const host = options?.host?.trim() || null
-  const cacheKey = host ?? 'default'
+  // Why: an unpinned `glab api user` infers the host from cwd/glab config, so an
+  // omitted host would spend credentials against an instance we never configured.
+  const host = options?.host?.trim() || (await getGlabKnownHosts())[0] || null
+  if (!host) {
+    return { ok: false, error: 'No GitLab instance is configured' }
+  }
   pruneGitLabRateLimitCache()
-  const cached = gitLabRateLimitCache.get(cacheKey)
+  const cached = gitLabRateLimitCache.get(host)
   if (!options?.force && cached && Date.now() - cached.fetchedAt < GITLAB_RATE_LIMIT_CACHE_TTL_MS) {
     return { ok: true, snapshot: cached }
   }
@@ -220,10 +250,9 @@ export async function getRateLimit(options?: {
   await acquire()
   try {
     // Why: GitLab exposes REST budget headers inconsistently; a null bucket means this host omitted them.
-    const args = host ? ['--hostname', host, 'user'] : ['user']
-    const { headers } = await glabApiWithHeaders(args)
+    const { headers } = await glabApiWithHeaders(['--hostname', host, 'user'])
     const snapshot = parseGitLabRateLimitSnapshot(headers, host)
-    rememberGitLabRateLimitSnapshot(cacheKey, snapshot)
+    rememberGitLabRateLimitSnapshot(host, snapshot)
     return { ok: true, snapshot }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -258,17 +287,19 @@ export async function getMergeRequest(
   const localGitOptions = localGitArgs[0] ?? {}
   const knownHosts = await getGlabKnownHosts(connectionId, localGitOptions)
   const projectRef = await getProjectRef(repoPath, knownHosts, connectionId, ...localGitArgs)
+  // Why: `glab mr view` infers the host from cwd/glab config, so an unresolved
+  // project would query an instance we never configured. Fail closed instead.
+  if (!projectRef) {
+    return null
+  }
   await acquire()
   try {
-    const args = projectRef
-      ? [
-          'api',
-          ...glabHostnameArgs(projectRef, connectionId),
-          `projects/${encodedProject(projectRef.path)}/merge_requests/${iid}`
-        ]
-      : ['mr', 'view', String(iid), '--output', 'json']
     const { stdout } = await glabExecFileAsync(
-      args,
+      [
+        'api',
+        ...glabHostnameArgs(projectRef, connectionId),
+        `projects/${encodedProject(projectRef.path)}/merge_requests/${iid}`
+      ],
       glabRepoExecOptions(repoPath, connectionId, localGitOptions)
     )
     const data = JSON.parse(stdout) as Parameters<typeof mapMRInfo>[0] & {
@@ -386,19 +417,6 @@ export function getMergeRequestForBranchOrThrow(
   return getMergeRequestForBranch(repoPath, branch, linkedMRIid, connectionId, options, true)
 }
 
-function mrListStateFlags(state: MRListState): string[] {
-  switch (state) {
-    case 'opened':
-      return []
-    case 'merged':
-      return ['--merged']
-    case 'closed':
-      return ['--closed']
-    case 'all':
-      return ['--all']
-  }
-}
-
 /** List merge requests for a project via glab CLI, which handles self-hosted auth and project selection. */
 export async function listMergeRequests(
   repoPath: string,
@@ -420,66 +438,16 @@ export async function listMergeRequests(
     localGitOptions
   )
   if (!projectRef) {
-    if (connectionId) {
-      // Why: SSH-backed repos have no local cwd; a cwd-less glab could resolve an unrelated project.
-      return {
-        items: [],
-        page,
-        perPage,
-        totalCount: 0,
-        totalPages: 0,
-        error: {
-          type: 'not_found',
-          message: 'No GitLab project found for this repository.'
-        }
+    return {
+      items: [],
+      page,
+      perPage,
+      totalCount: 0,
+      totalPages: 0,
+      error: {
+        type: 'not_found',
+        message: 'No GitLab project found for this repository.'
       }
-    }
-    // Why: fallback — let glab infer the project from cwd when the host isn't in getGlabKnownHosts.
-    const stateFlag = mrListStateFlags(state)
-    // Why: apply the same search as the API path, else queries are silently ignored on cwd-inferred repos (#6263).
-    const searchFlag = query?.trim() ? ['--search', query.trim()] : []
-    await acquire()
-    try {
-      const { stdout } = await glabExecFileAsync(
-        [
-          'mr',
-          'list',
-          '--output',
-          'json',
-          '--per-page',
-          String(perPage),
-          '--page',
-          String(page),
-          '--order',
-          'updated_at',
-          '--sort',
-          'desc',
-          ...stateFlag,
-          ...searchFlag
-        ],
-        glabRepoExecOptions(repoPath, connectionId, localGitOptions)
-      )
-      const data = JSON.parse(stdout) as Parameters<typeof mapMRToWorkItem>[0][]
-      return {
-        items: data.map((d) => mapMRToWorkItem(d, 'unknown')),
-        page,
-        perPage,
-        // Why: the CLI omits x-total headers, so totals are approximate.
-        totalCount: data.length,
-        totalPages: data.length < perPage ? page : page + 1
-      }
-    } catch (err) {
-      const stderr = err instanceof Error ? err.message : String(err)
-      return {
-        items: [],
-        page,
-        perPage,
-        totalCount: 0,
-        totalPages: 0,
-        error: classifyListIssuesError(stderr)
-      }
-    } finally {
-      release()
     }
   }
   // Why: GitLab's API uses an absent state param to mean "any"; drop it for 'all'.
@@ -703,24 +671,23 @@ export async function listTodos(
   connectionId?: string | null,
   localGitOptions: LocalGitExecOptions = {}
 ): Promise<GitLabTodo[]> {
-  const projectRef = await getProjectRef(
-    repoPath,
-    await getGlabKnownHosts(connectionId, localGitOptions),
-    connectionId,
-    localGitOptions
-  )
+  const knownHosts = await getGlabKnownHosts(connectionId, localGitOptions)
+  const projectRef = await getProjectRef(repoPath, knownHosts, connectionId, localGitOptions)
   if (connectionId && !projectRef) {
+    return []
+  }
+  // Why: todos are user-scoped, but an unpinned `glab api` infers the host from
+  // cwd/glab config. Pin to the configured instance when origin isn't a GitLab
+  // remote (local/folder workspaces), and fail closed when nothing is configured.
+  const hostname = projectRef?.host ?? knownHosts[0]
+  if (!hostname) {
     return []
   }
   await acquire()
   try {
     // Why: per_page=50 keeps this cross-project view cheap; the UI only shows top-priority todos.
     const { stdout } = await glabExecFileAsync(
-      [
-        'api',
-        ...(projectRef ? glabHostnameArgs(projectRef, connectionId) : []),
-        'todos?state=pending&per_page=50'
-      ],
+      ['api', '--hostname', hostname, 'todos?state=pending&per_page=50'],
       glabRepoExecOptions(repoPath, connectionId, localGitOptions)
     )
     type RESTTodo = {
