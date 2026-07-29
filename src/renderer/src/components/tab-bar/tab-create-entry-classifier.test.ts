@@ -121,6 +121,16 @@ describe('tab create entry classification', () => {
     })
   })
 
+  it('prefers multi-term file matches over creating a filename containing the query', () => {
+    const files = readyFiles(['apps/web/.env', 'apps/api/.env', 'packages/shared/.env'])
+
+    expect(classifyTabEntryQuery('.env api', files)).toEqual({
+      kind: 'existing-file',
+      matchKind: 'fuzzy',
+      relativePath: 'apps/api/.env'
+    })
+  })
+
   it('returns duplicate basename matches as separate open-file options', () => {
     expect(
       getTabEntryOptions('index.ts', readyFiles(['src/index.ts', 'docs/index.ts'])).map(
@@ -174,6 +184,30 @@ describe('tab create entry classification', () => {
     })
   })
 
+  it('blocks excessive multi-term queries before reading listed files', () => {
+    const query = Array.from({ length: 33 }, (_, index) => `term-${index}`).join(' ')
+    const fileList = {
+      get files(): string[] {
+        throw new Error('excessive term queries must not read file lists')
+      },
+      loading: false,
+      loadError: null
+    }
+
+    expect(classifyTabEntryQuery(query, fileList)).toEqual({
+      kind: 'blocked',
+      message: 'Search text is too large.'
+    })
+  })
+
+  it('blocks excessive multi-term queries that exactly match a listed path', () => {
+    const query = Array.from({ length: 33 }, (_, index) => `term-${index}`).join(' ')
+
+    expect(
+      getTabEntryOptions(query, readyFiles([query])).map((option) => option.classification)
+    ).toEqual([{ kind: 'blocked', message: 'Search text is too large.' }])
+  })
+
   it('offers both exact file and URL actions for host-like filenames', () => {
     expect(
       getTabEntryOptions('example.com', readyFiles(['example.com'])).map(
@@ -198,6 +232,25 @@ describe('tab create entry classification', () => {
         localPlatform: 'posix'
       })
     ).toMatchObject({ kind: 'blocked', message: 'Enter an absolute path for this computer.' })
+  })
+
+  it('allows absolute paths containing more than 32 space-separated words', () => {
+    const words = Array.from({ length: 33 }, (_, index) => `folder-${index}`).join(' ')
+    const posixPath = `/tmp/${words}/notes.md`
+    const windowsPath = `C:\\tmp\\${words}\\notes.md`
+
+    expect(
+      classifyTabEntryQuery(posixPath, readyFiles([]), {
+        allowAbsolutePaths: true,
+        localPlatform: 'posix'
+      })
+    ).toEqual({ kind: 'absolute-file', filePath: posixPath })
+    expect(
+      classifyTabEntryQuery(windowsPath, readyFiles([]), {
+        allowAbsolutePaths: true,
+        localPlatform: 'windows'
+      })
+    ).toEqual({ kind: 'absolute-file', filePath: windowsPath.replace(/\\/g, '/') })
   })
 
   it('classifies drive and UNC paths only for Windows clients', () => {

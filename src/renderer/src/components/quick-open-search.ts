@@ -2,6 +2,7 @@ import { isClipboardTextByteLengthOverLimit } from '../../../shared/clipboard-te
 
 export const QUICK_OPEN_RESULT_LIMIT = 50
 export const QUICK_OPEN_QUERY_MAX_BYTES = 2 * 1024
+const QUICK_OPEN_QUERY_MAX_TERMS = 32
 
 export type QuickOpenIndexedFile = {
   path: string
@@ -35,6 +36,10 @@ export function isQuickOpenQueryTooLarge(
   return isClipboardTextByteLengthOverLimit(query, maxBytes)
 }
 
+export function isQuickOpenQueryTermLimitExceeded(query: string): boolean {
+  return getNormalizedQuickOpenQueryTerms(query).length > QUICK_OPEN_QUERY_MAX_TERMS
+}
+
 export function rankQuickOpenFiles(
   query: string,
   files: readonly QuickOpenIndexedFile[],
@@ -43,21 +48,19 @@ export function rankQuickOpenFiles(
   if (limit <= 0) {
     return []
   }
-  if (isQuickOpenQueryTooLarge(query)) {
+  const queryTerms = prepareQuickOpenQueryTerms(query)
+  if (queryTerms === null) {
     return []
   }
 
-  // Why: Quick Open presents slash-normalized paths even on Windows; users
-  // still naturally type backslashes in path queries.
-  const normalizedQuery = query.trim().replace(/\\/g, '/').toLowerCase()
-  if (!normalizedQuery) {
+  if (queryTerms.length === 0) {
     return files.slice(0, limit).map((file) => ({ path: file.path, score: 0 }))
   }
 
   const results: QuickOpenRankedResult[] = []
   for (const file of files) {
-    const score = fuzzyMatchIndexedFile(normalizedQuery, file)
-    if (score === -1) {
+    const score = fuzzyMatchIndexedFileTerms(queryTerms, file)
+    if (score === null) {
       continue
     }
 
@@ -65,6 +68,44 @@ export function rankQuickOpenFiles(
   }
 
   return results.map(({ path, score }) => ({ path, score }))
+}
+
+function prepareQuickOpenQueryTerms(
+  query: string,
+  maxBytes = QUICK_OPEN_QUERY_MAX_BYTES
+): string[] | null {
+  if (isQuickOpenQueryTooLarge(query, maxBytes)) {
+    return null
+  }
+
+  const queryTerms = getNormalizedQuickOpenQueryTerms(query)
+  return queryTerms.length > QUICK_OPEN_QUERY_MAX_TERMS ? null : queryTerms
+}
+
+function getNormalizedQuickOpenQueryTerms(query: string): string[] {
+  // Why: Quick Open presents slash-normalized paths even on Windows; users
+  // still naturally type backslashes in path queries.
+  const normalizedQuery = query.trim().replace(/\\/g, '/').toLowerCase()
+  if (!normalizedQuery) {
+    return []
+  }
+
+  return [...new Set(normalizedQuery.split(/\s+/))].sort((a, b) => b.length - a.length)
+}
+
+function fuzzyMatchIndexedFileTerms(
+  queryTerms: readonly string[],
+  file: QuickOpenIndexedFile
+): number | null {
+  let totalScore = 0
+  for (const queryTerm of queryTerms) {
+    const score = fuzzyMatchIndexedFile(queryTerm, file)
+    if (score === -1) {
+      return null
+    }
+    totalScore += score
+  }
+  return totalScore
 }
 
 function fuzzyMatchIndexedFile(query: string, file: QuickOpenIndexedFile): number {

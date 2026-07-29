@@ -1,4 +1,8 @@
-import { isQuickOpenQueryTooLarge, prepareQuickOpenFiles } from '../quick-open-search'
+import {
+  isQuickOpenQueryTermLimitExceeded,
+  isQuickOpenQueryTooLarge,
+  prepareQuickOpenFiles
+} from '../quick-open-search'
 import type { RuntimeFileListState } from '../quick-open-file-list'
 import { translate } from '@/i18n/i18n'
 import { findExistingFileMatches, isLikelyNewFileIntent } from './tab-create-entry-file-matches'
@@ -155,6 +159,21 @@ export function getTabEntryOptions(
       {
         id: explicitUrl.kind === 'blocked' ? 'invalid-url' : `url:${explicitUrl.url}`,
         classification: explicitUrl
+      }
+    ]
+  }
+
+  if (isQuickOpenQueryTermLimitExceeded(trimmed)) {
+    return [
+      {
+        id: 'query-too-large',
+        classification: {
+          kind: 'blocked',
+          message: translate(
+            'auto.components.tab.bar.tab.create.entry.classifier.queryTooLarge',
+            'Search text is too large.'
+          )
+        }
       }
     ]
   }
