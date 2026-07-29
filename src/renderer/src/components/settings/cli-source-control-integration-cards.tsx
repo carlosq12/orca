@@ -199,9 +199,11 @@ export function GitLabIntegrationCard(): React.JSX.Element {
           ? 'Connected'
           : status === 'unavailable'
             ? 'Unavailable'
-            : status === 'not-installed'
-              ? 'Not installed'
-              : 'Not authenticated'
+            : status === 'not-configured'
+              ? 'Not configured'
+              : status === 'not-installed'
+                ? 'Not installed'
+                : 'Not authenticated'
       }
     >
       <ProviderAccountScopeDetails>
@@ -212,6 +214,21 @@ export function GitLabIntegrationCard(): React.JSX.Element {
                 {translate(
                   'auto.components.settings.cli.source.control.integration.cards.faddeb763d',
                   'GitLab CLI status is not available in this runtime yet.'
+                )}
+              </p>
+              <Button variant="ghost" size="sm" onClick={refresh}>
+                {translate(
+                  'auto.components.settings.cli.source.control.integration.cards.d5b3be8ecd',
+                  'Re-check'
+                )}
+              </Button>
+            </>
+          ) : status === 'not-configured' ? (
+            <>
+              <p className="text-xs text-muted-foreground">
+                {translate(
+                  'auto.components.settings.cli.source.control.integration.cards.gitlabNotConfigured',
+                  'GitLab is off until you set a GitLab URL in Settings → Git.'
                 )}
               </p>
               <Button variant="ghost" size="sm" onClick={refresh}>
