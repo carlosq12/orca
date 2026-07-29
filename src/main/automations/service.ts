@@ -192,12 +192,8 @@ export class AutomationService {
     }
     const run = this.store.createAutomationRun(automation, scheduledFor)
     const graceMs = automation.missedRunGraceMinutes * 60 * 1000
-    // Why: the grace window covers app downtime (laptop asleep, Orca closed),
-    // not the scheduler's own tick latency. The tick fires at most tickMs
-    // after the scheduled instant, so that interval is always subtracted
-    // from the measured delay before comparing to the grace window. Without
-    // this, an automation with "No grace" (0 min) can never run because the
-    // tick is always at least a few seconds late (#11299).
+    // Why: grace covers app downtime, not the scheduler's own tick latency.
+    // Without subtracting tickMs, "No grace" (0 min) can never run (#11299).
     const lateness = now - scheduledFor - this.tickMs
     if (lateness > graceMs) {
       this.store.updateAutomationRun({
