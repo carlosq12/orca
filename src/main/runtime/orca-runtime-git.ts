@@ -19,6 +19,7 @@ import type {
 import type { CommitMessageDraftContext } from '../../shared/commit-message-generation'
 import { getCommitMessageModelDiscoveryHostKey } from '../../shared/commit-message-host-key'
 import type { GitHistoryOptions, GitHistoryResult } from '../../shared/git-history'
+import type { AppendGitignoreEntriesResult, GitignoreEntry } from '../../shared/gitignore-entry'
 import {
   mergeLegacyCommitMessageAiIntoSourceControlAi,
   type ResolvedSourceControlAiGenerationParams
@@ -59,6 +60,7 @@ import {
 } from '../providers/ssh-git-dispatch'
 import { checkIgnoredPaths } from '../git/check-ignored-paths'
 import { getWorktreeSharedLinkPaths } from '../git/worktree-shared-directories'
+import { appendGitignoreEntries } from '../git/gitignore-entry'
 import {
   cancelGenerateCommitMessageLocal,
   cancelGeneratePullRequestFieldsLocal,
@@ -238,6 +240,21 @@ export class RuntimeGitCommands {
       return provider.checkIgnoredPaths(target.worktree.path, relativePaths)
     }
     return checkIgnoredPaths(target.worktree.path, relativePaths, localGitOptionsForTarget(target))
+  }
+
+  async appendRuntimeGitignoreEntries(
+    worktreeSelector: string,
+    entries: GitignoreEntry[]
+  ): Promise<AppendGitignoreEntriesResult> {
+    const target = await this.host.resolveRuntimeGitTarget(worktreeSelector)
+    const provider = target.connectionId ? getSshGitProvider(target.connectionId) : null
+    if (target.connectionId) {
+      if (!provider) {
+        throw new Error(SSH_GIT_PROVIDER_UNAVAILABLE_MESSAGE)
+      }
+      return provider.appendGitignoreEntries(target.worktree.path, entries)
+    }
+    return appendGitignoreEntries(target.worktree.path, entries)
   }
 
   async getRuntimeGitHistory(

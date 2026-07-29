@@ -12,6 +12,7 @@ const {
   trashItemMock,
   readdirMock,
   readFileMock,
+  appendFileMock,
   writeFileMock,
   statMock,
   openMock,
@@ -57,6 +58,7 @@ const {
   trashItemMock: vi.fn(),
   readdirMock: vi.fn(),
   readFileMock: vi.fn(),
+  appendFileMock: vi.fn(),
   writeFileMock: vi.fn(),
   statMock: vi.fn(),
   openMock: vi.fn(),
@@ -115,6 +117,7 @@ vi.mock('electron', () => ({
 vi.mock('fs/promises', () => ({
   readdir: readdirMock,
   readFile: readFileMock,
+  appendFile: appendFileMock,
   writeFile: writeFileMock,
   stat: statMock,
   open: openMock,
@@ -277,6 +280,7 @@ describe('registerFilesystemHandlers', () => {
       trashItemMock,
       readdirMock,
       readFileMock,
+      appendFileMock,
       writeFileMock,
       statMock,
       openMock,
@@ -1589,6 +1593,58 @@ describe('registerFilesystemHandlers', () => {
     )
     expect(sshProvider.checkIgnoredPaths).toHaveBeenCalledWith('/remote/repo', [
       path.join('build', 'output.js')
+    ])
+  })
+
+  it('appends gitignore entries through local and SSH Git owners', async () => {
+    registerWorktreeRootsForRepo(store as never, 'repo-1', [REPO_PATH, WORKTREE_FEATURE_PATH])
+    const localWrite = vi.fn().mockResolvedValue(undefined)
+    const localStats = {
+      dev: 1,
+      ino: 2,
+      isFile: () => true,
+      isSymbolicLink: () => false
+    }
+    lstatMock.mockResolvedValue(localStats)
+    openMock.mockResolvedValue({
+      stat: vi.fn().mockResolvedValue(localStats),
+      readFile: vi.fn().mockResolvedValue(''),
+      writeFile: localWrite,
+      close: vi.fn().mockResolvedValue(undefined)
+    })
+    const appendRemoteGitignoreEntries = vi
+      .fn()
+      .mockResolvedValue({ added: ['dist'], alreadyPresent: ['coverage'] })
+    getSshGitProviderMock.mockReturnValue({
+      appendGitignoreEntries: appendRemoteGitignoreEntries
+    })
+    registerFilesystemHandlers(store as never)
+
+    await expect(
+      handlers.get('git:appendGitignoreEntries')!(null, {
+        worktreePath: WORKTREE_FEATURE_PATH,
+        entries: [{ relativePath: 'dist', isDirectory: true }]
+      })
+    ).resolves.toEqual({ added: ['dist'], alreadyPresent: [] })
+    await expect(
+      handlers.get('git:appendGitignoreEntries')!(null, {
+        worktreePath: '/remote/repo',
+        connectionId: 'ssh-1',
+        entries: [
+          { relativePath: 'coverage', isDirectory: true },
+          { relativePath: 'dist', isDirectory: true }
+        ]
+      })
+    ).resolves.toEqual({ added: ['dist'], alreadyPresent: ['coverage'] })
+
+    expect(openMock).toHaveBeenCalledWith(
+      path.join(WORKTREE_FEATURE_PATH, '.gitignore'),
+      expect.any(Number)
+    )
+    expect(localWrite).toHaveBeenCalledWith('dist/\n', { encoding: 'utf8' })
+    expect(appendRemoteGitignoreEntries).toHaveBeenCalledWith('/remote/repo', [
+      { relativePath: 'coverage', isDirectory: true },
+      { relativePath: 'dist', isDirectory: true }
     ])
   })
 

@@ -83,6 +83,8 @@ import {
   appendFolderToGitignore,
   findKnownHugeFolderPathsToIgnore
 } from '../git/huge-folder-ignore'
+import { appendGitignoreEntries } from '../git/gitignore-entry'
+import type { AppendGitignoreEntriesResult, GitignoreEntry } from '../../shared/gitignore-entry'
 import { assertGitPushTargetShape } from '../../shared/git-push-target-validation'
 import { getCommitMessageModelDiscoveryHostKey } from '../../shared/commit-message-host-key'
 import type { HostedReviewProvider } from '../../shared/hosted-review'
@@ -1217,6 +1219,24 @@ export function registerFilesystemHandlers(
     async (_event, args: { worktreePath: string; folderName: string }): Promise<boolean> => {
       const worktreePath = await resolveRegisteredWorktreePath(args.worktreePath, store)
       return appendFolderToGitignore(worktreePath, args.folderName)
+    }
+  )
+
+  ipcMain.handle(
+    'git:appendGitignoreEntries',
+    async (
+      _event,
+      args: { worktreePath: string; entries: GitignoreEntry[]; connectionId?: string }
+    ): Promise<AppendGitignoreEntriesResult> => {
+      if (args.connectionId) {
+        const provider = getSshGitProvider(args.connectionId)
+        if (!provider) {
+          throw new Error(SSH_GIT_PROVIDER_UNAVAILABLE_MESSAGE)
+        }
+        return provider.appendGitignoreEntries(args.worktreePath, args.entries)
+      }
+      const worktreePath = await resolveRegisteredWorktreePath(args.worktreePath, store)
+      return appendGitignoreEntries(worktreePath, args.entries)
     }
   )
 
