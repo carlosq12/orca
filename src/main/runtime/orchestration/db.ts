@@ -4057,8 +4057,7 @@ export class OrchestrationDb {
       const dispatch = this.getDispatchContextById(params.dispatchId)
       if (dispatch) {
         this.updateTaskProvenance(dispatch.task_id, {
-          worktreeId: params.worktreeId,
-          branch: null
+          worktreeId: params.worktreeId
         })
       }
     }
@@ -4165,7 +4164,7 @@ export class OrchestrationDb {
           ),
           params.dispatchId
         )
-      this.updateTaskProvenance(dispatch.task_id, { worktreeId: params.worktreeId, branch: null })
+      this.updateTaskProvenance(dispatch.task_id, { worktreeId: params.worktreeId })
       this.db.exec('COMMIT')
       return capability
     } catch (error) {
