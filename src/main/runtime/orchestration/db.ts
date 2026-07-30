@@ -3769,6 +3769,12 @@ export class OrchestrationDb {
     return this.db.prepare('SELECT * FROM tasks ORDER BY created_at').all() as TaskRow[]
   }
 
+  /**
+   * Updates task worktree provenance without clobbering omitted fields.
+   *
+   * Key presence matters here: worker lifecycle backfills may know the
+   * worktree but not the branch, while dispatch-time provenance may know both.
+   */
   updateTaskProvenance(
     taskId: string,
     provenance: { worktreeId?: string | null; branch?: string | null }
@@ -3789,6 +3795,10 @@ export class OrchestrationDb {
     return this.getTask(taskId)
   }
 
+  /**
+   * Lists tasks with their latest active dispatch while preserving ready or
+   * pending tasks that have not been dispatched yet.
+   */
   // Why: LEFT JOIN keeps non-dispatched tasks (NULL assignee); the MAX(rowid) subquery matches getDispatchContext's most-recent-active-dispatch semantics.
   listTasksWithDispatch(filter?: {
     status?: TaskStatus

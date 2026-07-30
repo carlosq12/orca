@@ -250,6 +250,13 @@ const ResetParams = z
     }
   })
 
+/**
+ * Resolves best-effort worktree metadata for a terminal-backed task action.
+ *
+ * Stale or unavailable terminals intentionally produce no metadata because
+ * provenance should enrich task routing/debuggability without fencing the
+ * existing task creation or dispatch flow.
+ */
 async function resolveTaskTerminalProvenance(
   runtime: OrcaRuntimeService,
   terminalHandle?: string | null
