@@ -2,20 +2,51 @@
 
 Date: 2026-07-19
 
-Status: Implemented with the 2026-07-20 ownership amendment below
+Status: Implemented with the 2026-07-20 and 2026-07-25 amendments below
+
+## 2026-07-25 Bundled ConPTY Amendment
+
+The "native ConPTY consumes OSC 10/11 for the life of the PTY" rule was measured against the
+**system** ConPTY. Every Windows spawn now passes `useConptyDll: true`
+([`pty-subprocess.ts`](../../../src/main/daemon/pty-subprocess.ts),
+[`local-pty-utils.ts`](../../../src/main/providers/local-pty-utils.ts)), so the bundled
+OpenConsole binary owns the pseudoconsole instead. A node-pty harness on both backends shows they
+behave in opposite ways:
+
+| backend | forwards `OSC 10/11 ?` to the terminal | reply reaches the client | cooked echo of the reply |
+| --- | --- | --- | --- |
+| system ConPTY (`useConptyDll: false`) | no | no | n/a |
+| bundled ConPTY (`useConptyDll: true`) | yes | yes, byte-for-byte | none observed |
+
+Consuming an unanswerable query on the bundled backend therefore silences the only responder the
+agent can reach. Codex then falls back to `GetConsoleScreenBufferInfoEx`
+(`codex-rs/tui/src/terminal_probe.rs`), reads the pseudoconsole palette — `bgIndex=0`,
+`#0c0c0c` — and renders a dark theme inside a light pane. This reproduced whenever the query
+arrived after the 5 s startup deadline or after both slots had already been answered once.
+
+The startup transaction now transfers OSC 10/11 authority identically on every backend: a query it
+answers is consumed, a query it cannot answer is released to the normal delivered/hidden responder.
+The measured echo projection stays gated on `windows-conpty` so a host that still reaches the system
+ConPTY keeps its cooked-echo protection. Residual risk: on such a host a downstream reply's echo is
+not suppressed, because only source-written replies register an expected projection — accepted
+because a dark-on-light agent is deterministic while that echo is not reproducible on the bundled
+backend.
 
 ## 2026-07-20 Ownership Amendment
+
+> Its query-consumption rules are superseded by the 2026-07-25 amendment above. Its backend
+> classification rule still stands.
 
 Fresh paired-runtime evidence showed that the display/controller platform is not a safe proxy for
 the PTY backend. A macOS client can attach to a native ConPTY owned by a paired Windows runtime, so
 renderer-side local/SSH/remote heuristics can transfer OSC 10/11 authority to the wrong responder.
 
 The PTY-owning process now classifies the backend from its own platform and the shell that actually
-won spawn: `windows-conpty`, `windows-wsl`, or `posix-pty`. Native ConPTY consumes complete OSC 10/11
-queries before model, replay, or view delivery. During the bounded startup window it replies once
-when validated theme colors are available; after the deadline, or without colors, it consumes the
-query without replying. A consuming-view handshake does not transfer this authority. Split query
-candidates remain bounded and private across authority-close, expiry, and snapshot barriers; a
+won spawn: `windows-conpty`, `windows-wsl`, or `posix-pty`. ~~Native ConPTY consumes complete OSC
+10/11 queries before model, replay, or view delivery. During the bounded startup window it replies
+once when validated theme colors are available; after the deadline, or without colors, it consumes
+the query without replying. A consuming-view handshake does not transfer this authority. Split query
+candidates remain bounded and private across authority-close, expiry, and snapshot barriers~~; a
 candidate that proves malformed is released unchanged.
 
 WSL and POSIX PTYs continue to transfer authority to the normal visible/hidden responder after the
