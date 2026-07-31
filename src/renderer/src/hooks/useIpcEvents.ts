@@ -66,7 +66,11 @@ import {
   shouldSuppressInheritedTerminalStatus
 } from '../../../shared/agent-status-identity'
 import { isGitRepoKind } from '../../../shared/repo-kind'
-import { TOGGLE_FLOATING_TERMINAL_EVENT } from '@/lib/floating-terminal'
+import {
+  OPEN_FLOATING_TERMINAL_EVENT,
+  TOGGLE_FLOATING_TERMINAL_EVENT
+} from '@/lib/floating-terminal'
+import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { TOGGLE_QUICK_COMMANDS_MENU_EVENT } from '@/lib/quick-commands-menu-events'
 import { focusTerminalTabSurface } from '@/lib/focus-terminal-tab-surface'
 import { activateTabAndFocusPane } from '@/lib/activate-tab-and-focus-pane'
@@ -1270,6 +1274,48 @@ export function useIpcEvents(): void {
         window.dispatchEvent(new CustomEvent(TOGGLE_FLOATING_TERMINAL_EVENT))
       })
     )
+
+    if (window.api.ui.onOpenFloatingMarkdownDocuments) {
+      unsubs.push(
+        window.api.ui.onOpenFloatingMarkdownDocuments((documents) => {
+          void (async () => {
+            const store = useAppStore.getState()
+            // Why: cold start has settings=null; treat unhydrated as disabled so OS
+            // Open With still enables the floating workspace before hydration.
+            if (store.settings?.floatingTerminalEnabled !== true) {
+              await store.updateSettings({ floatingTerminalEnabled: true })
+            }
+            window.dispatchEvent(new CustomEvent(OPEN_FLOATING_TERMINAL_EVENT))
+            for (const document of documents) {
+              try {
+                useAppStore.getState().openFile(
+                  {
+                    filePath: document.filePath,
+                    relativePath: document.relativePath,
+                    worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+                    language: detectLanguage(document.relativePath),
+                    mode: 'edit',
+                    runtimeEnvironmentId: null
+                  },
+                  {
+                    preview: false,
+                    suppressActiveRuntimeFallback: true
+                  }
+                )
+              } catch (error) {
+                console.warn(
+                  '[os-open-markdown] Failed to open document:',
+                  document.filePath,
+                  error
+                )
+              }
+            }
+          })().catch((error) => {
+            console.warn('[os-open-markdown] Failed to open floating markdown documents:', error)
+          })
+        })
+      )
+    }
 
     if (window.api.ui.onTerminalShortcutCaptured) {
       unsubs.push(
