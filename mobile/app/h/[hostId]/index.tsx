@@ -94,6 +94,14 @@ import {
 import { useWorkspaceSections } from '../../../src/worktree/use-workspace-sections'
 import { getMobileWorkspaceLineageGroupKey } from '../../../src/worktree/mobile-workspace-lineage'
 import { areWorktreeListsEqual } from '../../../src/worktree/worktree-list-snapshot'
+import {
+  canDeleteWorktreeFromMobile,
+  MAIN_WORKTREE_DELETE_HINT
+} from '../../../src/worktree/worktree-delete-availability'
+import {
+  getWorktreeRemovalTracker,
+  STALE_SNAPSHOT_GENERATION
+} from '../../../src/worktree/worktree-removal'
 import { repoColor } from '../../../src/worktree/repo-color'
 import {
   WORKSPACE_GROUP_OPTIONS as GROUP_OPTIONS,
@@ -146,6 +154,7 @@ export function HostScreen({
   const repoMetadataFetchedAtRef = useRef(0)
   const newWorktreeModalRef = useRef<{ open: () => void }>(null)
   const newWorktreeModalVisibleRef = useRef(false)
+  const worktreeRemoval = getWorktreeRemovalTracker(hostId ?? '')
   const closeHostClient = useCloseHost()
   const forceReconnectHost = useForceReconnect()
   const [worktrees, setWorktrees] = useState<Worktree[]>(initialCache ?? [])
@@ -323,8 +332,10 @@ export function HostScreen({
     // Why: useState initializer runs only on first mount, so re-seed the cache when Expo Router reuses this screen for a new hostId.
     const freshCache = hostId ? (getCachedWorktrees(hostId) as Worktree[] | null) : null
     if (freshCache) {
-      setWorktrees(freshCache)
-      setLastKnownWorktrees(freshCache)
+      // A replayed cache proves nothing about a pending delete, so it never settles one.
+      const seeded = worktreeRemoval.reconcile(freshCache, STALE_SNAPSHOT_GENERATION)
+      setWorktrees(seeded)
+      setLastKnownWorktrees(seeded)
       setWorktreesLoaded(true)
     } else {
       setWorktreesLoaded(false)
@@ -421,6 +432,7 @@ export function HostScreen({
       fetchWorktreesInFlightRef.current = true
       const requestClient = client
       const requestHostId = hostId
+      const generation = worktreeRemoval.beginSnapshot()
 
       try {
         // Why: worktree.ps silently truncates at 200; use a high cap so large hosts don't drop workspaces.
@@ -433,23 +445,22 @@ export function HostScreen({
         }
         if (response.ok) {
           const result = (response as RpcSuccess).result as { worktrees: Worktree[] }
+          // Why: the host keeps reporting a worktree until its removal finishes, so a read
+          // issued before the delete landed would otherwise resurrect the row.
+          const snapshot = worktreeRemoval.reconcile(result.worktrees, generation)
           // Why: reuse the existing array on identical snapshots to keep SectionList/sort rebuilds off the tap path.
-          setWorktrees((current) =>
-            areWorktreeListsEqual(current, result.worktrees) ? current : result.worktrees
-          )
+          setWorktrees((current) => (areWorktreeListsEqual(current, snapshot) ? current : snapshot))
           setLastKnownWorktrees((current) =>
-            areWorktreeListsEqual(current, result.worktrees) ? current : result.worktrees
+            areWorktreeListsEqual(current, snapshot) ? current : snapshot
           )
           setWorktreesLoaded(true)
           // Why (#8498): overwrite the home-written cache with the confirmed snapshot so a reconnect/remount can't serve a stale list.
           if (hostId) {
-            setCachedWorktrees(hostId, result.worktrees)
+            setCachedWorktrees(hostId, snapshot)
           }
           // Drop the optimistic active override once the host reports it active, so later desktop changes win.
           setOptimisticActiveWorktreeId((pending) =>
-            pending && result.worktrees.some((w) => w.worktreeId === pending && w.isActive)
-              ? null
-              : pending
+            pending && snapshot.some((w) => w.worktreeId === pending && w.isActive) ? null : pending
           )
 
           // Clear optimistic sleep overrides once the server confirms inactive (liveTerminalCount === 0).
@@ -459,7 +470,7 @@ export function HostScreen({
             }
             const still = new Set<string>()
             for (const id of prev) {
-              const wt = result.worktrees.find((w) => w.worktreeId === id)
+              const wt = snapshot.find((w) => w.worktreeId === id)
               if (wt && wt.liveTerminalCount > 0) {
                 still.add(id)
               }
@@ -468,9 +479,7 @@ export function HostScreen({
           })
 
           // Sync pin state from server so desktop-initiated pins reflect without relying on stale AsyncStorage.
-          const serverPinned = new Set(
-            result.worktrees.filter((w) => w.isPinned).map((w) => w.worktreeId)
-          )
+          const serverPinned = new Set(snapshot.filter((w) => w.isPinned).map((w) => w.worktreeId))
           setPinnedIds((prev) => {
             if (serverPinned.size === prev.size && [...serverPinned].every((id) => prev.has(id))) {
               return prev
@@ -487,7 +496,7 @@ export function HostScreen({
         fetchWorktreesInFlightRef.current = false
       }
     },
-    [client, connState, hostId]
+    [client, connState, hostId, worktreeRemoval]
   )
 
   useFocusEffect(
@@ -581,28 +590,28 @@ export function HostScreen({
       if (!client) {
         return
       }
-
-      const removeFromList = (list: Worktree[]) =>
-        list.filter((w) => w.worktreeId !== item.worktreeId)
-      setWorktrees(removeFromList)
-      setLastKnownWorktrees(removeFromList)
-
-      try {
-        const response = await client.sendRequest('worktree.rm', {
-          worktree: `id:${item.worktreeId}`,
-          force: true
-        })
-        if (!response.ok) {
-          setWorktrees((prev) => [...prev, item])
-          setLastKnownWorktrees((prev) => [...prev, item])
-        }
-        void fetchWorktrees()
-      } catch {
-        setWorktrees((prev) => [...prev, item])
-        setLastKnownWorktrees((prev) => [...prev, item])
-      }
+      await worktreeRemoval.remove({
+        worktree: item,
+        client,
+        updateWorktreeLists: (updater) => {
+          // Why: this screen is reused across hostIds, so a late rollback must not edit another host's list.
+          if (clientRef.current !== client) {
+            return
+          }
+          setWorktrees(updater)
+          setLastKnownWorktrees(updater)
+        },
+        refresh: () => void fetchWorktrees(),
+        // Why: a silently restored row is indistinguishable from "delete does nothing", and
+        // a slow delete can fail after the user has moved on, so name the workspace.
+        onFailure: (message) =>
+          Alert.alert(
+            'Could not delete workspace',
+            `"${item.displayName || item.repo}": ${message}`
+          )
+      })
     },
-    [client, fetchWorktrees]
+    [client, fetchWorktrees, worktreeRemoval]
   )
 
   const handleRemoveHost = useCallback(async () => {
@@ -1351,6 +1360,12 @@ export function HostScreen({
                     {
                       label: 'Delete',
                       destructive: true,
+                      // Why: git refuses to remove the primary checkout, so offering it is a
+                      // dead button. Desktop routes these to project removal instead.
+                      disabled: !canDeleteWorktreeFromMobile(actionTarget),
+                      ...(canDeleteWorktreeFromMobile(actionTarget)
+                        ? {}
+                        : { hint: MAIN_WORKTREE_DELETE_HINT }),
                       onPress: () => setConfirmDelete(actionTarget)
                     }
                   ]
