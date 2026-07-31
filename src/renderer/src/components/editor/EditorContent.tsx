@@ -919,13 +919,15 @@ export function EditorContent({
       </div>
     )
   }
-  // Why: key off fetched diff content + reload nonce (not the edit buffer) so Monaco reloads refreshed blobs but keeps undo.
+  // Why: only an explicit reload may rotate the modified model; save content
+  // updates must keep the model identity so Monaco retains its undo history.
   const diffReloadNonce = activeFile.diffContentReloadNonce ?? 0
   const originalModelKey = `${diffViewStateKey}:original:${getDiffContentSignature(dc.originalContent)}`
-  const modifiedModelKey = `${diffViewStateKey}:modified:${getDiffContentSignature(dc.modifiedContent)}:${diffReloadNonce}`
+  const modifiedModelKey = `${diffViewStateKey}:modified:${diffReloadNonce}`
   const diffViewer = (
     <DiffViewer
-      // Why: content refreshes via modifiedModelKey; keying off content too would remount Monaco and flash on every save.
+      // Why: content props update the retained model in place; only an explicit
+      // reload nonce may remount Monaco.
       key={`${viewStateScopeId}:${diffReloadNonce}`}
       modelKey={diffViewStateKey}
       originalModelKey={originalModelKey}

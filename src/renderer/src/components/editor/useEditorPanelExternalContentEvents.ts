@@ -26,6 +26,7 @@ type UseEditorPanelExternalContentEventsParams = {
   editorViewModeRef: MutableRefObject<EditorViewModeByFile>
   setFileContents: Dispatch<SetStateAction<Record<string, FileContent>>>
   setDiffContents: Dispatch<SetStateAction<Record<string, DiffContent>>>
+  requestDiffContentReload: (fileId: string) => void
 }
 
 export function useEditorPanelExternalContentEvents({
@@ -34,7 +35,8 @@ export function useEditorPanelExternalContentEvents({
   openFilesRef,
   editorViewModeRef,
   setFileContents,
-  setDiffContents
+  setDiffContents,
+  requestDiffContentReload
 }: UseEditorPanelExternalContentEventsParams): void {
   useEffect(() => {
     const handler = (event: Event): void => {
@@ -56,9 +58,11 @@ export function useEditorPanelExternalContentEvents({
             force: true
           })
           if (editorViewModeRef.current[file.id] === 'changes') {
+            requestDiffContentReload(file.id)
             void loadDiffContent(file, { force: true })
           }
         } else if (isReloadableSingleFileDiffTab(file)) {
+          requestDiffContentReload(file.id)
           void loadDiffContent(file, { force: true })
         }
       }
@@ -66,7 +70,7 @@ export function useEditorPanelExternalContentEvents({
     window.addEventListener(ORCA_EDITOR_EXTERNAL_FILE_CHANGE_EVENT, handler as EventListener)
     return () =>
       window.removeEventListener(ORCA_EDITOR_EXTERNAL_FILE_CHANGE_EVENT, handler as EventListener)
-  }, [editorViewModeRef, loadDiffContent, loadFileContent, openFilesRef])
+  }, [editorViewModeRef, loadDiffContent, loadFileContent, openFilesRef, requestDiffContentReload])
 
   useEffect(() => {
     const handler = (event: Event): void => {

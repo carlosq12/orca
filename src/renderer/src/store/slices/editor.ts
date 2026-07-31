@@ -501,6 +501,7 @@ export type EditorSlice = {
   reorderFiles: (fileIds: string[]) => void
   markFileDirty: (fileId: string, dirty: boolean) => void
   setExternalMutation: (fileId: string, mutation: 'deleted' | 'renamed' | 'changed' | null) => void
+  requestDiffContentReload: (fileId: string) => void
   setLastKnownDiskSignature: (fileId: string, signature: string) => void
   clearPendingDiskBaselineVerification: (fileId: string) => void
   setPendingDiskBaselineVerification: (fileId: string, value: boolean) => void
@@ -2532,6 +2533,24 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
       }
       return {
         openFiles: s.openFiles.map((f) => (f.id === fileId ? { ...f, externalMutation: next } : f))
+      }
+    }),
+
+  requestDiffContentReload: (fileId) =>
+    set((s) => {
+      const file = s.openFiles.find((candidate) => candidate.id === fileId)
+      if (!file) {
+        return s
+      }
+      return {
+        openFiles: s.openFiles.map((candidate) =>
+          candidate.id === fileId
+            ? {
+                ...candidate,
+                diffContentReloadNonce: (candidate.diffContentReloadNonce ?? 0) + 1
+              }
+            : candidate
+        )
       }
     }),
 
