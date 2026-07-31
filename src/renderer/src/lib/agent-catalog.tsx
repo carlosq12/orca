@@ -306,6 +306,13 @@ export const getAgentCatalog = createLocalizedCatalog((): AgentCatalogEntry[] =>
     cmd: 'openclaw',
     faviconDomain: 'openclaw.ai',
     homepageUrl: 'https://github.com/openclaw/openclaw'
+  },
+  {
+    id: 'openinterpreter',
+    label: translate('auto.lib.agent.catalog.openinterpreter', 'OpenInterpreter'),
+    cmd: 'interpreter',
+    faviconDomain: 'openinterpreter.com',
+    homepageUrl: 'https://github.com/OpenInterpreter/open-interpreter'
   }
 ])
 
