@@ -335,6 +335,9 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     promptInjectionMode: 'stdin-after-start'
   },
   openinterpreter: {
+    // Why: OpenInterpreter's documented terminal entry point is the generic
+    // `interpreter` binary. Keep it last in auto-pick order to avoid claiming
+    // an unrelated executable with the same name.
     detectCmd: 'interpreter',
     launchCmd: 'interpreter',
     expectedProcess: 'interpreter',
