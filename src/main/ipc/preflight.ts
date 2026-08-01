@@ -54,6 +54,15 @@ export type PreflightStatus = {
     baseUrl: string | null
     tokenConfigured: boolean
   }
+  // Why: optional — only present when the context names an SSH execution
+  // host and the remote probe succeeds. Reports the host's own gh/glab
+  // status, distinct from the local gh/glab fields above.
+  hostForge?: {
+    connectionId: string
+    hostLabel: string
+    gh?: { installed: boolean; authenticated: boolean }
+    glab?: { installed: boolean; authenticated: boolean }
+  }
 }
 
 export { detectRemoteWindowsTerminalCapabilities }
@@ -193,6 +202,26 @@ export async function detectRemoteAgents(args: { connectionId: string }): Promis
   return uniqueAgentIds(result.agents)
 }
 
+export async function detectRemoteForgeClis(args: {
+  connectionId: string
+}): Promise<Record<string, { installed: boolean; authenticated: boolean }> | null> {
+  const mux = getActiveMultiplexer(args.connectionId)
+  if (!mux || mux.isDisposed()) {
+    return null
+  }
+  try {
+    const result = (await mux.request('preflight.detectForgeClis', {
+      clis: ['gh', 'glab']
+    })) as { results: Record<string, { installed: boolean; authenticated: boolean }> }
+    return result.results
+  } catch {
+    // Why: an old relay predates preflight.detectForgeClis (-32601), or the
+    // transport dropped mid-request. null means "unknown", never a false
+    // auth verdict.
+    return null
+  }
+}
+
 async function isGhAuthenticated(wslTarget?: WslPreflightTarget): Promise<boolean> {
   try {
     await (wslTarget
@@ -233,7 +262,10 @@ export async function runPreflightCheck(
   context?: PreflightRuntimeContext
 ): Promise<PreflightStatus> {
   const wslTarget = getPreflightWslTarget(context)
-  const cacheable = !wslTarget
+  const sshHost = context?.sshHost
+  // Why: results differ per SSH connection, so an SSH-host context must not
+  // share the single local-machine cache slot (same reasoning as wslTarget).
+  const cacheable = !wslTarget && !sshHost
   if (cacheable && cached && !force) {
     return cached
   }
@@ -252,10 +284,11 @@ export async function runPreflightCheck(
     _resetKnownHostsCache()
   }
 
-  const [gitProbe, ghProbe, glabProbe] = await Promise.all([
+  const [gitProbe, ghProbe, glabProbe, hostForgeResults] = await Promise.all([
     detectCommandRuntime('git', context),
     detectCommandRuntime('gh', context),
-    detectCommandRuntime('glab', context)
+    detectCommandRuntime('glab', context),
+    sshHost ? detectRemoteForgeClis({ connectionId: sshHost.connectionId }) : Promise.resolve(null)
   ])
 
   const [ghAuthenticated, glabAuthenticated, bitbucket, azureDevOps, gitea] = await Promise.all([
@@ -266,13 +299,22 @@ export async function runPreflightCheck(
     getGiteaAuthStatus()
   ])
 
-  const result = {
+  const result: PreflightStatus = {
     git: { installed: gitProbe.installed },
     gh: { installed: ghProbe.installed, authenticated: ghAuthenticated },
     glab: { installed: glabProbe.installed, authenticated: glabAuthenticated },
     bitbucket,
     azureDevOps,
     gitea
+  }
+
+  if (sshHost && hostForgeResults) {
+    result.hostForge = {
+      connectionId: sshHost.connectionId,
+      hostLabel: sshHost.hostLabel,
+      gh: hostForgeResults.gh,
+      glab: hostForgeResults.glab
+    }
   }
 
   if (cacheable) {
