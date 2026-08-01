@@ -647,17 +647,28 @@ describe('createEditorSlice openDiff', () => {
     expect(store.getState().activeFileId).toBe('wt-1::diff::staged::file.ts')
   })
 
-  it('bumps diffContentReloadNonce when re-opening an existing diff tab', () => {
+  it('bumps diffContentRefreshNonce when re-opening an existing diff tab', () => {
     const store = createEditorStore()
 
     store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
+    expect(store.getState().openFiles[0]?.diffContentRefreshNonce).toBeUndefined()
+
+    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
+    expect(store.getState().openFiles[0]?.diffContentRefreshNonce).toBe(1)
+
+    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
+    expect(store.getState().openFiles[0]?.diffContentRefreshNonce).toBe(2)
+  })
+
+  // Why: re-open must refetch without rotating the model first, else the new
+  // model is seeded from the cached body it was meant to replace.
+  it('leaves diffContentReloadNonce alone when re-opening an existing diff tab', () => {
+    const store = createEditorStore()
+
+    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
+    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
+
     expect(store.getState().openFiles[0]?.diffContentReloadNonce).toBeUndefined()
-
-    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
-    expect(store.getState().openFiles[0]?.diffContentReloadNonce).toBe(1)
-
-    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
-    expect(store.getState().openFiles[0]?.diffContentReloadNonce).toBe(2)
   })
 
   it('increments diffContentReloadNonce for an external replacement request', () => {

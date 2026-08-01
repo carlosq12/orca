@@ -500,6 +500,29 @@ export function useEditorPanelContentState({
   ])
 
   useEffect(() => {
+    const nonce = activeFile?.diffContentRefreshNonce
+    if (!activeFile?.id || nonce === undefined || nonce === 0) {
+      return
+    }
+    const current = openFilesRef.current.find((f) => f.id === activeFile.id)
+    if (!current || !isReloadableSingleFileDiffTab(current)) {
+      return
+    }
+    // Why: re-opening a diff tab must refetch, but the model may only rotate
+    // once the replacement body is cached, else it seeds from the stale entry.
+    void loadDiffContent(current, { force: true }).then((replaced) => {
+      if (replaced) {
+        requestDiffContentReload(current.id)
+      }
+    })
+  }, [
+    activeFile?.diffContentRefreshNonce,
+    activeFile?.id,
+    loadDiffContent,
+    requestDiffContentReload
+  ])
+
+  useEffect(() => {
     const nonce = activeFile?.fileContentReloadNonce
     if (!activeFile?.id || nonce === undefined || nonce === 0) {
       return
