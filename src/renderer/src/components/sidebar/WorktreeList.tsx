@@ -215,6 +215,7 @@ import {
   getWorktreeLineageDropTargetId
 } from './worktree-lineage-drag-drop'
 import { resolveProjectGroupHeaderColor } from './project-header-color'
+import { getProjectGroupHostId } from '@/store/slices/project-group-host-identity'
 import {
   REPO_HEADER_ACTION_BUTTON_CLASS,
   REPO_HEADER_ACTION_REVEAL_CLASS
@@ -6211,9 +6212,16 @@ const WorktreeList = React.memo(function WorktreeList({
 
   const handleAddProjectToGroup = useCallback(
     (groupId: string) => {
-      openModal('add-repo', { targetProjectGroupId: groupId })
+      const group = projectGroups.find((candidate) => candidate.id === groupId)
+      if (!group) {
+        return
+      }
+      openModal('add-repo', {
+        // Why: group ids repeat across hosts, so the target has to name the host too.
+        addProjectTarget: { groupId, hostId: getProjectGroupHostId(group) }
+      })
     },
-    [openModal]
+    [openModal, projectGroups]
   )
 
   const handleSubmitProjectGroupName = useCallback(

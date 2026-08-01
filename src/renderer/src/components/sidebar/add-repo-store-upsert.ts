@@ -7,7 +7,7 @@ import {
 import type { Repo } from '../../../../shared/types'
 import { useAppStore } from '@/store'
 import { getRepoHostIdentity } from '@/store/slices/repo-host-identity'
-import { assignAddedProjectToTargetGroup } from './added-project-group-assignment'
+import { assignAddedProjectToTargetGroup } from '@/lib/added-project-group-assignment'
 
 type AddedRepoOwner = {
   runtimeEnvironmentId?: string | null
@@ -52,8 +52,9 @@ export function upsertAddedRepoWithProjectHostSetup(
     projectHostSetups: projection.setups
   })
 
-  // Why: every Add Project path lands here, so one call covers clone, folder,
-  // create, remote, and non-git entry points.
+  // Why: this helper covers the adds that bypass the repo slice (clone, create, SSH);
+  // addRepoPath-based adds assign from the slice instead. Fire-and-forget keeps this
+  // function synchronous for its five callers — the assignment never rejects.
   void assignAddedProjectToTargetGroup(useAppStore.getState(), ownedRepo)
   return { alreadyPresent, repo: ownedRepo }
 }

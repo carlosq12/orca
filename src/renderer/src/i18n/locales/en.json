@@ -334,6 +334,12 @@
       }
     },
     "lib": {
+      "added-project-group-assignment": {
+        "groupGone": "The group is no longer available",
+        "hostMismatch": "{{group}} is on a different host",
+        "moveFailed": "Could not add the project to {{group}}",
+        "stayedUngrouped": "{{project}} was added but stays outside the group."
+      },
       "agent": {
         "catalog": {
           "5dff448636": "OpenClaw",
@@ -3955,10 +3961,6 @@
               }
             }
           }
-        },
-        "added-project-group-assignment": {
-          "moveFailed": "Could not add the project to {{group}}",
-          "moveFailedDesc": "{{project}} was added but stays outside the group."
         },
         "AddProjectFromFolderDialog": {
           "7d1f51678c": "Add Project",

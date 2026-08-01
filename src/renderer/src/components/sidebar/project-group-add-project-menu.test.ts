@@ -2,12 +2,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-function readSource(file: string): string {
-  return readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8')
-}
-
 function readProjectGroupMenuBlock(): string {
-  const source = readSource('./WorktreeList.tsx')
+  const source = readFileSync(fileURLToPath(new URL('./WorktreeList.tsx', import.meta.url)), 'utf8')
   const start = source.indexOf("'Group actions for {{value0}}'")
   const end = source.indexOf('</DropdownMenu>', start)
   expect(start).toBeGreaterThan(-1)
@@ -15,6 +11,9 @@ function readProjectGroupMenuBlock(): string {
   return source.slice(start, end)
 }
 
+// Why: WorktreeList is too large to mount in a unit test, and the group menu only renders
+// deep inside a virtualized list. This pins the menu's shape; the assignment behaviour it
+// triggers is covered by repos-add-project-target-group.test.ts.
 describe('Project Group menu Add project item', () => {
   it('offers Add project above the rename and delete actions', () => {
     const block = readProjectGroupMenuBlock()
@@ -26,19 +25,5 @@ describe('Project Group menu Add project item', () => {
     expect(block.indexOf('handleRenameProjectGroup')).toBeLessThan(
       block.indexOf('handleDeleteProjectGroup')
     )
-  })
-
-  it('opens the Add Project dialog carrying the group as the target', () => {
-    const source = readSource('./WorktreeList.tsx')
-
-    expect(source).toContain("openModal('add-repo', { targetProjectGroupId: groupId })")
-  })
-
-  // Why: all five add-project paths funnel through the upsert, so the assignment
-  // must hang off it rather than off any single dialog step.
-  it('assigns every added project from the shared upsert', () => {
-    const source = readSource('./add-repo-store-upsert.ts')
-
-    expect(source).toContain('assignAddedProjectToTargetGroup(useAppStore.getState(), ownedRepo)')
   })
 })
