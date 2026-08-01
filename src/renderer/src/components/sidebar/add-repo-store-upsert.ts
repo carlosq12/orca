@@ -7,6 +7,7 @@ import {
 import type { Repo } from '../../../../shared/types'
 import { useAppStore } from '@/store'
 import { getRepoHostIdentity } from '@/store/slices/repo-host-identity'
+import { assignAddedProjectToTargetGroup } from './added-project-group-assignment'
 
 type AddedRepoOwner = {
   runtimeEnvironmentId?: string | null
@@ -50,5 +51,9 @@ export function upsertAddedRepoWithProjectHostSetup(
     projects: projection.projects,
     projectHostSetups: projection.setups
   })
+
+  // Why: every Add Project path lands here, so one call covers clone, folder,
+  // create, remote, and non-git entry points.
+  void assignAddedProjectToTargetGroup(useAppStore.getState(), ownedRepo)
   return { alreadyPresent, repo: ownedRepo }
 }

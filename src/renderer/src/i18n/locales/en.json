@@ -3956,6 +3956,10 @@
             }
           }
         },
+        "added-project-group-assignment": {
+          "moveFailed": "Could not add the project to {{group}}",
+          "moveFailedDesc": "{{project}} was added but stays outside the group."
+        },
         "AddProjectFromFolderDialog": {
           "7d1f51678c": "Add Project",
           "7726a16374": "Cancel",
@@ -4619,6 +4623,7 @@
           "609633a9e6": "Project actions for {{value0}}",
           "902115cdbe": "Delete group",
           "4d7b73658c": "Rename group",
+          "addProjectToGroup": "Add project",
           "79465e9034": "Group actions for {{value0}}",
           "bfbedc547b": "Worktrees",
           "45fbfe0335": "rename",

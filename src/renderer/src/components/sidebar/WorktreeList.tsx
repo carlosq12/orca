@@ -659,6 +659,7 @@ type VirtualizedWorktreeViewportProps = {
   handleRemoveProjectFromGroup: (repo: Repo) => void
   handleRenameProjectGroup: (groupId: string, currentName: string) => void
   handleDeleteProjectGroup: (groupId: string, groupName: string) => void
+  handleAddProjectToGroup: (groupId: string) => void
   handleCreateFolderWorkspace: (projectGroup: ProjectGroup) => void
   activeModal: string
   pendingRevealWorktree: PendingSidebarWorktreeReveal | null
@@ -1326,6 +1327,7 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
   handleRemoveProjectFromGroup,
   handleRenameProjectGroup,
   handleDeleteProjectGroup,
+  handleAddProjectToGroup,
   handleCreateFolderWorkspace,
   activeModal,
   pendingRevealWorktree,
@@ -4424,6 +4426,19 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
                             <DropdownMenuItem
                               onSelect={() => {
                                 if (row.projectGroup?.id) {
+                                  handleAddProjectToGroup(row.projectGroup.id)
+                                }
+                              }}
+                            >
+                              {translate(
+                                'auto.components.sidebar.WorktreeList.addProjectToGroup',
+                                'Add project'
+                              )}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                if (row.projectGroup?.id) {
                                   handleRenameProjectGroup(row.projectGroup.id, row.label)
                                 }
                               }}
@@ -6194,6 +6209,13 @@ const WorktreeList = React.memo(function WorktreeList({
     setProjectGroupNameDialog({ type: 'rename', groupId, currentName })
   }, [])
 
+  const handleAddProjectToGroup = useCallback(
+    (groupId: string) => {
+      openModal('add-repo', { targetProjectGroupId: groupId })
+    },
+    [openModal]
+  )
+
   const handleSubmitProjectGroupName = useCallback(
     async (name: string) => {
       if (!projectGroupNameDialog) {
@@ -6774,6 +6796,7 @@ const WorktreeList = React.memo(function WorktreeList({
         handleRemoveProjectFromGroup={handleRemoveProjectFromGroup}
         handleRenameProjectGroup={handleRenameProjectGroup}
         handleDeleteProjectGroup={handleDeleteProjectGroup}
+        handleAddProjectToGroup={handleAddProjectToGroup}
         handleCreateFolderWorkspace={handleCreateFolderWorkspace}
         activeModal={activeModal}
         pendingRevealWorktree={pendingRevealWorktree}

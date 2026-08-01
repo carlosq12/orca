@@ -787,6 +787,8 @@ export type UISlice = {
     | 'new-workspace-composer'
     | 'confirm-orca-yaml-hooks'
   modalData: Record<string, unknown>
+  /** Group that projects added through the current Add Project flow should land in. */
+  addProjectTargetGroupId: string | null
   openModal: (modal: UISlice['activeModal'], data?: Record<string, unknown>) => void
   closeModal: () => void
   featureTipsSeenIds: FeatureTipId[]
@@ -1551,13 +1553,22 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
 
   activeModal: 'none',
   modalData: {},
+  addProjectTargetGroupId: null,
   openModal: (modal, data = {}) => {
     if (modal === 'add-repo' || modal === 'create-worktree') {
       get().recordFeatureInteraction?.('workspace-creation')
     }
     set({
       activeModal: modal,
-      modalData: data
+      modalData: data,
+      // Why: only the Add Project entry point owns this; later modals in the same
+      // flow (non-git confirm, folder confirm) must inherit it, not reset it.
+      ...(modal === 'add-repo'
+        ? {
+            addProjectTargetGroupId:
+              typeof data.targetProjectGroupId === 'string' ? data.targetProjectGroupId : null
+          }
+        : {})
     })
   },
   closeModal: () => set({ activeModal: 'none', modalData: {} }),
