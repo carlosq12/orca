@@ -660,7 +660,7 @@ type VirtualizedWorktreeViewportProps = {
   handleRemoveProjectFromGroup: (repo: Repo) => void
   handleRenameProjectGroup: (groupId: string, currentName: string) => void
   handleDeleteProjectGroup: (groupId: string, groupName: string) => void
-  handleAddProjectToGroup: (groupId: string) => void
+  handleAddProjectToGroup: (group: ProjectGroup) => void
   handleCreateFolderWorkspace: (projectGroup: ProjectGroup) => void
   activeModal: string
   pendingRevealWorktree: PendingSidebarWorktreeReveal | null
@@ -4426,8 +4426,9 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
                           >
                             <DropdownMenuItem
                               onSelect={() => {
-                                if (row.projectGroup?.id) {
-                                  handleAddProjectToGroup(row.projectGroup.id)
+                                const group = row.projectGroup
+                                if (group && 'parentPath' in group) {
+                                  handleAddProjectToGroup(group)
                                 }
                               }}
                             >
@@ -6211,17 +6212,14 @@ const WorktreeList = React.memo(function WorktreeList({
   }, [])
 
   const handleAddProjectToGroup = useCallback(
-    (groupId: string) => {
-      const group = projectGroups.find((candidate) => candidate.id === groupId)
-      if (!group) {
-        return
-      }
+    (group: ProjectGroup) => {
       openModal('add-repo', {
-        // Why: group ids repeat across hosts, so the target has to name the host too.
-        addProjectTarget: { groupId, hostId: getProjectGroupHostId(group) }
+        // Why: group ids repeat across hosts, so the target has to name the host too — taken
+        // from the row's own group rather than an id lookup that could match another host's.
+        addProjectTarget: { groupId: group.id, hostId: getProjectGroupHostId(group) }
       })
     },
-    [openModal, projectGroups]
+    [openModal]
   )
 
   const handleSubmitProjectGroupName = useCallback(

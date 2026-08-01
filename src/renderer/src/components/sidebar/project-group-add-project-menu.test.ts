@@ -18,7 +18,8 @@ describe('Project Group menu Add project item', () => {
   it('offers Add project above the rename and delete actions', () => {
     const block = readProjectGroupMenuBlock()
 
-    expect(block).toContain('handleAddProjectToGroup(row.projectGroup.id)')
+    // Why: passes the row's own group, not an id — an id lookup can match another host's group.
+    expect(block).toContain('handleAddProjectToGroup(group)')
     expect(block.indexOf('handleAddProjectToGroup')).toBeLessThan(
       block.indexOf('handleRenameProjectGroup')
     )
