@@ -114,7 +114,7 @@ export function useEditorPanelContentState({
   const editorViewModeRef = useRef(editorViewMode)
   editorViewModeRef.current = editorViewMode
   const requestDiffContentReload = useCallback((fileId: string): void => {
-    useAppStore.getState().requestDiffContentReload?.(fileId)
+    useAppStore.getState().requestDiffContentReload(fileId)
   }, [])
   const selectedConflictReviewFile =
     activeFile?.mode === 'conflict-review' && activeFile.conflictReview?.selectedFileId
@@ -224,9 +224,9 @@ export function useEditorPanelContentState({
   )
 
   const loadDiffContent = useCallback(
-    async (file: OpenFile | null, options?: { force?: boolean }): Promise<void> => {
+    async (file: OpenFile | null, options?: { force?: boolean }): Promise<boolean> => {
       if (!file || (file.mode === 'edit' && !canUseChangesModeForFile(file))) {
-        return
+        return false
       }
       const generation = diffReadGenerationCounterRef.current + 1
       diffReadGenerationCounterRef.current = generation
@@ -320,12 +320,13 @@ export function useEditorPanelContentState({
         }
         const result = await pending
         if (diffReadGenerationRef.current[file.id] !== generation) {
-          return
+          return false
         }
         setDiffContents((prev) => ({ ...prev, [file.id]: result }))
+        return true
       } catch (err) {
         if (diffReadGenerationRef.current[file.id] !== generation) {
-          return
+          return false
         }
         setDiffContents((prev) => ({
           ...prev,
@@ -337,6 +338,7 @@ export function useEditorPanelContentState({
             modifiedIsBinary: false
           }
         }))
+        return true
       }
     },
     []
@@ -496,26 +498,6 @@ export function useEditorPanelContentState({
     activeFile?.id,
     loadDiffContent
   ])
-
-  useEffect(() => {
-    const nonce = activeFile?.diffContentReloadNonce
-    if (!activeFile?.id || nonce === undefined || nonce === 0) {
-      return
-    }
-    const current = openFilesRef.current.find((f) => f.id === activeFile.id)
-    if (!current || !isReloadableSingleFileDiffTab(current)) {
-      return
-    }
-    setDiffContents((prev) => {
-      if (!prev[current.id]) {
-        return prev
-      }
-      const next = { ...prev }
-      delete next[current.id]
-      return next
-    })
-    void loadDiffContent(current, { force: true })
-  }, [activeFile?.diffContentReloadNonce, activeFile?.id, loadDiffContent])
 
   useEffect(() => {
     const nonce = activeFile?.fileContentReloadNonce

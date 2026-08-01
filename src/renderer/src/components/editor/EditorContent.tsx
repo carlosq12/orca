@@ -927,8 +927,8 @@ export function EditorContent({
   const diffViewer = (
     <DiffViewer
       // Why: content props update the retained model in place; only an explicit
-      // reload nonce may remount Monaco.
-      key={`${viewStateScopeId}:${diffReloadNonce}`}
+      // reload nonce may change the model path.
+      key={viewStateScopeId}
       modelKey={diffViewStateKey}
       originalModelKey={originalModelKey}
       modifiedModelKey={modifiedModelKey}

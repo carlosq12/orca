@@ -14,7 +14,7 @@ import { isReloadableSingleFileDiffTab } from './editor-panel-diff-reload'
 type EditorViewModeByFile = ReturnType<typeof useAppStore.getState>['editorViewMode']
 
 type UseEditorPanelExternalContentEventsParams = {
-  loadDiffContent: (file: OpenFile | null, options?: { force?: boolean }) => Promise<void>
+  loadDiffContent: (file: OpenFile | null, options?: { force?: boolean }) => Promise<boolean>
   loadFileContent: (
     filePath: string,
     id: string,
@@ -39,6 +39,15 @@ export function useEditorPanelExternalContentEvents({
   requestDiffContentReload
 }: UseEditorPanelExternalContentEventsParams): void {
   useEffect(() => {
+    const reloadDiffContent = (file: OpenFile): void => {
+      // Why: replace the content before rotating the model path so a fresh
+      // model is seeded from the external result, not the stale model.
+      void loadDiffContent(file, { force: true }).then((replaced) => {
+        if (replaced) {
+          requestDiffContentReload(file.id)
+        }
+      })
+    }
     const handler = (event: Event): void => {
       const detail = (event as CustomEvent<EditorPathMutationTarget>).detail
       if (!detail) {
@@ -58,12 +67,10 @@ export function useEditorPanelExternalContentEvents({
             force: true
           })
           if (editorViewModeRef.current[file.id] === 'changes') {
-            requestDiffContentReload(file.id)
-            void loadDiffContent(file, { force: true })
+            reloadDiffContent(file)
           }
         } else if (isReloadableSingleFileDiffTab(file)) {
-          requestDiffContentReload(file.id)
-          void loadDiffContent(file, { force: true })
+          reloadDiffContent(file)
         }
       }
     }

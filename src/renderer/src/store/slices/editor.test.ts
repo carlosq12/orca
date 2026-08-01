@@ -660,6 +660,21 @@ describe('createEditorSlice openDiff', () => {
     expect(store.getState().openFiles[0]?.diffContentReloadNonce).toBe(2)
   })
 
+  it('increments diffContentReloadNonce for an external replacement request', () => {
+    const store = createEditorStore()
+    store.getState().openDiff('wt-1', '/repo/file.ts', 'file.ts', 'typescript', false)
+    const fileId = store.getState().openFiles[0]?.id
+
+    if (!fileId) {
+      throw new Error('expected an open diff tab')
+    }
+    store.getState().requestDiffContentReload(fileId)
+
+    expect(store.getState().openFiles[0]?.diffContentReloadNonce).toBe(1)
+    expect(() => store.getState().requestDiffContentReload('missing-file')).not.toThrow()
+    expect(store.getState().openFiles[0]?.diffContentReloadNonce).toBe(1)
+  })
+
   it('bumps fileContentReloadNonce when re-opening an existing clean file with reload requested', () => {
     const store = createEditorStore()
 
