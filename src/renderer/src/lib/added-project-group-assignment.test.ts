@@ -87,6 +87,19 @@ describe('assignAddedProjectToTargetGroup', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
+  // Why: skipping the move must still burn the target, or it stays armed for the next add.
+  it.each([
+    ['the project is already grouped', { id: 'repo-1', projectGroupId: 'group-other' }],
+    ['the target group is gone', { id: 'repo-1' }],
+    ['the hosts do not match', { id: 'repo-1', connectionId: 'ssh-1' }]
+  ])('consumes the target even when %s', async (label, repoOverrides) => {
+    const state = makeState(label === 'the target group is gone' ? { projectGroups: [] } : {})
+
+    await assignAddedProjectToTargetGroup(state, makeRepo(repoOverrides))
+
+    expect(state.clearAddProjectTarget).toHaveBeenCalledTimes(1)
+  })
+
   // Why: without this, a later unrelated add would inherit the group.
   it('consumes the target so it applies to one project only', async () => {
     const state = makeState()

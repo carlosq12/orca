@@ -45,11 +45,16 @@ export async function assignAddedProjectToTargetGroup(
   // not even the failure-reporting path.
   try {
     const target = state.addProjectTarget
-    // Why: re-adding an existing project must keep the group it already has.
-    if (!target || repo.projectGroupId) {
+    if (!target) {
       return
     }
+    // Why: consume before any other exit, or a skipped assignment leaves the target armed
+    // for the next unrelated add.
     state.clearAddProjectTarget()
+    // Why: re-adding an existing project must keep the group it already has.
+    if (repo.projectGroupId) {
+      return
+    }
 
     const group = state.projectGroups.find(
       (candidate) =>

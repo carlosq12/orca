@@ -82,6 +82,17 @@ describe('createUISlice addProjectTarget', () => {
     expect(store.getState().addProjectTarget).toBeNull()
   })
 
+  // Why: switching to an unrelated modal without closing first ends the add flow just the same,
+  // and the composer hosts its own Add Project dialog that would otherwise consume the target.
+  it('drops the target when a modal outside the add flow opens', () => {
+    const store = createUIStore()
+    store.getState().openModal('add-repo', { addProjectTarget: TARGET })
+
+    store.getState().openModal('new-workspace-composer')
+
+    expect(store.getState().addProjectTarget).toBeNull()
+  })
+
   it.each([
     ['a missing host', { groupId: 'group-1' }],
     ['a missing group', { hostId: 'local' }],

@@ -1578,11 +1578,10 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
     set({
       activeModal: modal,
       modalData: data,
-      // Why: the add flow hands off between modals (a non-git path closes add-repo and opens
-      // the confirm dialog), so each step must re-declare the target rather than inherit it.
-      ...(ADD_PROJECT_TARGET_MODALS.has(modal)
-        ? { addProjectTarget: readAddProjectTarget(data) }
-        : {})
+      // Why: every open reassigns this. Steps of an add flow re-declare the target (a non-git
+      // path closes add-repo and opens the confirm dialog); anything else means the flow is
+      // over, and leaving the target set would arm it for an unrelated add.
+      addProjectTarget: ADD_PROJECT_TARGET_MODALS.has(modal) ? readAddProjectTarget(data) : null
     })
   },
   closeModal: () => set({ activeModal: 'none', modalData: {}, addProjectTarget: null }),

@@ -55,6 +55,14 @@ beforeEach(() => {
   })
 })
 
+// Why: the assignment runs fire-and-forget, so "it never fired" needs the microtask queue
+// drained before asserting rather than a bare await on the add.
+async function flushAssignment(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+}
+
 // Why: the add-project entry points split across two funnels — the repo slice's addRepoPath
 // and the dialog-side upsert helper. A target group has to survive both.
 describe('add project into a target group', () => {
@@ -63,10 +71,30 @@ describe('add project into a target group', () => {
     store.setState({ projectGroups: [projectGroup], addProjectTarget: LOCAL_TARGET })
 
     await store.getState().addRepoPath('/tmp/orca')
+    // Why: the assignment is fire-and-forget so a slow host cannot stall the add.
+    await vi.waitFor(() => expect(projectGroupsMoveProject).toHaveBeenCalled())
 
     expect(projectGroupsMoveProject).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: 'repo-1', groupId: 'group-1' })
     )
+  })
+
+  // Why: the project is already persisted when addRepoPath returns; waiting on the group move
+  // would expose moveProjectToGroup's 15s remote timeout to every caller.
+  it('returns from addRepoPath without waiting for the group move', async () => {
+    const store = createTestStore()
+    let releaseMove = (): void => {}
+    projectGroupsMoveProject.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseMove = () => resolve({ ...addedRepo, projectGroupId: 'group-1' })
+        })
+    )
+    store.setState({ projectGroups: [projectGroup], addProjectTarget: LOCAL_TARGET })
+
+    await expect(store.getState().addRepoPath('/tmp/orca')).resolves.toBeTruthy()
+
+    releaseMove()
   })
 
   it('assigns a project added through the dialog upsert helper', async () => {
@@ -91,6 +119,7 @@ describe('add project into a target group', () => {
     store.setState({ projectGroups: [projectGroup], addProjectTarget: null })
 
     await store.getState().addRepoPath('/tmp/orca')
+    await flushAssignment()
 
     expect(projectGroupsMoveProject).not.toHaveBeenCalled()
   })
@@ -106,6 +135,7 @@ describe('add project into a target group', () => {
     })
 
     await store.getState().addRepoPath('/tmp/orca')
+    await vi.waitFor(() => expect(projectGroupsMoveProject).toHaveBeenCalled())
 
     expect(projectGroupsMoveProject).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: 'repo-1', groupId: 'group-1' })
@@ -124,6 +154,7 @@ describe('add project into a target group', () => {
     })
 
     await store.getState().addRepoPath('/tmp/orca')
+    await flushAssignment()
 
     expect(projectGroupsMoveProject).not.toHaveBeenCalled()
   })
@@ -134,9 +165,11 @@ describe('add project into a target group', () => {
     store.setState({ projectGroups: [projectGroup], addProjectTarget: LOCAL_TARGET })
 
     await store.getState().addRepoPath('/tmp/orca')
+    await vi.waitFor(() => expect(projectGroupsMoveProject).toHaveBeenCalled())
     projectGroupsMoveProject.mockClear()
     reposAdd.mockResolvedValue({ repo: { ...addedRepo, id: 'repo-2', path: '/tmp/other' } })
     await store.getState().addRepoPath('/tmp/other')
+    await flushAssignment()
 
     expect(projectGroupsMoveProject).not.toHaveBeenCalled()
   })

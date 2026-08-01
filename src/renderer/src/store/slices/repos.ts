@@ -2954,7 +2954,9 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
         // Why: the cross-profile advisory applies to SSH-added projects too; the presence lookup already keys on connection/host.
         await warnIfProjectKnownInAnotherProfile(repo, get().activeOrcaProfileId)
       }
-      await assignAddedProjectToTargetGroup(get(), repo)
+      // Why: the project is already added; blocking this return on the group move would make
+      // every caller wait out moveProjectToGroup's 15s remote timeout on a slow host.
+      void assignAddedProjectToTargetGroup(get(), repo)
       return repo
     } catch (err) {
       console.error('Failed to add project:', err)
