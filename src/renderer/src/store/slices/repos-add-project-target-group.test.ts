@@ -157,6 +157,9 @@ describe('add project into a target group', () => {
     await flushAssignment()
 
     expect(projectGroupsMoveProject).not.toHaveBeenCalled()
+    expect(store.getState().repos.find((repo) => repo.id === 'repo-1')?.projectGroupId).toBe(
+      'group-other'
+    )
   })
 
   // Why: one Add Project flow places one project; a later unrelated add must not inherit it.
