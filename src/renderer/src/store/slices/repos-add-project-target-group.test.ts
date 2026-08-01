@@ -95,6 +95,39 @@ describe('add project into a target group', () => {
     expect(projectGroupsMoveProject).not.toHaveBeenCalled()
   })
 
+  // Why: picking a folder that is already a project is still an explicit request to put it in
+  // this group, so it gets grouped rather than being a no-op the user cannot explain.
+  it('groups a re-added project that had no group', async () => {
+    const store = createTestStore()
+    store.setState({
+      repos: [addedRepo],
+      projectGroups: [projectGroup],
+      addProjectTarget: LOCAL_TARGET
+    })
+
+    await store.getState().addRepoPath('/tmp/orca')
+
+    expect(projectGroupsMoveProject).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'repo-1', groupId: 'group-1' })
+    )
+  })
+
+  // Why: the counterpart — an existing group is the user's earlier decision and outranks this one.
+  it('leaves a re-added project in the group it already had', async () => {
+    const store = createTestStore()
+    const groupedRepo = { ...addedRepo, projectGroupId: 'group-other' }
+    reposAdd.mockResolvedValue({ repo: groupedRepo })
+    store.setState({
+      repos: [groupedRepo],
+      projectGroups: [projectGroup],
+      addProjectTarget: LOCAL_TARGET
+    })
+
+    await store.getState().addRepoPath('/tmp/orca')
+
+    expect(projectGroupsMoveProject).not.toHaveBeenCalled()
+  })
+
   // Why: one Add Project flow places one project; a later unrelated add must not inherit it.
   it('does not reuse the target for a second add', async () => {
     const store = createTestStore()
