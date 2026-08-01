@@ -4199,6 +4199,12 @@
           "00c4235c10": "No matches for '{{value0}}'",
           "largeInputNoMatches": "No matches for this long input"
         },
+        "RemoteDirectoryCreation": {
+          "newFolder": "New folder",
+          "folderName": "Folder name",
+          "create": "Create",
+          "dismiss": "Dismiss"
+        },
         "RemoveFolderDialog": {
           "4dc5b5065b": "Remove",
           "d36883e046": "Cancel",
@@ -9160,6 +9166,10 @@
           "19ad21615a": "Auto-generate tab titles",
           "b036c7a409": "Derive short stable tab names from the first known agent prompt. Manual renames always win."
         },
+        "autopilot-auto-answer-copy": {
+          "title": "Autopilot answers",
+          "description": "Answers non-destructive agent questions on local panes for you, using your past choices. Questions that mention anything consequential are always left for you."
+        },
         "cli": {
           "source": {
             "control": {
@@ -10099,6 +10109,24 @@
           "webUnavailable": "Switching builds is only available in the desktop app.",
           "hourlyMacOnlyAria": "Hourly (macOS only)",
           "hourlyMacOnly": "Hourly builds are produced only for macOS. Linux and Windows stay on Stable or RC."
+        },
+        "autopilot-activity-copy": {
+          "title": "Autopilot activity",
+          "description": "What Autopilot would have answered, scored against what you actually chose. Recorded whether or not Autopilot is turned on.",
+          "empty": "Nothing recorded yet. Answer an agent question and it will appear here.",
+          "untested": "Not yet scored",
+          "declined": "Why it declined",
+          "recent": "Recent questions",
+          "proposed": "proposed “{answer}”",
+          "chose": "· you chose “{answer}”",
+          "stat": {
+            "agreement": "Agreement",
+            "scored": "Scored",
+            "sent": "Answered for you",
+            "declined": "Declined",
+            "pending": "Awaiting your answer",
+            "decisions": "Decisions remembered"
+          }
         }
       },
       "right": {
@@ -14541,7 +14569,17 @@
         "allow": "Allow",
         "deny": "Deny"
       },
-      "launchPromptNotDelivered": "Not delivered — check the terminal"
+      "launchPromptNotDelivered": "Not delivered — check the terminal",
+      "queue": {
+        "title": "Queued ({value0})",
+        "pause": "Pause queue",
+        "resume": "Resume queue",
+        "pausedNotice": "Paused — nothing will be sent.",
+        "edit": "Edit queued prompt",
+        "moveUp": "Move up",
+        "moveDown": "Move down",
+        "remove": "Remove from queue"
+      }
     },
     "tab": {
       "bar": {
@@ -14596,6 +14634,10 @@
       "sent": "Session context sent to {{agent}} in a new session.",
       "deliveryFailed": "The new {{agent}} session started, but its context could not be sent.",
       "launchFailed": "Could not start a new {{agent}} session."
+    },
+    "terminalPane": {
+      "autopilotArmed": "Autopilot on for this session",
+      "autopilotDisarmed": "Autopilot off for this session"
     }
   },
   "dashboardPopout": {

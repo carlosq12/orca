@@ -12,6 +12,16 @@ import {
   migrateMobilePairingDataToCanonicalUserDataPath
 } from './persistence'
 import { initSessionParseCachePersistence } from './ai-vault/session-parse-cache-persistence'
+import {
+  closeAutopilotDecisionStore,
+  getAutopilotDecisionStore,
+  recordAnsweredQuestion
+} from './autopilot/decision-recorder'
+import { AutopilotShadowObserver } from './autopilot/shadow-observer'
+import { createAutopilotAnswerGenerator } from './autopilot/answer-generation'
+import { sendAutopilotAnswer } from './autopilot/answer-sender'
+import { isPaneArmed } from './autopilot/pane-arming'
+import { seedAutopilotMemoryFromHistory } from './autopilot/mining-runner'
 import { ensureActiveOrcaProfile, initOrcaProfilePaths } from './orca-profiles/profile-index-store'
 import { getOrcaCloudAuthConfig } from './orca-profiles/profile-cloud-auth-config'
 import { getProfileUserDataPath } from './orca-profiles/profile-storage-paths'
@@ -423,6 +433,44 @@ if (appImageCliRedirect.redirected) {
 
 // Kill switch for the first-work on-disk folder rename; the renderer reconciles the id change (migrateWorktreeIdentity) so it isn't mistaken for a deletion.
 const ENABLE_FIRST_WORK_FOLDER_RENAME = false
+
+// Why: shadow mode only. The observer has no send path, so this records what
+// Autopilot would have answered and nothing reaches the pane. See card 002.
+let autopilotShadowObserver: AutopilotShadowObserver | null = null
+
+function getAutopilotShadowObserver(): AutopilotShadowObserver | null {
+  const currentStore = store
+  const currentRuntime = runtime
+  if (!currentStore || !currentRuntime) {
+    return null
+  }
+  autopilotShadowObserver ??= new AutopilotShadowObserver({
+    getStore: getAutopilotDecisionStore,
+    createGenerator: () =>
+      createAutopilotAnswerGenerator({
+        getSettings: () => currentStore.getSettings(),
+        getAgentEnvResolvers: () => currentRuntime.getCommitMessageAgentEnvironmentResolvers(),
+        // Why: a neutral directory. The generating CLI reasons about the question
+        // text alone, so it must not inherit a project's agent configuration.
+        getLocalCwd: () => app.getPath('home')
+      }),
+    send: (request) =>
+      sendAutopilotAnswer(request, {
+        isEnabled: () => currentStore.getSettings().autopilotAutoAnswerEnabled === true,
+        isPaneArmed,
+        readLivePrompt: (paneKey) =>
+          agentHookServer.getStatusSnapshotForPane(paneKey)[0]?.interactivePrompt,
+        wasAlreadyAnswered: (paneKey, questionText) =>
+          getAutopilotDecisionStore()
+            .findPriorAnswers(questionText, {
+              provenance: 'autopilot'
+            })
+            .some((row) => row.paneKey === paneKey),
+        write: (write) => currentRuntime.writeAutopilotAnswerKeystroke(write)
+      })
+  })
+  return autopilotShadowObserver
+}
 
 // Why: inject the index.ts store/runtime singletons so the rename orchestrator stays module-state-free and unit-testable.
 function maybeAutoRenameBranchOnFirstWorkFromHook(event: {
@@ -1469,6 +1517,25 @@ function openMainWindow(): BrowserWindow {
       return
     }
     mainWindow?.webContents.send('agentStatus:clear', clear)
+  })
+  agentHookServer.setQuestionAnsweredListener(recordAnsweredQuestion)
+  // Why: seeds Autopilot's memory from transcripts already on this machine, in a
+  // worker so the multi-gigabyte first pass never touches the main thread. Fully
+  // best-effort — a failure just means Autopilot starts with no history.
+  void seedAutopilotMemoryFromHistory(getAutopilotDecisionStore())
+    .then((summary) => {
+      if (summary && summary.seeded > 0) {
+        console.info('[autopilot] seeded from history', summary)
+      }
+    })
+    .catch((error) => console.warn('[autopilot] history seeding failed', error))
+  agentHookServer.subscribeEnrichedStatus((enriched) => {
+    // Why: replayed rows are cache echoes of questions already dealt with;
+    // proposing against them would spend a generation call on stale state.
+    if (enriched.isReplay) {
+      return
+    }
+    getAutopilotShadowObserver()?.observe(enriched)
   })
   setMigrationUnsupportedPtyListener((event) => {
     if (mainWindow?.isDestroyed()) {
@@ -2952,6 +3019,7 @@ app.on('will-quit', (e) => {
   // Why: stats.flush() must precede killAllPty() so still-running agents emit synthetic agent_stop events (killAllPty skips runtime.onPtyExit()).
   starNag?.stop()
   automations?.stop()
+  closeAutopilotDecisionStore()
   // Why: plugin hosts are forked children; dispose sends shutdown and
   // escalates to SIGKILL so they cannot outlive the app. The promise joins
   // the teardown barrier below — quitting before it resolves would let

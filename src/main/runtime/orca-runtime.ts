@@ -99,6 +99,7 @@ import {
 } from '../git/repo-clone-path'
 import { getGitCloneFailureMessage } from '../../shared/git-clone-failure-message'
 import { GIT_FETCH_SKIP_AUTO_MAINTENANCE_CONFIG_ARGS } from '../../shared/git-fetch-auto-maintenance'
+import { validateRemoteDirectoryName } from '../../shared/remote-directory-name'
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -2357,6 +2358,18 @@ function resolveServerBrowsePath(pathValue: string): string {
   return resolve(homedir(), trimmed)
 }
 
+/** Maps filesystem creation failures to actionable remote-picker messages. */
+function rethrowServerDirectoryCreateError(error: unknown, name: string): never {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
+  if (code === 'EEXIST') {
+    throw new Error(`A file or folder named '${name}' already exists in this location`)
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    throw new Error(`Permission denied: unable to create '${name}'`)
+  }
+  throw error
+}
+
 type ResolvedWorktree = Worktree & {
   parentWorktreeId: string | null
   childWorktreeIds: string[]
@@ -2627,6 +2640,10 @@ async function hasLocalWorktreeBaseRef(
     baseRef
   )
 }
+
+/** Matches native chat's question pacing: a key batched with the next one
+ *  commits before the selector has applied it. */
+const AUTOPILOT_ANSWER_STEP_MS = 120
 
 export class OrcaRuntimeService {
   private readonly runtimeId = randomUUID()
@@ -10125,6 +10142,60 @@ export class OrcaRuntimeService {
     }
   }
 
+  /**
+   * Write a single answer keystroke to a pane that is still showing an expected
+   * question, for Autopilot.
+   *
+   * Deliberately narrow. It re-reads the live snapshot and refuses unless the
+   * pane is still waiting on the byte-identical `interactivePrompt` the caller
+   * decided against, so a question answered by the human — or replaced by a
+   * different one — in the interval cannot be typed over. One character, never
+   * a newline: a digit completes a single-select on its own, and not
+   * synthesizing Enter removes the mangled-submit failure mode outright
+   * (cf. terminal-input-quarantine.ts).
+   */
+  writeAutopilotAnswerKeystroke(request: {
+    paneKey: string
+    expectedInteractivePrompt: string
+    keystrokes: readonly string[]
+  }): { sent: boolean; reason?: string } {
+    const snapshot = this.latestAgentStatusByPaneKey.get(request.paneKey)
+    if (!snapshot) {
+      return { sent: false, reason: 'pane-unknown' }
+    }
+    if (snapshot.payload.state !== 'waiting') {
+      return { sent: false, reason: 'pane-not-waiting' }
+    }
+    if (snapshot.payload.interactivePrompt !== request.expectedInteractivePrompt) {
+      return { sent: false, reason: 'prompt-changed' }
+    }
+    if (request.keystrokes.length === 0) {
+      return { sent: false, reason: 'nothing-to-send' }
+    }
+    const [first, ...rest] = request.keystrokes
+    const ptyId = snapshot.ptyId
+    if (!(this.ptyController?.write(ptyId, first) ?? false)) {
+      return { sent: false, reason: 'not-writable' }
+    }
+    // Why: the remaining keys cannot re-check the prompt — the selector moves
+    // between them by design, so the payload is expected to change. The
+    // verification above covers the sequence, which is the same guarantee a
+    // human answering through native chat gets.
+    rest.forEach((keys, index) => {
+      setTimeout(
+        () => {
+          try {
+            this.ptyController?.write(ptyId, keys)
+          } catch {
+            // The pane may have closed mid-sequence; the agent simply stays waiting.
+          }
+        },
+        (index + 1) * AUTOPILOT_ANSWER_STEP_MS
+      )
+    })
+    return { sent: true }
+  }
+
   getPtyOutputSequence(ptyId: string): number {
     return this.ptyOutputSequenceById.get(ptyId) ?? 0
   }
@@ -17510,6 +17581,30 @@ export class OrcaRuntimeService {
       entries: mapped,
       pathFlavor: process.platform === 'win32' ? 'win32' : 'posix'
     }
+  }
+
+  /** Creates one validated child directory and returns its initial listing. */
+  async createServerDir(
+    pathValue: string,
+    name: string
+  ): Promise<{
+    resolvedPath: string
+    entries: DirEntry[]
+    pathFlavor: FilesystemPathFlavor
+  }> {
+    const parentPath = resolveServerBrowsePath(pathValue)
+    const parentStat = await stat(parentPath)
+    if (!parentStat.isDirectory()) {
+      throw new Error(`${parentPath} is not a directory`)
+    }
+    const directoryName = validateRemoteDirectoryName(name)
+    const dirPath = join(parentPath, directoryName)
+    try {
+      await mkdir(dirPath)
+    } catch (error) {
+      rethrowServerDirectoryCreateError(error, directoryName)
+    }
+    return this.browseServerDir(dirPath)
   }
 
   async isGitAvailable(): Promise<boolean> {

@@ -7034,6 +7034,30 @@ describe('OrcaRuntimeService', () => {
     }
   })
 
+  it('creates runtime server directories without crossing the selected parent', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'orca-runtime-create-dir-'))
+    try {
+      const runtime = new OrcaRuntimeService(store)
+
+      const result = await runtime.createServerDir(tempRoot, "client's project")
+
+      expect(result).toEqual({
+        resolvedPath: join(tempRoot, "client's project"),
+        entries: [],
+        pathFlavor: process.platform === 'win32' ? 'win32' : 'posix'
+      })
+      await expect(lstat(join(tempRoot, "client's project"))).resolves.toMatchObject({})
+      await expect(runtime.createServerDir(tempRoot, '../escape')).rejects.toThrow(
+        'Enter a valid folder name'
+      )
+      await expect(runtime.createServerDir(tempRoot, "client's project")).rejects.toThrow(
+        "A file or folder named 'client's project' already exists"
+      )
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
   it.runIf(process.platform === 'win32')('lists drive roots for a server-root browse', async () => {
     const runtime = new OrcaRuntimeService(store)
 

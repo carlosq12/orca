@@ -13,6 +13,7 @@ import { isNativeChatPastedImagePath } from './native-chat-image-paste'
 import type { ComposerAutocomplete, NativeChatPickerItem } from './native-chat-composer-state'
 import { NativeChatMentionHint, NativeChatPickerMenu } from './NativeChatAutocompleteMenus'
 import { NativeChatComposerActions } from './NativeChatComposerActions'
+import { NativeChatPromptQueue } from './NativeChatPromptQueue'
 import { nativeChatComposerPlaceholder } from './native-chat-composer-target'
 import type {
   SessionOptionDescriptor,
@@ -20,6 +21,7 @@ import type {
 } from '../../../../shared/native-chat-session-options'
 
 export type NativeChatComposerFieldProps = {
+  paneKey: string
   textareaRef: RefObject<HTMLTextAreaElement | null>
   draft: string
   disabled: boolean
@@ -62,6 +64,7 @@ export type NativeChatComposerImageAttachment = {
 }
 
 export function NativeChatComposerField({
+  paneKey,
   textareaRef,
   draft,
   disabled,
@@ -197,8 +200,10 @@ export function NativeChatComposerField({
                 'placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-50'
               )}
             />
+            <NativeChatPromptQueue paneKey={paneKey} />
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <NativeChatComposerActions
+                paneKey={paneKey}
                 attachDisabled={attachDisabled}
                 dictationDisabled={dictationDisabled}
                 sendDisabled={sendButtonDisabled}

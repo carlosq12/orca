@@ -8,6 +8,7 @@ import {
   isQuestionAnsweredSubmitInput,
   type AgentQuestionAnsweredInferenceRequest
 } from '../../../../shared/agent-question-answered-intent'
+import type { AnsweredQuestionOption } from '../../../../shared/agent-question-answered-option'
 import { isExplicitAgentStatusFresh } from '@/lib/agent-status'
 
 export type AgentQuestionAnsweredInference = {
@@ -23,9 +24,17 @@ type AgentQuestionAnsweredInferenceDeps = {
   now?: () => number
 }
 
+/** How the answer reached us: a keystroke main must resolve, or answers the
+ *  surface already knows. Never both — they come from different surfaces. */
+type AnswerEvidence =
+  | { submittedData: string }
+  | { answeredQuestions: AnsweredQuestionOption[] }
+  | undefined
+
 function inferQuestionAnsweredFromEntry(
   deps: AgentQuestionAnsweredInferenceDeps,
-  entry: AgentStatusEntry | undefined
+  entry: AgentStatusEntry | undefined,
+  evidence?: AnswerEvidence
 ): boolean {
   const now = deps.now ?? Date.now
   if (
@@ -42,7 +51,8 @@ function inferQuestionAnsweredFromEntry(
     baselineUpdatedAt: entry.updatedAt,
     baselineStateStartedAt: entry.stateStartedAt,
     baselinePrompt: entry.prompt,
-    baselineAgentType: entry.agentType
+    baselineAgentType: entry.agentType,
+    ...evidence
   })
   return true
 }
@@ -51,9 +61,14 @@ function inferQuestionAnsweredFromEntry(
  *  instead of xterm (notably native chat). The same fresh-status baseline is
  *  used, so a real hook that wins the race prevents the fallback IPC. */
 export function inferQuestionAnsweredFromCurrentStatus(
-  deps: AgentQuestionAnsweredInferenceDeps
+  deps: AgentQuestionAnsweredInferenceDeps,
+  answeredQuestions?: AnsweredQuestionOption[]
 ): boolean {
-  return inferQuestionAnsweredFromEntry(deps, deps.getStatusEntry())
+  return inferQuestionAnsweredFromEntry(
+    deps,
+    deps.getStatusEntry(),
+    answeredQuestions && answeredQuestions.length > 0 ? { answeredQuestions } : undefined
+  )
 }
 
 /** Sibling of the interrupt inference for a hook Claude never sends: answering
@@ -79,7 +94,11 @@ export function createAgentQuestionAnsweredInference({
       if (!entry || !isQuestionAnsweredSubmitInput(data, entry.interactivePrompt)) {
         return
       }
-      inferQuestionAnsweredFromEntry({ paneKey, getStatusEntry, inferQuestionAnswered, now }, entry)
+      inferQuestionAnsweredFromEntry(
+        { paneKey, getStatusEntry, inferQuestionAnswered, now },
+        entry,
+        { submittedData: data }
+      )
     }
   }
 }
