@@ -69,6 +69,7 @@ describe('createSessionWriteSubscriber', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
     useAppStore.setState(initialState, true)
   })
@@ -99,16 +100,26 @@ describe('createSessionWriteSubscriber', () => {
     cleanup()
   })
 
-  it('re-checks the hydration gate when a pending debounce fires', () => {
+  it('retains a pending batch while the hydration gate closes and reopens', () => {
     const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
     const cleanup = createSessionWriteSubscriber({ store: useAppStore, persist })
 
-    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'retained-through-gate'
+    })
     vi.advanceTimersByTime(50)
     useAppStore.setState({ hydrationSucceeded: false })
     vi.advanceTimersByTime(200)
 
     expect(persist).not.toHaveBeenCalled()
+
+    useAppStore.setState({ hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeTabId).toBe('retained-through-gate')
     cleanup()
   })
 
@@ -521,7 +532,7 @@ describe('createSessionWriteSubscriber', () => {
     cleanup()
   })
 
-  it('updates its baseline without scheduling when shouldSchedulePersist returns false', () => {
+  it('retains its baseline while scheduling is suppressed', () => {
     const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
     let shouldSchedule = false
     const cleanup = createSessionWriteSubscriber({
@@ -537,11 +548,266 @@ describe('createSessionWriteSubscriber', () => {
     shouldSchedule = true
     useAppStore.setState({ activeTabId: 'tab-1' })
     vi.advanceTimersByTime(200)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeTabId).toBe('tab-1')
+    cleanup()
+  })
+  it('flushes retained fields when suppression lifts without another store notification', async () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = false
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule,
+      debounceMs: 100
+    })
+
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'self-scheduled-tab'
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeTabId).toBe('self-scheduled-tab')
+    cleanup()
+  })
+
+  it('restores the captured batch and retries after a synchronous persist failure', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const persist = vi
+      .fn<(payload: WorkspaceSessionWrite) => void>()
+      .mockImplementationOnce(() => {
+        throw new Error('disk unavailable')
+      })
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      debounceMs: 100
+    })
+
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'sync-retry-tab'
+    })
+    vi.advanceTimersByTime(100)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(1_000)
+
+    expect(persist).toHaveBeenCalledTimes(2)
+    expect(persist.mock.calls[1][0].patch.activeTabId).toBe('sync-retry-tab')
+    expect(consoleError).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it('restores the captured batch and retries after an async persist rejection', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const persist = vi
+      .fn<(payload: WorkspaceSessionWrite) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('ipc unavailable'))
+      .mockResolvedValue(undefined)
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      debounceMs: 100
+    })
+
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'async-retry-tab'
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(persist).toHaveBeenCalledTimes(2)
+    expect(persist.mock.calls[1][0].patch.activeTabId).toBe('async-retry-tab')
+    expect(consoleError).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it('serializes an in-flight write before flushing newer pending state', async () => {
+    let resolveFirstPersist!: () => void
+    const firstPersist = new Promise<void>((resolve) => {
+      resolveFirstPersist = resolve
+    })
+    const persist = vi
+      .fn<(payload: WorkspaceSessionWrite) => Promise<void>>()
+      .mockImplementationOnce(() => firstPersist)
+      .mockResolvedValue(undefined)
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      debounceMs: 100
+    })
+
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'first-write-tab'
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    useAppStore.setState({ activeRepoId: 'repo-after-first-write' })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    resolveFirstPersist()
+    await vi.advanceTimersByTimeAsync(99)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(persist).toHaveBeenCalledTimes(2)
+    expect(persist.mock.calls[1][0].patch.activeRepoId).toBe('repo-after-first-write')
+    cleanup()
+  })
+  it('does not retry or report an async rejection after cleanup', async () => {
+    let rejectPersist!: (reason?: unknown) => void
+    const persist = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectPersist = reject
+        })
+    )
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      debounceMs: 100
+    })
+
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'disposed-retry-tab'
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    cleanup()
+    rejectPersist(new Error('late rejection'))
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('unions fresh changes into a failed in-flight batch without delaying their timer', async () => {
+    let rejectFirstPersist!: (reason?: unknown) => void
+    const firstPersist = new Promise<void>((_resolve, reject) => {
+      rejectFirstPersist = reject
+    })
+    const persist = vi
+      .fn<(payload: WorkspaceSessionWrite) => Promise<void>>()
+      .mockImplementationOnce(() => firstPersist)
+      .mockResolvedValue(undefined)
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      debounceMs: 100
+    })
+
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: true,
+      activeTabId: 'in-flight-tab'
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    useAppStore.setState({ activeRepoId: 'repo-during-write' })
+    rejectFirstPersist(new Error('first write failed'))
+    await vi.advanceTimersByTimeAsync(99)
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(persist).toHaveBeenCalledTimes(2)
+    expect(persist.mock.calls[1][0].patch).toMatchObject({
+      activeTabId: 'in-flight-tab',
+      activeRepoId: 'repo-during-write'
+    })
+    expect(consoleError).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it('persists a coherent projection bundle after the first eligible write is dropped', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = false
+    useAppStore.setState({
+      workspaceSessionReady: true,
+      hydrationSucceeded: false,
+      ...makeTerminalSessionState('Terminal 1')
+    })
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule
+    })
+
+    useAppStore.setState({ hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    useAppStore.getState().setCacheTimerStartedAt('projection-replay', 1)
+    vi.advanceTimersByTime(100)
+    useAppStore.getState().setCacheTimerStartedAt('projection-replay', 2)
+    vi.advanceTimersByTime(60)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    const patch = persist.mock.calls[0][0].patch
+    expect(patch).toEqual(
+      expect.objectContaining({
+        unifiedTabs: expect.objectContaining({ 'wt-1': expect.any(Array) }),
+        tabGroups: expect.objectContaining({ 'wt-1': expect.any(Array) }),
+        tabGroupLayouts: expect.objectContaining({ 'wt-1': expect.any(Object) }),
+        activeGroupIdByWorktree: expect.objectContaining({ 'wt-1': 'group-1' })
+      })
+    )
+    expect(patch.unifiedTabs).toBeDefined()
+    expect(patch.tabGroups).toBeDefined()
+    expect(patch.tabGroupLayouts).toBeDefined()
+    expect(patch.activeGroupIdByWorktree).toBeDefined()
+    const persistedTab = patch.unifiedTabs!['wt-1'][0]
+    const persistedGroup = patch.tabGroups!['wt-1'][0]
+    expect(persistedTab).toMatchObject({
+      id: 'tab-1',
+      entityId: 'tab-1',
+      groupId: 'group-1',
+      label: 'Terminal 1'
+    })
+    expect(persistedGroup).toMatchObject({
+      id: 'group-1',
+      activeTabId: 'tab-1',
+      tabOrder: ['tab-1']
+    })
+    expect(patch.tabGroupLayouts!['wt-1']).toEqual({
+      type: 'leaf',
+      groupId: persistedGroup.id
+    })
+    expect(patch.activeGroupIdByWorktree!['wt-1']).toBe(persistedGroup.id)
+
+    useAppStore.getState().setCacheTimerStartedAt('projection-replay', 3)
+    vi.advanceTimersByTime(200)
     expect(persist).toHaveBeenCalledTimes(1)
     cleanup()
   })
 
-  it('cancels a pending debounce when shouldSchedulePersist returns false', () => {
+  it('retains pending fields when suppression cancels an armed debounce', () => {
     const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
     let shouldSchedule = true
     const cleanup = createSessionWriteSubscriber({
@@ -550,17 +816,54 @@ describe('createSessionWriteSubscriber', () => {
       shouldSchedulePersist: () => shouldSchedule
     })
 
-    useAppStore.setState({ workspaceSessionReady: true })
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
     vi.advanceTimersByTime(50)
     shouldSchedule = false
     useAppStore.setState({ activeTabId: 'remote-tab' })
     vi.advanceTimersByTime(200)
-
     expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    useAppStore.getState().setCacheTimerStartedAt('cancelled-debounce-replay', 1)
+    vi.advanceTimersByTime(200)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeTabId).toBe('remote-tab')
+    cleanup()
+  })
+  it('unions distinct relevant fields across one suppression window', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = true
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    persist.mockClear()
+
+    shouldSchedule = false
+    useAppStore.setState({ activeRepoId: 'repo-during-suppression' })
+    vi.advanceTimersByTime(200)
+    useAppStore.setState({ activeWorktreeId: 'worktree-during-suppression' })
+    vi.advanceTimersByTime(200)
+    expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    useAppStore.getState().setCacheTimerStartedAt('union-replay', 1)
+    vi.advanceTimersByTime(200)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch).toMatchObject({
+      activeRepoId: 'repo-during-suppression',
+      activeWorktreeId: 'worktree-during-suppression'
+    })
     cleanup()
   })
 
-  it('re-checks shouldSchedulePersist when a pending debounce fires', () => {
+  it('retains pending fields when suppression begins as the debounce fires', () => {
     const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
     let shouldSchedule = true
     const cleanup = createSessionWriteSubscriber({
@@ -577,8 +880,39 @@ describe('createSessionWriteSubscriber', () => {
     vi.advanceTimersByTime(50)
     shouldSchedule = false
     vi.advanceTimersByTime(200)
-
     expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    useAppStore.getState().setCacheTimerStartedAt('expired-debounce-replay', 1)
+    vi.advanceTimersByTime(200)
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeWorktreeId).toBe('wt-before-remote-pull')
+    cleanup()
+  })
+
+  it('restarts a pending replay debounce only for a new relevant change', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = false
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    shouldSchedule = true
+    useAppStore.getState().setCacheTimerStartedAt('pending-replay', 1)
+    vi.advanceTimersByTime(50)
+
+    useAppStore.setState({ activeTabId: 'new-relevant-tab' })
+    vi.advanceTimersByTime(149)
+    expect(persist).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1)
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeTabId).toBe('new-relevant-tab')
     cleanup()
   })
 
