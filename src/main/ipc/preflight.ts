@@ -72,6 +72,10 @@ export type { RemoteWindowsTerminalCapabilities }
 // The check only runs once per app session — relaunch to re-check.
 let cached: PreflightStatus | null = null
 
+// Why: the remote probe runs alongside the local checks; cap it well under the
+// multiplexer's 30s default so card status never waits on a wedged host.
+const REMOTE_FORGE_PROBE_TIMEOUT_MS = 8000
+
 /** @internal - tests need a clean preflight cache between cases. */
 export function _resetPreflightCache(): void {
   cached = null
@@ -210,14 +214,19 @@ export async function detectRemoteForgeClis(args: {
     return null
   }
   try {
-    const result = (await mux.request('preflight.detectForgeClis', {
-      clis: ['gh', 'glab']
-    })) as { results: Record<string, { installed: boolean; authenticated: boolean }> }
-    return result.results
-  } catch {
+    const result = (await mux.request(
+      'preflight.detectForgeClis',
+      { clis: ['gh', 'glab'] },
+      // Why: this probe rides the local preflight check, so a wedged host must
+      // not stall the Integrations cards for the 30s default request timeout.
+      { timeoutMs: REMOTE_FORGE_PROBE_TIMEOUT_MS }
+    )) as { results?: Record<string, { installed: boolean; authenticated: boolean }> } | null
+    return result?.results ?? null
+  } catch (error) {
     // Why: an old relay predates preflight.detectForgeClis (-32601), or the
     // transport dropped mid-request. null means "unknown", never a false
     // auth verdict.
+    console.debug('[preflight] host forge CLI probe unavailable', error)
     return null
   }
 }
@@ -308,7 +317,9 @@ export async function runPreflightCheck(
     gitea
   }
 
-  if (sshHost && hostForgeResults) {
+  // Why: an empty results map is still truthy — only attach when the host
+  // actually answered for a CLI, so the card never renders a hollow hint.
+  if (sshHost && (hostForgeResults?.gh || hostForgeResults?.glab)) {
     result.hostForge = {
       connectionId: sshHost.connectionId,
       hostLabel: sshHost.hostLabel,
