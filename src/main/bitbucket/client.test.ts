@@ -486,6 +486,38 @@ describe('Bitbucket client', () => {
       ).resolves.toMatchObject({ number: 7, updatedAt: '' })
     })
 
+    // Why: preflight carries one Bitbucket status, so a stray server token must
+    // not blank the card of a working Cloud account. A configured site URL is an
+    // unambiguous "I run Data Center" and does take precedence.
+    it('keeps reporting Cloud when only a bare server token joins a Cloud setup', async () => {
+      delete process.env.ORCA_BITBUCKET_SERVER_URL
+      process.env.ORCA_BITBUCKET_SERVER_TOKEN = 'pat-123'
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json({ username: 'cloud-user' }))
+      )
+
+      await expect(getBitbucketAuthStatus()).resolves.toMatchObject({
+        account: 'cloud-user',
+        baseUrl: 'https://api.test.local/2.0'
+      })
+    })
+
+    it('lets a configured server site take precedence over Cloud credentials', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response('{"values":[]}', { status: 200, headers: { 'x-ausername': 'dc-user' } })
+        )
+      )
+
+      await expect(getBitbucketAuthStatus()).resolves.toMatchObject({
+        account: 'dc-user',
+        baseUrl: 'https://bb.corp.example/bitbucket'
+      })
+    })
+
     it('reports auth status from /users with the account name off X-AUSERNAME', async () => {
       const fetchMock = vi.fn(
         async (_url: URL, _init?: RequestInit) =>

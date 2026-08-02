@@ -171,6 +171,13 @@ export function fetchBitbucketCloudPullRequestById(
   )
 }
 
+/** Cloud is usable with an access token or the email + API-token pair, from the
+ *  environment or a credential saved in Orca. Presence only — never decrypts, so
+ *  the Data Center tie-break cannot trigger a keychain prompt. */
+export function hasCloudCredentials(): boolean {
+  return hasAuth(getEnvAuthConfig()) || hasStoredBitbucketCredential()
+}
+
 // Never decrypts. Env credentials are checked live; a stored credential is
 // revalidated only when its secret already sits in memory from an earlier API
 // call, and otherwise trusted from plaintext metadata — decrypting here would

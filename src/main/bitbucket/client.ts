@@ -2,6 +2,7 @@ import {
   fetchBitbucketCloudPullRequestById,
   fetchBitbucketCloudPullRequestForBranch,
   getBitbucketCloudAuthStatus,
+  hasCloudCredentials,
   normalizeBitbucketCloudPullRequest
 } from './cloud-client'
 import {
@@ -99,12 +100,16 @@ async function fetchCandidateById(
 }
 
 export function getBitbucketAuthStatus(): Promise<BitbucketAuthStatus> {
-  // Why: Data Center is only ever reached through explicit configuration, so
-  // when it is configured it is the integration the user is asking about.
   const serverConfig = getBitbucketServerConfig()
-  return serverConfig.baseUrl || serverConfig.token
-    ? getBitbucketServerAuthStatus()
-    : getBitbucketCloudAuthStatus()
+  // Why: preflight carries one Bitbucket status, so a deployment has to win.
+  // A configured site URL is an unambiguous "I run Data Center" and takes it.
+  // A bare token is not: it is enough for `/scm/` remotes, but on its own it
+  // must not silently displace a fully configured Cloud account — a stray
+  // ORCA_BITBUCKET_SERVER_TOKEN would blank the card of a working Cloud setup.
+  // An unconfigured install falls to Cloud, which reports "not configured".
+  const serverWins =
+    serverConfig.baseUrl !== null || (serverConfig.token !== null && !hasCloudCredentials())
+  return serverWins ? getBitbucketServerAuthStatus() : getBitbucketCloudAuthStatus()
 }
 
 export async function getBitbucketPullRequest(
