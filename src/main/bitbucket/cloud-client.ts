@@ -93,7 +93,14 @@ async function requestJson<T>(
       }
       return null
     }
-    return (await response.json()) as T
+    try {
+      return (await response.json()) as T
+    } catch (error) {
+      // Why (orca#8695): a malformed success body can leave the stream unread,
+      // which undici can turn into a process-level crash.
+      await cancelUnreadResponseBody(response)
+      throw error
+    }
   } catch (error) {
     if (throwOnFailure) {
       throw error

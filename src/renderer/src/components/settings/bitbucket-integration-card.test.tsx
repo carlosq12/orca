@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PreflightIntegrationStatuses } from './integrations-pane-status'
 import { BitbucketIntegrationCard } from './bitbucket-integration-card'
 
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
 const mocks = vi.hoisted(() => ({
   statuses: { current: null as PreflightIntegrationStatuses | null }
 }))

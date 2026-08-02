@@ -45,8 +45,9 @@ export function BitbucketIntegrationCard(): React.JSX.Element {
   const envManaged = connection?.source === 'environment'
   const storedCredential = connection?.source === 'stored'
   // Data Center sites often expose no account name, so fall back to the site URL
-  // rather than dropping to the anonymous description.
-  const account = connection?.account ?? statuses.bitbucketAccount ?? statuses.bitbucketBaseUrl
+  // rather than dropping to the anonymous description. `||`, not `??`: an empty
+  // account string is falsy but not nullish and would render a blank name.
+  const account = connection?.account || statuses.bitbucketAccount || statuses.bitbucketBaseUrl
   // Only surface a base URL the user actually overrode; the default is noise.
   const baseUrlOverride =
     connection?.baseUrl && connection.baseUrl !== DEFAULT_API_BASE_URL ? connection.baseUrl : null

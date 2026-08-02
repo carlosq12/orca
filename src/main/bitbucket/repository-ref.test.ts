@@ -253,6 +253,26 @@ describe('Bitbucket repository refs', () => {
       })
     })
 
+    // Why: url.host keeps the SSH port, so an unconfigured `/scm/` ssh remote
+    // would derive https://host:7999 and aim every REST call at sshd.
+    it('drops the SSH port when deriving the site base from an ssh /scm/ remote', () => {
+      expect(parseBitbucketRepoRef('ssh://git@bb.corp.example:7999/scm/PRJ/repo.git')).toEqual({
+        kind: 'server',
+        baseUrl: 'https://bb.corp.example',
+        projectKey: 'PRJ',
+        repoSlug: 'repo'
+      })
+    })
+
+    it('keeps a real https port in the derived site base', () => {
+      expect(parseBitbucketRepoRef('https://bb.corp.example:8443/scm/PRJ/repo.git')).toEqual({
+        kind: 'server',
+        baseUrl: 'https://bb.corp.example:8443',
+        projectKey: 'PRJ',
+        repoSlug: 'repo'
+      })
+    })
+
     // Why: Bitbucket resolves before Gitea, whose resolver claims every host
     // outside a five-entry denylist. Claiming unconfigured hosts here would
     // silently steal Gitea and Forgejo remotes.

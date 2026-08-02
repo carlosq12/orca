@@ -63,9 +63,12 @@ function parseRemoteLocation(remoteUrl: string): RemoteLocation | null {
   try {
     const url = new URL(remoteUrl)
     const host = url.hostname.toLowerCase()
-    // Why: URL.origin is the literal string "null" for non-special schemes such
-    // as ssh://, and Bitbucket web/REST URLs are https regardless of clone scheme.
-    const origin = url.protocol === 'http:' ? url.origin : `https://${url.host}`
+    // Why: Bitbucket web/REST URLs are https regardless of clone scheme, and
+    // URL.origin is the literal string "null" for non-special schemes. An
+    // ssh:// remote's port is the SSH port (7999 by default), which must not
+    // survive into the REST base URL — but a real http(s) port must.
+    const origin =
+      url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : `https://${url.hostname}`
     return { host, origin, pathname: url.pathname }
   } catch {
     return null

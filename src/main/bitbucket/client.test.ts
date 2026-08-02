@@ -436,6 +436,56 @@ describe('Bitbucket client', () => {
       ).rejects.toThrow('Bitbucket request failed: Project PRJ does not exist.')
     })
 
+    // Why: `Number(null)` is 0, so an absent Retry-After used to pass the
+    // wait-budget guard and retry a rate-limited request immediately.
+    it('does not retry a 429 that carries no Retry-After header', async () => {
+      const fetchMock = vi.fn(async (_url: URL, _init?: RequestInit) =>
+        Response.json({ errors: [{ message: 'Too many requests' }] }, { status: 429 })
+      )
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(
+        getBitbucketPullRequestForBranch('/repo', 'refs/heads/feature/dc')
+      ).resolves.toBeNull()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('retries once when a 429 carries a Retry-After inside the wait budget', async () => {
+      let call = 0
+      const fetchMock = vi.fn(async (url: URL) => {
+        if (String(url).includes('/build-status/')) {
+          return Response.json({ successful: 1 })
+        }
+        call += 1
+        return call === 1
+          ? new Response('{}', { status: 429, headers: { 'retry-after': '0' } })
+          : Response.json({ values: [serverPr()] })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(
+        getBitbucketPullRequestForBranch('/repo', 'refs/heads/feature/dc')
+      ).resolves.toMatchObject({ number: 7 })
+      expect(call).toBe(2)
+    })
+
+    // Why: Number.isFinite admits epochs past ±8.64e15, where toISOString
+    // throws RangeError out of the mapper instead of yielding a review.
+    it('keeps an out-of-range updatedDate from throwing out of the mapper', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: URL) =>
+          String(url).includes('/build-status/')
+            ? Response.json({ successful: 1 })
+            : Response.json({ values: [{ ...serverPr(), updatedDate: 8.65e15 }] })
+        )
+      )
+
+      await expect(
+        getBitbucketPullRequestForBranch('/repo', 'refs/heads/feature/dc')
+      ).resolves.toMatchObject({ number: 7, updatedAt: '' })
+    })
+
     it('reports auth status from /users with the account name off X-AUSERNAME', async () => {
       const fetchMock = vi.fn(
         async (_url: URL, _init?: RequestInit) =>

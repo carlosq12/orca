@@ -64,7 +64,13 @@ async function errorMessage(response: Response): Promise<string> {
  * so 429 can surface on any endpoint and is not declared in the API schema.
  */
 function rateLimitWaitMs(response: Response): number | null {
-  const seconds = Number(response.headers.get('retry-after'))
+  // Why: an absent header reads as `Number(null) === 0`, which would retry a
+  // rate-limited request instantly. No header means no retry budget.
+  const header = response.headers.get('retry-after')?.trim()
+  if (!header) {
+    return null
+  }
+  const seconds = Number(header)
   if (!Number.isFinite(seconds) || seconds < 0) {
     return null
   }
@@ -94,7 +100,14 @@ async function requestJson<T>(
         signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS)
       })
       if (response.ok) {
-        return (await response.json()) as T
+        try {
+          return (await response.json()) as T
+        } catch (error) {
+          // Why (orca#8695): a malformed success body can leave the stream
+          // unread, which undici can turn into a process-level crash.
+          await cancelUnreadResponseBody(response)
+          throw error
+        }
       }
       const retryAfterMs =
         attempt === 0 && response.status === 429 ? rateLimitWaitMs(response) : null
@@ -152,18 +165,22 @@ export async function normalizeBitbucketServerPullRequest(
 /**
  * `at` must be a fully-qualified ref, and `direction` defaults to INCOMING —
  * which would return the pull requests *targeting* the branch.
+ *
+ * Accepts either a short name or an already-qualified ref so callers cannot
+ * silently produce `refs/heads/refs/heads/x`.
  */
 export async function fetchBitbucketServerPullRequestForBranch(
   repo: BitbucketServerRepoRef,
   branchName: string,
   throwOnFailure = false
 ): Promise<RawBitbucketServerPullRequest | null> {
+  const qualifiedRef = branchName.startsWith('refs/') ? branchName : `refs/heads/${branchName}`
   const page = await requestJson<RestPage<RawBitbucketServerPullRequest>>(
     repo.baseUrl,
     `${repoPath(repo)}/pull-requests`,
     {
       searchParams: {
-        at: `refs/heads/${branchName}`,
+        at: qualifiedRef,
         direction: 'OUTGOING',
         state: 'ALL',
         order: 'NEWEST',
@@ -222,8 +239,10 @@ async function probeAuthenticatedAccount(
 export async function getBitbucketServerAuthStatus(): Promise<BitbucketAuthStatus> {
   const { baseUrl, token } = getBitbucketServerConfig()
   if (!baseUrl) {
-    // A token alone still works for `/scm/` remotes, whose site base is
-    // recovered from the remote URL itself.
+    // Why: with no site URL there is no endpoint to probe — the base is
+    // recovered per-repo from each `/scm/` remote. Reporting `configured` here
+    // is a claim about configuration, not a verified session; a bad token
+    // surfaces on the first real lookup. Mirrors getGiteaAuthStatus.
     return {
       configured: true,
       authenticated: true,

@@ -89,17 +89,16 @@ export function mapBitbucketServerPullRequest(
     return null
   }
   const headSha = raw.fromRef?.latestCommit?.trim()
-  const updatedDate = raw.updatedDate
+  // Why: Number.isFinite admits epochs beyond ±8.64e15, where toISOString
+  // throws RangeError and the error escapes into the review lookup.
+  const updatedAt = typeof raw.updatedDate === 'number' ? new Date(raw.updatedDate) : null
   return {
     number: raw.id,
     title: raw.title,
     state: mapBitbucketServerPullRequestState(raw.state),
     url: `${bitbucketServerRepoWebUrl(repo)}/pull-requests/${raw.id}`,
     status,
-    updatedAt:
-      typeof updatedDate === 'number' && Number.isFinite(updatedDate)
-        ? new Date(updatedDate).toISOString()
-        : '',
+    updatedAt: updatedAt && !Number.isNaN(updatedAt.getTime()) ? updatedAt.toISOString() : '',
     mergeable: 'UNKNOWN',
     ...(headSha ? { headSha } : {})
   }
