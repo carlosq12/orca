@@ -61,6 +61,8 @@ describe('Bitbucket client', () => {
     process.env.ORCA_BITBUCKET_EMAIL = 'user@example.com'
     process.env.ORCA_BITBUCKET_API_TOKEN = 'token'
     delete process.env.ORCA_BITBUCKET_ACCESS_TOKEN
+    delete process.env.ORCA_BITBUCKET_SERVER_URL
+    delete process.env.ORCA_BITBUCKET_SERVER_TOKEN
     gitExecFileAsyncMock.mockReset()
     gitExecFileAsyncMock.mockResolvedValue({
       stdout: 'git@bitbucket.org:team/repo.git\n',
@@ -329,7 +331,9 @@ describe('Bitbucket client', () => {
     await expect(getBitbucketAuthStatus()).resolves.toEqual({
       configured: true,
       authenticated: true,
-      account: 'bitbucket-user'
+      account: 'bitbucket-user',
+      baseUrl: 'https://api.test.local/2.0',
+      tokenConfigured: true
     })
   })
 
@@ -346,5 +350,128 @@ describe('Bitbucket client', () => {
 
     expect(fetchMock).toHaveBeenCalled()
     expect(cancelledBodies).toBe(fetchMock.mock.calls.length)
+  })
+
+  describe('Data Center', () => {
+    function serverPr(id = 7) {
+      return {
+        id,
+        title: 'Add Data Center',
+        state: 'OPEN',
+        updatedDate: Date.parse('2026-05-10T00:00:00.000Z'),
+        fromRef: { id: 'refs/heads/feature/dc', displayId: 'feature/dc', latestCommit: 'abc123' },
+        toRef: { id: 'refs/heads/main', displayId: 'main' }
+      }
+    }
+
+    beforeEach(() => {
+      process.env.ORCA_BITBUCKET_SERVER_URL = 'https://bb.corp.example/bitbucket'
+      process.env.ORCA_BITBUCKET_SERVER_TOKEN = 'pat-123'
+      gitExecFileAsyncMock.mockResolvedValue({
+        stdout: 'https://bb.corp.example/bitbucket/scm/PRJ/repo.git\n',
+        stderr: ''
+      })
+      _resetBitbucketRepoRefCache()
+    })
+
+    it('queries outgoing pull requests by fully-qualified ref and builds the web URL', async () => {
+      const fetchMock = vi.fn(async (url: URL, _init?: RequestInit) => {
+        if (String(url).includes('/build-status/')) {
+          return Response.json({ successful: 2 })
+        }
+        return Response.json({ values: [serverPr()], isLastPage: true })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(
+        getBitbucketPullRequestForBranch('/repo', 'refs/heads/feature/dc')
+      ).resolves.toEqual({
+        number: 7,
+        title: 'Add Data Center',
+        state: 'open',
+        url: 'https://bb.corp.example/bitbucket/projects/PRJ/repos/repo/pull-requests/7',
+        status: 'success',
+        updatedAt: '2026-05-10T00:00:00.000Z',
+        mergeable: 'UNKNOWN',
+        headSha: 'abc123'
+      })
+
+      const listUrl = new URL(String(fetchMock.mock.calls[0]?.[0]))
+      expect(listUrl.pathname).toBe('/bitbucket/rest/api/1.0/projects/PRJ/repos/repo/pull-requests')
+      expect(listUrl.searchParams.get('at')).toBe('refs/heads/feature/dc')
+      // Why: the API defaults to INCOMING, which returns PRs targeting the branch.
+      expect(listUrl.searchParams.get('direction')).toBe('OUTGOING')
+      expect(listUrl.searchParams.get('state')).toBe('ALL')
+      expect(
+        (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.headers as Record<string, string>
+      ).toMatchObject({ Authorization: 'Bearer pat-123' })
+
+      const statsUrl = new URL(String(fetchMock.mock.calls[1]?.[0]))
+      expect(statsUrl.pathname).toBe('/bitbucket/rest/build-status/1.0/commits/stats/abc123')
+    })
+
+    it('derives a failing rollup from aggregated build stats', async () => {
+      const fetchMock = vi.fn(async (url: URL) =>
+        String(url).includes('/build-status/')
+          ? Response.json({ successful: 1, failed: 1 })
+          : Response.json({ values: [serverPr()] })
+      )
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(
+        getBitbucketPullRequestForBranch('/repo', 'refs/heads/feature/dc')
+      ).resolves.toMatchObject({ status: 'failure' })
+    })
+
+    it('surfaces the Data Center error envelope instead of a bare status', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({ errors: [{ message: 'Project PRJ does not exist.' }] }, { status: 404 })
+        )
+      )
+
+      await expect(
+        getBitbucketPullRequestForBranchOrThrow('/repo', 'refs/heads/feature/dc')
+      ).rejects.toThrow('Bitbucket request failed: Project PRJ does not exist.')
+    })
+
+    it('reports auth status from /users with the account name off X-AUSERNAME', async () => {
+      const fetchMock = vi.fn(
+        async (_url: URL, _init?: RequestInit) =>
+          new Response('{"values":[]}', {
+            status: 200,
+            headers: { 'x-ausername': 'j.smith%40corp.example' }
+          })
+      )
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(getBitbucketAuthStatus()).resolves.toEqual({
+        configured: true,
+        authenticated: true,
+        account: 'j.smith@corp.example',
+        baseUrl: 'https://bb.corp.example/bitbucket',
+        tokenConfigured: true
+      })
+      expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+        '/bitbucket/rest/api/1.0/users'
+      )
+    })
+
+    it('reports an unauthenticated but reachable site when only a base URL is set', async () => {
+      delete process.env.ORCA_BITBUCKET_SERVER_TOKEN
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json({ version: '9.6.0' }))
+      )
+
+      await expect(getBitbucketAuthStatus()).resolves.toEqual({
+        configured: true,
+        authenticated: false,
+        account: null,
+        baseUrl: 'https://bb.corp.example/bitbucket',
+        tokenConfigured: false
+      })
+    })
   })
 })
