@@ -312,9 +312,7 @@ export const getAgentCatalog = createLocalizedCatalog((): AgentCatalogEntry[] =>
     label: translate('auto.lib.agent.catalog.openinterpreter', 'OpenInterpreter'),
     cmd: 'interpreter',
     faviconDomain: 'openinterpreter.com',
-    // Why: the undetected-agent Settings row uses this URL as its Install
-    // action; link directly to the official installer instead of a source repo.
-    homepageUrl: 'https://www.openinterpreter.com/install'
+    homepageUrl: 'https://www.openinterpreter.com/'
   }
 ])
 
