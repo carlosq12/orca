@@ -61,6 +61,7 @@ import {
 } from '@/lib/simulator-launch-coordination'
 import {
   normalizeAgentStatusPayload,
+  type AgentSessionRenameIpcPayload,
   type AgentStatusClearIpcPayload,
   type AgentStatusIpcPayload,
   type ParsedAgentStatusPayload
@@ -3336,6 +3337,45 @@ export function useIpcEvents(): void {
         applyAgentStatus(data)
       })
     )
+    const applyAgentSessionRename = (
+      data: AgentSessionRenameIpcPayload,
+      options?: { onlyWhenUnset?: boolean }
+    ): void => {
+      const tabId = data && typeof data.paneKey === 'string' ? tryParseTabId(data.paneKey) : null
+      if (!tabId || typeof data.customTitle !== 'string') {
+        return
+      }
+      useAppStore.getState().setTabAgentSessionTitle(tabId, data.customTitle, options)
+    }
+    const unsubscribeAgentSessionRename =
+      window.api.agentSession?.onRename?.(applyAgentSessionRename)
+    if (unsubscribeAgentSessionRename) {
+      unsubs.push(unsubscribeAgentSessionRename)
+    }
+    // Why: a rename the watcher found during startup was pushed before this
+    // listener existed, and an unchanged value never re-emits — pull it once.
+    let agentSessionSnapshotAbandoned = false
+    unsubs.push(() => {
+      agentSessionSnapshotAbandoned = true
+    })
+    void (async () => {
+      try {
+        const renames = await window.api.agentSession?.getRenameSnapshot?.()
+        // Why: the listener above is already live, so a rename can land while
+        // this request is in flight. The snapshot was captured before it, so it
+        // only fills gaps — `onlyWhenUnset` keeps it from overwriting the newer
+        // live value. A resolve after teardown is dropped outright.
+        if (agentSessionSnapshotAbandoned || !Array.isArray(renames)) {
+          return
+        }
+        for (const rename of renames) {
+          applyAgentSessionRename(rename, { onlyWhenUnset: true })
+        }
+      } catch {
+        // Why: a best-effort catch-up. Registering the rest of this hook's IPC
+        // listeners matters more than recovering a startup rename.
+      }
+    })()
     const unsubscribeAgentStatusClear = window.api.agentStatus.onClear?.(
       (data: AgentStatusClearIpcPayload) => {
         if (typeof data !== 'object' || data === null) {
@@ -3584,6 +3624,10 @@ function hasRuntimeBackedWorktreeAttribution(data: AgentStatusIpcPayload): boole
     (typeof data.terminalHandle === 'string' && data.terminalHandle.length > 0) ||
     data.orchestration !== undefined
   )
+}
+
+function tryParseTabId(paneKey: string): string | null {
+  return parsePaneKey(paneKey)?.tabId ?? null
 }
 
 function tryMakePaneKey(tabId: string, leafId: string): string | null {
