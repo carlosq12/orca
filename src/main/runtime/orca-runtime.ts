@@ -28834,6 +28834,7 @@ export class OrcaRuntimeService {
     return null
   }
 
+  /** Builds a terminal summary for a renderer graph leaf, which is always visible. */
   private buildTerminalSummary(
     leaf: RuntimeLeafRecord,
     worktreesById: Map<string, ResolvedWorktree>
@@ -28856,7 +28857,9 @@ export class OrcaRuntimeService {
       connected: leaf.connected,
       writable: leaf.writable,
       lastOutputAt: leaf.lastOutputAt,
-      preview: leaf.preview
+      preview: leaf.preview,
+      // Why: a renderer-graph leaf is by definition an adopted visible tab.
+      surface: 'visible'
     }
   }
 
@@ -30393,6 +30396,7 @@ export class OrcaRuntimeService {
     }
   }
 
+  /** Builds a terminal summary for a PTY handle using its current renderer adoption state. */
   private buildPtyTerminalSummary(
     pty: RuntimePtyWorktreeRecord,
     worktreesById: Map<string, ResolvedWorktree>
@@ -30415,7 +30419,11 @@ export class OrcaRuntimeService {
       connected: pty.connected,
       writable: pty.connected,
       lastOutputAt: pty.lastOutputAt,
-      preview: pty.preview
+      preview: pty.preview,
+      // Why: terminal.show can resolve a PTY handle whose process was later
+      // adopted as a renderer tab; report the current visibility, not the
+      // handle's origin, so orchestrators can audit workers (#8771).
+      surface: this.leafExistsForPty(pty.ptyId) ? 'visible' : 'background'
     }
   }
 
