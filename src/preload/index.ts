@@ -12,6 +12,10 @@ import type {
   DashboardSnapshot,
   DashboardSpawnAgentArgs
 } from '../shared/dashboard-snapshot'
+import {
+  WORKSPACE_WINDOW_METADATA_CHANNEL,
+  type WorkspaceWindowMetadata
+} from '../shared/workspace-window-metadata'
 import type {
   TerminalPreviewConnectResult,
   TerminalPreviewDataPayload
@@ -4328,6 +4332,9 @@ const api = {
     setZoomLevel: (level: number): void => webFrame.setZoomLevel(level),
     syncTrafficLights: (zoomFactor: number): void =>
       ipcRenderer.send('ui:sync-traffic-lights', zoomFactor),
+    setWorkspaceWindowMetadata: (metadata: WorkspaceWindowMetadata): void => {
+      ipcRenderer.send(WORKSPACE_WINDOW_METADATA_CHANNEL, metadata)
+    },
     // Why: one-way send so main's before-input-event can synchronously skip Cmd+B while the markdown editor is focused (TipTap bold).
     setMarkdownEditorFocused: (focused: boolean): void => {
       ipcRenderer.send('ui:setMarkdownEditorFocused', focused)
