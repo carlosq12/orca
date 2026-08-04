@@ -124,7 +124,9 @@ export default function RootLayout() {
         return
       }
       if (path) {
-        router.push(path)
+        // Anchor only below the host index: a bare /h/<host> tap already targets it, so anchoring would stack Host twice (see app/h/_layout.tsx).
+        const belowHostIndex = path.split('/').length > 3
+        router.push(path, belowHostIndex ? { withAnchor: true } : undefined)
       }
     }
 

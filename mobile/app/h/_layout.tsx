@@ -13,6 +13,11 @@ import {
 import { HostProtocolGate } from '../../src/components/HostProtocolGate'
 import { HostScreen } from './[hostId]/index'
 
+// Anchor the /h group to Host so from-root deep pushes (Home cards, notification taps) land on the target, not the group's default index.
+export const unstable_settings = {
+  initialRouteName: '[hostId]/index'
+}
+
 // Keep at least this much room for the detail pane when resizing the sidebar.
 const MIN_DETAIL_WIDTH = 320
 const RESIZE_EDGE_WIDTH = 24
