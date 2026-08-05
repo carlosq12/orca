@@ -50,6 +50,7 @@ import {
   readLastVisitedWorktreeRecord
 } from '../src/worktree/last-visited-worktree-repo'
 import { loadHomeSnapshot, saveHomeSnapshot } from '../src/cache/home-snapshot-cache'
+import { HomeUpdateSurface } from '../src/app-update/HomeUpdateSurface'
 import { colors, spacing, radii } from '../src/theme/mobile-theme'
 import {
   filterAvailableTaskProviders,
@@ -654,6 +655,8 @@ export default function HomeScreen() {
           <Settings size={18} color={colors.textSecondary} />
         </Pressable>
       </View>
+
+      <HomeUpdateSurface />
 
       {hosts.length === 0 ? (
         /* ─── Empty state: onboarding ─── */
