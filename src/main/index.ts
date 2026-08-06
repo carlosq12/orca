@@ -165,6 +165,10 @@ import {
   shouldSkipSingleInstanceLock,
   SINGLE_INSTANCE_ALREADY_RUNNING_EXIT_CODE
 } from './startup/single-instance-lock'
+import {
+  createOsFileOpenRequestQueue,
+  registerOsFileOpenRequests
+} from './startup/os-file-open-requests'
 import { startEventLoopStallProbe } from './startup/event-loop-stall-probe'
 import { startMainThreadChurnProbe } from './diagnostics/main-thread-churn-probe'
 import {
@@ -586,6 +590,15 @@ if (app.isPackaged && process.platform !== 'win32') {
 configureDevUserDataPath(is.dev)
 configureOrcaUserDataPathEnv()
 installServeSupervisorDisconnectQuit(isServeMode)
+
+// Why: macOS fires open-file before app.ready, so the queue must exist and be subscribed at module load.
+const osFileOpenRequests = createOsFileOpenRequestQueue()
+registerOsFileOpenRequests({
+  app,
+  queue: osFileOpenRequests,
+  platform: process.platform,
+  argv: process.argv
+})
 
 // Why: just past createMainWindow's 10s ready-to-show fallback, so a window revealed that way still gets its tray icon.
 const TRAY_CREATE_FALLBACK_MS = 12_000
@@ -1325,6 +1338,7 @@ function openMainWindow(): BrowserWindow {
     claudeAccounts,
     rateLimits,
     rendererWebContentsId,
+    osFileOpenRequests,
     automations,
     {
       prepareForCodexLaunch: prepareCodexRuntimeHomeForLaunch,

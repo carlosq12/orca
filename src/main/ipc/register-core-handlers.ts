@@ -92,6 +92,8 @@ import {
 } from '../ai-vault/runtime-session-scanner'
 import type { PluginService } from '../plugins/plugin-service'
 import type { PluginMarketplaceHandlerServices } from './plugin-marketplaces'
+import { registerOsFileOpenHandlers } from './os-file-open'
+import type { OsFileOpenRequestQueue } from '../startup/os-file-open-requests'
 
 let registered = false
 
@@ -116,6 +118,7 @@ export function registerCoreHandlers(
   claudeAccounts: ClaudeAccountService,
   rateLimits: RateLimitService,
   mainWindowWebContentsId: number | null = null,
+  osFileOpenRequests: OsFileOpenRequestQueue,
   automations?: AutomationService,
   commitMessageAgentEnv?: CommitMessageAgentEnvironmentResolvers,
   agentAwakeService?: AgentAwakeService,
@@ -198,6 +201,7 @@ export function registerCoreHandlers(
   })
   registerBrowserHandlers()
   registerShellHandlers(store)
+  registerOsFileOpenHandlers(osFileOpenRequests)
   registerPetHandlers()
   registerSessionHandlers(store)
   registerUIHandlers(store)
