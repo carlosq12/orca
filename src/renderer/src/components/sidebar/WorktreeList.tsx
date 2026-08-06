@@ -140,7 +140,7 @@ import {
   useVirtualizedScrollAnchor,
   type VirtualizedScrollAnchor
 } from '@/hooks/useVirtualizedScrollAnchor'
-import { activateAndRevealWorktree } from '@/lib/worktree-activation'
+import { activateAndRevealWorkspace } from '@/lib/worktree-activation'
 import { useFolderWorkspacePathStatusCacheExpiryTick } from '@/lib/folder-workspace-path-status-cache-expiry'
 import {
   getFolderWorkspacePathStatusDescription,
@@ -2524,8 +2524,9 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
         return
       }
 
-      // Why: keyboard cycling is real navigation; route through the activation helper that records history.
-      activateAndRevealWorktree(nextWorktreeId)
+      // Why the workspace helper: cycling reaches folder workspaces too, and only it
+      // routes their `folder:` key. Real navigation, so it records history either way.
+      activateAndRevealWorkspace(nextWorktreeId)
 
       const rowIndex = findPreferredRenderRowIndexForWorktree(
         renderRows,
