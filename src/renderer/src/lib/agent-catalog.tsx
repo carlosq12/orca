@@ -312,7 +312,7 @@ export const getAgentCatalog = createLocalizedCatalog((): AgentCatalogEntry[] =>
     label: translate('auto.lib.agent.catalog.openinterpreter', 'OpenInterpreter'),
     cmd: 'interpreter',
     faviconDomain: 'openinterpreter.com',
-    homepageUrl: 'https://www.openinterpreter.com/'
+      homepageUrl: 'https://docs.openinterpreter.com/'
   }
 ])
 
