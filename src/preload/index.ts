@@ -4705,7 +4705,7 @@ const api = {
     disconnect: (args: { targetId: string }): Promise<void> =>
       ipcRenderer.invoke('ssh:disconnect', args),
 
-    terminateSessions: (args: { targetId: string }): Promise<void> =>
+    terminateSessions: (args: { targetId: string }): Promise<{ unreachableExpired: number }> =>
       ipcRenderer.invoke('ssh:terminateSessions', args),
 
     resetRelay: (args: { targetId: string }): Promise<void> =>
