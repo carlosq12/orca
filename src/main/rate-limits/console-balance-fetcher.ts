@@ -5,7 +5,8 @@ export class ConsoleBalanceFetcher {
   private defaultEndpoint = 'https://console.claude.ai/api'
 
   async fetch(apiKey: string, endpoint?: string): Promise<ConsoleBalance> {
-    const url = new URL('/organizations/balance', endpoint || this.defaultEndpoint)
+    const base = (endpoint || this.defaultEndpoint).replace(/\/?$/, '/')
+    const url = new URL('organizations/balance', base)
 
     try {
       const response = await net.fetch(url.toString(), {
@@ -23,15 +24,26 @@ export class ConsoleBalanceFetcher {
 
       const data = (await response.json()) as unknown
       const typedData = data as Record<string, unknown>
+
+      if (typeof typedData.id !== 'string') {
+        throw new Error('Console API response missing or invalid id field')
+      }
+      if (typeof typedData.balance_in_cents !== 'number') {
+        throw new Error('Console API response missing or invalid balance_in_cents field')
+      }
+
+      let spendRate: number | undefined
+      if (typedData.spending_metrics && typeof typedData.spending_metrics === 'object') {
+        const metrics = typedData.spending_metrics as Record<string, unknown>
+        if (typeof metrics.spend_rate_cents_per_hour === 'number') {
+          spendRate = metrics.spend_rate_cents_per_hour
+        }
+      }
+
       return {
-        organization_id: String(typedData.id),
-        balance_in_cents: Number(typedData.balance_in_cents),
-        spend_rate_cents_per_hour:
-          typedData.spending_metrics && typeof typedData.spending_metrics === 'object'
-            ? Number(
-                (typedData.spending_metrics as Record<string, unknown>).spend_rate_cents_per_hour
-              )
-            : undefined,
+        organization_id: typedData.id,
+        balance_in_cents: typedData.balance_in_cents,
+        spend_rate_cents_per_hour: spendRate,
         last_fetched_at: Date.now()
       }
     } catch (error) {
