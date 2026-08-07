@@ -302,7 +302,6 @@ function TerminalPane(
 ): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   const managerRef = useRef<PaneManager | null>(null)
-  const paneFontSizesRef = useRef<Map<number, number>>(new Map())
   const expandedPaneIdRef = useRef<number | null>(null)
   const expandedStyleSnapshotRef = useRef<Map<HTMLElement, { display: string; flex: string }>>(
     new Map()
@@ -1349,7 +1348,6 @@ function TerminalPane(
     managerRef,
     containerRef,
     expandedStyleSnapshotRef,
-    paneFontSizesRef,
     paneTransportsRef,
     paneCwdRef,
     paneMode2031Ref,
@@ -1647,7 +1645,7 @@ function TerminalPane(
     pendingCodexPaneRestartIds
   ])
 
-  useTerminalFontZoom({ isActive, containerRef, managerRef, paneFontSizesRef, settingsRef })
+  useTerminalFontZoom({ isActive, containerRef, managerRef, settingsRef, updateSettings })
 
   useTerminalKeyboardShortcuts({
     tabId,
