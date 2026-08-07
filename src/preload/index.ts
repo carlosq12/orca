@@ -4663,6 +4663,15 @@ const api = {
     }
   },
 
+  console: {
+    setCredential: (apiKey: string): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('console.setCredential', apiKey),
+    getCredential: (): Promise<{ apiKey?: string; error?: string }> =>
+      ipcRenderer.invoke('console.getCredential'),
+    clearCredential: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('console.clearCredential')
+  },
+
   minimaxCredentials: {
     getStatus: (): Promise<{ configured: boolean }> =>
       ipcRenderer.invoke('minimaxCredentials:getStatus'),

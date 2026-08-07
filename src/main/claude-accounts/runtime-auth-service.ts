@@ -1816,4 +1816,57 @@ export class ClaudeRuntimeAuthService {
   private getSystemDefaultSnapshotPath(): string {
     return join(this.getRuntimeMetadataDir(), 'system-default-auth.json')
   }
+
+  private consoleServiceName = 'orca-claude-console'
+  private consoleAccountName = 'api-key'
+
+  private getKeytar(): unknown {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      return require('keytar')
+    } catch {
+      return null
+    }
+  }
+
+  async getConsoleCredential(): Promise<string | null> {
+    try {
+      const keytar = this.getKeytar() as {
+        getPassword?: (service: string, account: string) => Promise<string | null>
+      } | null
+      const credential = await keytar?.getPassword?.(
+        this.consoleServiceName,
+        this.consoleAccountName
+      )
+      return credential || null
+    } catch (error) {
+      console.warn('Failed to retrieve console credential:', error)
+      return null
+    }
+  }
+
+  async setConsoleCredential(apiKey: string): Promise<void> {
+    if (!apiKey) {
+      throw new Error('API key cannot be empty')
+    }
+    try {
+      const keytar = this.getKeytar() as {
+        setPassword?: (service: string, account: string, password: string) => Promise<void>
+      } | null
+      await keytar?.setPassword?.(this.consoleServiceName, this.consoleAccountName, apiKey)
+    } catch (error) {
+      throw new Error(`Failed to store console credential: ${(error as Error).message}`)
+    }
+  }
+
+  async clearConsoleCredential(): Promise<void> {
+    try {
+      const keytar = this.getKeytar() as {
+        deletePassword?: (service: string, account: string) => Promise<boolean>
+      } | null
+      await keytar?.deletePassword?.(this.consoleServiceName, this.consoleAccountName)
+    } catch (error) {
+      console.warn('Failed to clear console credential:', error)
+    }
+  }
 }
