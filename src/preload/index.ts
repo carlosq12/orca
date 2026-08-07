@@ -4665,11 +4665,11 @@ const api = {
 
   console: {
     setCredential: (apiKey: string): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke('console.setCredential', apiKey),
+      ipcRenderer.invoke('consoleCredentials:setCredential', apiKey),
     getCredential: (): Promise<{ apiKey?: string; error?: string }> =>
-      ipcRenderer.invoke('console.getCredential'),
+      ipcRenderer.invoke('consoleCredentials:getCredential'),
     clearCredential: (): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke('console.clearCredential')
+      ipcRenderer.invoke('consoleCredentials:clearCredential')
   },
 
   minimaxCredentials: {

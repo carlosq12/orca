@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- Why: keeps file/Keychain/snapshot/env-patch auth semantics together so PTY launch and quota-fetch paths can't drift. */
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
 import type { ClaudeManagedAccount } from '../../shared/managed-account-types'
 import type { Store } from '../persistence'
 import { writeFileAtomically } from '../codex-accounts/fs-utils'
@@ -1817,28 +1818,21 @@ export class ClaudeRuntimeAuthService {
     return join(this.getRuntimeMetadataDir(), 'system-default-auth.json')
   }
 
-  private consoleServiceName = 'orca-claude-console'
-  private consoleAccountName = 'api-key'
-
-  private getKeytar(): unknown {
-    try {
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      return require('keytar')
-    } catch {
-      return null
-    }
+  private getConsoleCredentialPath(): string {
+    return join(this.getRuntimeMetadataDir(), 'console-api-key.enc')
   }
 
   async getConsoleCredential(): Promise<string | null> {
     try {
-      const keytar = this.getKeytar() as {
-        getPassword?: (service: string, account: string) => Promise<string | null>
-      } | null
-      const credential = await keytar?.getPassword?.(
-        this.consoleServiceName,
-        this.consoleAccountName
-      )
-      return credential || null
+      if (!safeStorage.isEncryptionAvailable()) {
+        return null
+      }
+      const credentialPath = this.getConsoleCredentialPath()
+      if (!existsSync(credentialPath)) {
+        return null
+      }
+      const encrypted = readFileSync(credentialPath, 'utf-8')
+      return safeStorage.decryptString(Buffer.from(encrypted, 'hex'))
     } catch (error) {
       console.warn('Failed to retrieve console credential:', error)
       return null
@@ -1849,11 +1843,14 @@ export class ClaudeRuntimeAuthService {
     if (!apiKey) {
       throw new Error('API key cannot be empty')
     }
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error('System credential storage unavailable')
+    }
     try {
-      const keytar = this.getKeytar() as {
-        setPassword?: (service: string, account: string, password: string) => Promise<void>
-      } | null
-      await keytar?.setPassword?.(this.consoleServiceName, this.consoleAccountName, apiKey)
+      const encrypted = safeStorage.encryptString(apiKey)
+      const credentialPath = this.getConsoleCredentialPath()
+      mkdirSync(dirname(credentialPath), { recursive: true })
+      writeFileSync(credentialPath, encrypted.toString('hex'), { mode: 0o600 })
     } catch (error) {
       throw new Error(`Failed to store console credential: ${(error as Error).message}`)
     }
@@ -1861,10 +1858,7 @@ export class ClaudeRuntimeAuthService {
 
   async clearConsoleCredential(): Promise<void> {
     try {
-      const keytar = this.getKeytar() as {
-        deletePassword?: (service: string, account: string) => Promise<boolean>
-      } | null
-      await keytar?.deletePassword?.(this.consoleServiceName, this.consoleAccountName)
+      rmSync(this.getConsoleCredentialPath(), { force: true })
     } catch (error) {
       console.warn('Failed to clear console credential:', error)
     }
