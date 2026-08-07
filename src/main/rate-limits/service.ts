@@ -1850,6 +1850,10 @@ export class RateLimitService {
       }
     }
 
+    if (signal.aborted) {
+      return
+    }
+
     const latestClaudeProvenance = latestClaudeAuthPreparation?.provenance ?? 'system'
     // Why: a finishing skip has no provenance, so an in-flight result must never be
     // applied as though the target had become the system default (#STA-4422).
