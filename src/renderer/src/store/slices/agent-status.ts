@@ -551,6 +551,7 @@ function sleepingRecordFromEntry(args: {
     state: args.entry.state,
     capturedAt: args.capturedAt,
     updatedAt: args.entry.updatedAt,
+    ...(args.entry.connectionId !== undefined ? { connectionId: args.entry.connectionId } : {}),
     ...((args.entry.terminalTitle ?? tab?.title)
       ? { terminalTitle: (args.entry.terminalTitle ?? tab?.title)! }
       : {}),
@@ -681,8 +682,7 @@ export function collectSleepingAgentSessionRecordsForWorktree(
       ) {
         continue
       }
-      // Why: Pi identity is resumable with no turn row and while idle after done, so manual
-      // sleep must promote both instead of deleting the checkpoint.
+      // Why: completed resumable TUIs keep recovery identity without a pending turn row.
       records[existing.paneKey] = {
         ...existing,
         state: 'working',
@@ -1844,9 +1844,19 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
         const canReuseExistingProviderSession =
           existing?.agentType === identity.agentType &&
           (existing.state !== 'done' || payload.state === 'done')
+        const existingSleepingRecord = s.sleepingAgentSessionsByPaneKey[paneKey]
+        // Why: the first warm-reattach status can omit provider metadata while
+        // the persisted nonterminal record still owns the same pane and agent.
+        const rehydratedProviderSession =
+          existingSleepingRecord?.agent === identity.agentType &&
+          existingSleepingRecord.state !== 'done' &&
+          payload.state !== 'done'
+            ? existingSleepingRecord.providerSession
+            : undefined
         const providerSession =
           metadata?.providerSession ??
-          (canReuseExistingProviderSession ? existing.providerSession : undefined)
+          (canReuseExistingProviderSession ? existing.providerSession : undefined) ??
+          rehydratedProviderSession
         const existingProviderSession = canReuseExistingProviderSession
           ? existing.providerSession
           : undefined
@@ -1874,7 +1884,6 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
         })
           ? registryEntry?.launchConfig
           : undefined
-        const existingSleepingRecord = s.sleepingAgentSessionsByPaneKey[paneKey]
         // Why: a completed turn leaves the TUI session alive and resumable at its prompt for any
         // resumable agent (Claude/Codex/Pi/…), not just Pi — so keep its persisted recovery anchor
         // even when done. Else a cold restore after an abrupt app death (macOS logout, #9454) drops
@@ -2031,13 +2040,24 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
           entry.state === 'done' && !retainsResumableRecoveryIdentity
             ? null
             : (entry.worktreeId ?? findAgentPaneWorktreeId(s, entry.paneKey))
+        // Why: omitted routing metadata inherits the persisted owner, while an
+        // explicit local null must replace an older remote connection id.
+        const recoveryEntry =
+          entry.connectionId !== undefined || existingSleepingRecord?.connectionId === undefined
+            ? entry
+            : { ...entry, connectionId: existingSleepingRecord.connectionId }
         const liveRecoveryRecord = liveRecoveryWorktreeId
           ? sleepingRecordFromEntry({
               state: s,
               // Why: a completed resumable-agent turn leaves the TUI session alive — keep resume identity active without representing done as pending work.
               entry: retainsResumableRecoveryIdentity
-                ? { ...entry, state: 'working', prompt: '', lastAssistantMessage: undefined }
-                : entry,
+                ? {
+                    ...recoveryEntry,
+                    state: 'working',
+                    prompt: '',
+                    lastAssistantMessage: undefined
+                  }
+                : recoveryEntry,
               worktreeId: liveRecoveryWorktreeId,
               capturedAt: updatedAt,
               launchConfig: launchConfigSource,
@@ -2077,11 +2097,43 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
           nextLaunchConfigs = { ...s.agentLaunchConfigByPaneKey }
           delete nextLaunchConfigs[paneKey]
         }
+        let nextAutomaticAgentResumeClaimsByTabId = s.automaticAgentResumeClaimsByTabId
         if (liveRecoveryRecord) {
-          if (!recoveryRecordMatches(existingSleepingRecord, liveRecoveryRecord)) {
+          if (
+            retainsResumableRecoveryIdentity ||
+            !recoveryRecordMatches(existingSleepingRecord, liveRecoveryRecord)
+          ) {
             nextSleepingAgentSessions = {
               ...s.sleepingAgentSessionsByPaneKey,
               [paneKey]: liveRecoveryRecord
+            }
+            // Why: a hook-confirmed session change fulfills the cold-restore
+            // claim (pty-connection.ts); release it so a later sleeping
+            // session on this tab is not blocked by a stale claim.
+            const tabClaim = statusTabId
+              ? s.automaticAgentResumeClaimsByTabId[statusTabId]
+              : undefined
+            // Why: split panes share one tab-keyed claim slot, so only release it
+            // when it still belongs to the record actually being replaced here.
+            if (
+              statusTabId &&
+              existingSleepingRecord &&
+              tabClaim &&
+              tabClaim.worktreeId === existingSleepingRecord.worktreeId &&
+              tabClaim.launchAgent === existingSleepingRecord.agent &&
+              agentProviderSessionsEqual(
+                existingSleepingRecord.agent,
+                tabClaim.providerSession,
+                existingSleepingRecord.providerSession
+              ) &&
+              !agentProviderSessionsEqual(
+                existingSleepingRecord.agent,
+                existingSleepingRecord.providerSession,
+                liveRecoveryRecord.providerSession
+              )
+            ) {
+              nextAutomaticAgentResumeClaimsByTabId = { ...s.automaticAgentResumeClaimsByTabId }
+              delete nextAutomaticAgentResumeClaimsByTabId[statusTabId]
             }
           }
         } else if (existingSleepingRecord) {
@@ -2109,6 +2161,9 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
           agentLaunchConfigByPaneKey: nextLaunchConfigs,
           migrationUnsupportedByPtyId: migrationUnsupported.next,
           retentionSuppressedPaneKeys: nextRetentionSuppressedPaneKeys,
+          ...(nextAutomaticAgentResumeClaimsByTabId !== s.automaticAgentResumeClaimsByTabId
+            ? { automaticAgentResumeClaimsByTabId: nextAutomaticAgentResumeClaimsByTabId }
+            : {}),
           agentStatusEpoch:
             retentionRelevantChange || migrationUnsupported.changed || evictedOrphans
               ? s.agentStatusEpoch + 1

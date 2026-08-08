@@ -16,6 +16,11 @@ export const RESUMABLE_TUI_AGENTS = [
   'omp'
 ] as const satisfies readonly TuiAgent[]
 
+/** Why: resume records are pane state, not activity signals — a rebooted
+ * machine should restore agents no matter how long they idled before the
+ * quit. The absolute cap is defense in depth against zombie records. */
+export const SLEEPING_AGENT_RECORD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+
 export type ResumableTuiAgent = (typeof RESUMABLE_TUI_AGENTS)[number]
 
 export type AgentProviderSessionKey = 'session_id' | 'conversation_id'
@@ -271,4 +276,28 @@ export function getAgentResumeArgv(
         ? ['omp', '--resume', ompResumeFilePath?.trim() || id]
         : null
   }
+}
+
+/** Matches a completed visible row to its still-resumable live TUI checkpoint. */
+export function isCompletedAgentWithLiveRecoveryRecord(
+  entry:
+    | {
+        state: AgentStatusState
+        agentType?: string
+        providerSession?: AgentProviderSessionMetadata
+        worktreeId?: string
+      }
+    | undefined,
+  record: SleepingAgentSessionRecord | undefined
+): record is SleepingAgentSessionRecord {
+  return Boolean(
+    entry?.state === 'done' &&
+    isResumableTuiAgent(entry.agentType) &&
+    entry.providerSession &&
+    record?.agent === entry.agentType &&
+    record.origin === 'live' &&
+    (!entry.worktreeId || entry.worktreeId === record.worktreeId) &&
+    agentProviderSessionsEqual(entry.agentType, entry.providerSession, record.providerSession) &&
+    getAgentResumeArgv(record.agent, record.providerSession)
+  )
 }

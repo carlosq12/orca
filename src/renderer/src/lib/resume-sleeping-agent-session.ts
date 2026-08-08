@@ -1,9 +1,9 @@
 import { useAppStore } from '@/store'
 import {
   agentProviderSessionsEqual,
+  SLEEPING_AGENT_RECORD_MAX_AGE_MS,
   type SleepingAgentSessionRecord
 } from '../../../shared/agent-session-resume'
-import { AGENT_STATUS_STALE_AFTER_MS } from '../../../shared/agent-status-types'
 import {
   getProviderSessionClaimKey,
   isPassiveCompletedHibernationEvidence,
@@ -79,6 +79,22 @@ function getAgentStatusTabId(entry: {
   return separatorIndex === -1 ? null : entry.paneKey.slice(0, separatorIndex)
 }
 
+// Why: a pane's own cold-restore claim covers its still-present record until
+// a hook event replaces it (Task 2) — it must not read as a stale duplicate.
+function ownTabResumeClaimMatchesProviderSession(
+  record: SleepingAgentSessionRecord,
+  state: ReturnType<typeof useAppStore.getState>
+): boolean {
+  const tabId = getAgentStatusTabId(record)
+  const claim = tabId ? state.automaticAgentResumeClaimsByTabId[tabId] : undefined
+  return Boolean(
+    claim &&
+    claim.worktreeId === record.worktreeId &&
+    claim.launchAgent === record.agent &&
+    agentProviderSessionsEqual(record.agent, claim.providerSession, record.providerSession)
+  )
+}
+
 function activeOrQueuedResumeClaimsProviderSession(
   record: SleepingAgentSessionRecord,
   state: ReturnType<typeof useAppStore.getState>,
@@ -117,8 +133,12 @@ function activeOrQueuedResumeClaimsProviderSession(
     }
   }
 
+  // Why: the record's own tab is handled by ownTabResumeClaimMatchesProviderSession
+  // instead — excluded here so its claim never triggers the clear-as-duplicate path.
+  const recordTabId = getAgentStatusTabId(record)
   for (const [tabId, claim] of Object.entries(state.automaticAgentResumeClaimsByTabId)) {
     if (
+      tabId !== recordTabId &&
       worktreeTabIds.has(tabId) &&
       claim.worktreeId === record.worktreeId &&
       claim.launchAgent === record.agent &&
@@ -132,12 +152,12 @@ function activeOrQueuedResumeClaimsProviderSession(
 
 // Why: an interrupted turn is still resumable — `claude --resume` reopens the transcript at the
 // prompt — so discarding those records only stranded the session across wake and restart.
-function isInvalidWorktreeActivationRecord(record: SleepingAgentSessionRecord): boolean {
+export function isInvalidWorktreeActivationRecord(record: SleepingAgentSessionRecord): boolean {
   if (!record.origin && record.state === 'done') {
     return true
   }
   return (
-    record.state !== 'done' && record.capturedAt - record.updatedAt > AGENT_STATUS_STALE_AFTER_MS
+    record.state !== 'done' && Date.now() - record.capturedAt > SLEEPING_AGENT_RECORD_MAX_AGE_MS
   )
 }
 
@@ -186,6 +206,9 @@ export function resumeSleepingAgentSessionsForWorktree(
       if (!isPaneOwned || activeClaimKeys.has(claimKey)) {
         state.clearSleepingAgentSession(record.paneKey)
       }
+      continue
+    }
+    if (ownTabResumeClaimMatchesProviderSession(record, currentState)) {
       continue
     }
     if (activeOrQueuedResumeClaimsProviderSession(record, currentState, isPaneOwned)) {
