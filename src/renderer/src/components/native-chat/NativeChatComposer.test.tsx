@@ -244,12 +244,14 @@ describe('NativeChatComposer', () => {
 
   it('types Codex slash composer sends instead of pasting them', () => {
     mocks.draft = '/status'
+    const onSwitchToTerminal = vi.fn()
     render(
       <NativeChatComposer
         terminalTabId="tab-1"
         paneKey="tab-1:leaf-1"
         targetPtyId="pty-1"
         agent="codex"
+        onSwitchToTerminal={onSwitchToTerminal}
       />
     )
 
@@ -556,19 +558,19 @@ describe('NativeChatComposer', () => {
     )
 
     await act(async () => {
-      await mocks.fieldProps?.sessionOptionsSurface?.setOption('model', 'fable')
+      await mocks.fieldProps?.sessionOptionsSurface?.setOption('model', 'sonnet')
     })
 
     expect(mocks.sendNativeChatMessageVerified).toHaveBeenCalledWith(
       {},
       'pty-1',
-      '/model fable',
+      '/model sonnet',
       expect.any(AbortSignal)
     )
     expect(mocks.createClaudeModelSwitchConfirmationObserver).toHaveBeenCalledWith({
       ptyId: 'pty-1',
       settings: {},
-      expectedModelLabel: 'Fable'
+      expectedModelLabel: 'Sonnet'
     })
     expect(mocks.confirmationObserver?.arm).toHaveBeenCalledOnce()
     expect(mocks.confirmationObserver?.arm.mock.invocationCallOrder[0]).toBeLessThan(
@@ -597,13 +599,13 @@ describe('NativeChatComposer', () => {
     )
 
     await act(async () => {
-      await mocks.fieldProps?.sessionOptionsSurface?.setOption('model', 'fable')
+      await mocks.fieldProps?.sessionOptionsSurface?.setOption('model', 'sonnet')
     })
 
     expect(mocks.sendNativeChatMessageVerified).toHaveBeenCalledWith(
       {},
       'pty-1',
-      '/model fable',
+      '/model sonnet',
       expect.any(AbortSignal)
     )
     expect(onSwitchToTerminal).toHaveBeenCalledOnce()

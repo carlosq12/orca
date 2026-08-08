@@ -1,6 +1,7 @@
 import type { TuiAgent } from '../../../../shared/tui-agent'
 import type { NativeChatSession } from '../../../../shared/native-chat-types'
 import type { NativeChatContextMenuActions } from './use-native-chat-context-menu'
+import type { SessionOptionValue } from '../../../../shared/native-chat-session-options'
 
 export type NativeChatViewProps = {
   /** The terminal tab hosting the agent. paneKey is `${tabId}:${leafId}`. */
@@ -17,6 +18,10 @@ export type NativeChatViewProps = {
   resolvedAgent?: TuiAgent | null
   /** Return this pane to the hosted terminal surface. */
   onSwitchToTerminal?: () => void
+  restartSession?: (
+    values: Record<string, SessionOptionValue>,
+    sessionId?: string | null
+  ) => Promise<void> | void
   /** Current xterm screen reader used to recover agent-reported session state. */
   readTerminalScreen?: () => string | null
   contextMenuActions?: Omit<NativeChatContextMenuActions, 'onPaste'>
@@ -31,6 +36,7 @@ export type NativeChatResolvedViewProps = {
   targetPtyId: string | null
   terminalTabId: string
   onSwitchToTerminal?: () => void
+  restartSession?: NativeChatViewProps['restartSession']
   readTerminalScreen?: () => string | null
   contextMenuActions?: Omit<NativeChatContextMenuActions, 'onPaste'>
 }

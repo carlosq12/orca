@@ -1,10 +1,11 @@
+/* eslint-disable max-lines -- Why: this view composes the shared 1:1 chat surface and controls. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store'
 import { useNativeChatLaunchDraftSignal } from './use-native-chat-launch-draft-adoption'
 import { useNativeChatRetainedSession } from './use-native-chat-retained-session'
 import { selectNativeChatViewState } from './native-chat-view-state'
-import { NativeChatMessageList } from './NativeChatMessageList'
+import { NativeChatSubagentMessageList } from './NativeChatSubagentMessageList'
 import { NativeChatComposer, type NativeChatComposerHandle } from './NativeChatComposer'
 import { useNativeChatFontScale } from './use-native-chat-font-scale'
 import { useNativeChatCanSend } from './use-native-chat-can-send'
@@ -51,6 +52,7 @@ import { selectNativeChatRuntimeEnvironmentId } from './native-chat-runtime-owne
 import { useNativeChatPasteBridge } from './use-native-chat-paste-bridge'
 import { useNativeChatFileLinkClick } from './use-native-chat-file-link-click'
 import type { NativeChatResolvedViewProps, NativeChatViewProps } from './native-chat-view-types'
+import { failedNativeChatLaunchPromptIds } from './native-chat-failed-launch-prompt'
 
 export type { NativeChatViewProps } from './native-chat-view-types'
 
@@ -63,6 +65,7 @@ export default function NativeChatView({
   launchAgent,
   resolvedAgent,
   onSwitchToTerminal,
+  restartSession,
   readTerminalScreen,
   contextMenuActions
 }: NativeChatViewProps): React.JSX.Element {
@@ -76,8 +79,7 @@ export default function NativeChatView({
     )
   )
 
-  // paneKey: prefer the live entry's key; fall back to the tab id so the hook
-  // still has a stable key to select live status by before any pane reports.
+  // Why: tab id is the stable pre-hook fallback before a pane reports its key.
   const paneKey = preferredPaneKey ?? agentStatusEntry?.paneKey ?? `${terminalTabId}:`
   return (
     <NativeChatSessionGate
@@ -97,6 +99,9 @@ export default function NativeChatView({
           targetPtyId={targetPtyId}
           terminalTabId={terminalTabId}
           onSwitchToTerminal={onSwitchToTerminal}
+          restartSession={
+            restartSession ? (values) => restartSession(values, resolution.sessionId) : undefined
+          }
           readTerminalScreen={readTerminalScreen}
           contextMenuActions={contextMenuActions}
         />
@@ -114,6 +119,7 @@ function NativeChatResolvedView({
   targetPtyId,
   terminalTabId,
   onSwitchToTerminal,
+  restartSession,
   readTerminalScreen,
   contextMenuActions
 }: NativeChatResolvedViewProps): React.JSX.Element {
@@ -133,9 +139,6 @@ function NativeChatResolvedView({
   const launchPrompt = useAppStore((s) => s.nativeChatLaunchPromptByTabId[terminalTabId] ?? null)
   const clearNativeChatLaunchPrompt = useAppStore((s) => s.clearNativeChatLaunchPrompt)
   const paneLaunchPrompt = launchPrompt?.agent === agent ? launchPrompt : null
-  // Launch context prefilled into the TUI input as an unsent draft; the
-  // composer adopts it so the GUI view shows the same context as the TUI.
-  // Shape matches NativeChatComposer's two launch-draft props, so it spreads.
   const launchDraftSignal = useNativeChatLaunchDraftSignal({
     terminalTabId,
     agent,
@@ -145,21 +148,12 @@ function NativeChatResolvedView({
   // The live-session merge reconciles hooks with replayable transcript turn
   // boundaries; all working consumers must use that one lifecycle decision.
   const liveWorking = session.status === 'working'
-  // The agent's in-progress reply preview (hook), shown as a live streaming
-  // bubble while it works — before the completed turn flushes to the transcript.
-  const hookPreview = useAppStore((s) => s.agentStatusByPaneKey[paneKey]?.lastAssistantMessage)
-  // Why: Stop suppression must clear on a newer working epoch even when status
-  // never leaves 'working' (interrupt + immediate next turn coalesced).
-  const hookWorkingEpoch = useAppStore(
-    (s) => s.agentStatusByPaneKey[paneKey]?.stateStartedAt ?? null
-  )
+  const agentStatus = useAppStore((s) => s.agentStatusByPaneKey[paneKey])
+  const { lastAssistantMessage: hookPreview, stateStartedAt: hookWorkingEpoch } = agentStatus ?? {}
   const canSend = useNativeChatCanSend(targetPtyId)
-  // Reuse the verified composer send path for interactive cards and composer
-  // stop (Stop sends ESC, the agent-TUI interrupt key).
   const interactiveSend = useNativeChatInteractiveSend(terminalTabId, paneKey, targetPtyId, agent)
   const [workingInterrupted, setWorkingInterrupted] = useState(false)
   const previousWorkingEpochRef = useRef<number | null>(null)
-  // True while a question card owns the input region, so the composer is hidden.
   const [questionActive, setQuestionActive] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<NativeChatComposerHandle>(null)
@@ -253,9 +247,7 @@ function NativeChatResolvedView({
     [pendingScope]
   )
   const onSlashCommand = useCallback(
-    (command: string) => {
-      setCommandMarkers(appendCommandMarkerCache(commandMarkerScope, command))
-    },
+    (command: string) => setCommandMarkers(appendCommandMarkerCache(commandMarkerScope, command)),
     [commandMarkerScope]
   )
 
@@ -276,13 +268,11 @@ function NativeChatResolvedView({
       ? sessionWithLaunchPrompt
       : { ...sessionWithLaunchPrompt, messages }
   }, [sessionWithLaunchPrompt, commandMarkers])
-  const failedLaunchPromptMessageIds = useMemo(() => {
-    const id = paneLaunchPrompt?.failed ? launchPromptMessage?.id : null
-    if (!id || !sessionAfterCommandBoundaries.messages.some((message) => message.id === id)) {
-      return undefined
-    }
-    return new Set([id])
-  }, [paneLaunchPrompt?.failed, launchPromptMessage?.id, sessionAfterCommandBoundaries.messages])
+  const failedLaunchPromptMessageIds = failedNativeChatLaunchPromptIds(
+    paneLaunchPrompt?.failed,
+    launchPromptMessage?.id,
+    sessionAfterCommandBoundaries.messages
+  )
 
   // The streaming preview bubble (if any) sits after the transcript but before
   // the optimistic user echoes — same order mobile uses.
@@ -403,9 +393,11 @@ function NativeChatResolvedView({
         ) : viewState.kind === 'empty' ? (
           <NativeChatEmptyState kind="empty" agent={agent} />
         ) : (
-          <NativeChatMessageList
+          <NativeChatSubagentMessageList
+            subagents={[paneKey, transcriptPath, runtimeEnvironmentId, agentStatus]}
             session={sessionWithPending}
             isWorking={isWorking}
+            workingStartedAt={hookWorkingEpoch}
             expandSignal={false}
             fontScale={fontScale.scale}
             onLinkClick={nativeChatFileLinkClick}
@@ -436,6 +428,11 @@ function NativeChatResolvedView({
           paneKey={paneKey}
           targetPtyId={targetPtyId}
           agent={agent}
+          reportedModel={session.context.model ?? agentStatus?.model ?? null}
+          reportedEffort={session.context.effort ?? null}
+          context={session.context}
+          onCompactionRequested={session.markCompactionRequested}
+          restartSession={restartSession}
           canSend={canSend}
           isWorking={isWorking}
           onStop={stopAgent}

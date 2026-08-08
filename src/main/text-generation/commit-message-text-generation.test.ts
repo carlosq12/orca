@@ -17,9 +17,46 @@ import {
   generateBranchNameFromContext,
   generateCommitMessageFromContext,
   generatePullRequestFieldsFromContext,
+  parseCodexAppServerModelDiscovery,
   resolveCommitMessageSettings,
   trimGeneratedCommitMessage
 } from './commit-message-text-generation'
+
+describe('parseCodexAppServerModelDiscovery', () => {
+  it('uses the account catalog and effective configured model and effort', () => {
+    expect(
+      parseCodexAppServerModelDiscovery(
+        {
+          data: [
+            {
+              id: 'gpt-5.6-sol',
+              displayName: 'GPT-5.6 Sol',
+              isDefault: true,
+              hidden: false,
+              defaultReasoningEffort: 'high',
+              supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'xhigh' }]
+            },
+            { id: 'hidden', hidden: true }
+          ]
+        },
+        { config: { model: 'gpt-5.6-sol', model_reasoning_effort: 'xhigh' } }
+      )
+    ).toEqual({
+      defaultModelId: 'gpt-5.6-sol',
+      models: [
+        {
+          id: 'gpt-5.6-sol',
+          label: 'GPT-5.6 Sol',
+          thinkingLevels: [
+            { id: 'high', label: 'High' },
+            { id: 'xhigh', label: 'Extra high' }
+          ],
+          defaultThinkingLevel: 'xhigh'
+        }
+      ]
+    })
+  })
+})
 
 const { terminateWindowsProcessTreeMock } = vi.hoisted(() => ({
   terminateWindowsProcessTreeMock: vi.fn(async () => {})

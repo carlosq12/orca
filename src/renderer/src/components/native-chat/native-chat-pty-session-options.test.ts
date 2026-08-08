@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { codexEffortFromChoices } from '../../../../shared/agent-session-option-catalog'
 import {
   clearNativeChatSessionOptionCacheForTests,
   readNativeChatSessionOptionCache,
@@ -74,6 +75,32 @@ describe('native chat PTY session options', () => {
     )
   })
 
+  it('deduplicates the reported Claude latest alias and exposes truthful context', () => {
+    const surface = createNativeChatPtySessionOptions({
+      agent: 'claude',
+      scopeKey: 'pty-1',
+      mode: 'live',
+      reportedValues: { model: 'claude-opus-5[1m]', effort: 'xhigh' },
+      dispatchCommand: vi.fn()
+    })!
+
+    const snapshot = surface.getSnapshot()
+    expect(snapshot.find(({ id }) => id === 'model')).toMatchObject({
+      kind: { currentValue: 'opus' }
+    })
+    const modelKind = snapshot.find(({ id }) => id === 'model')!.kind as {
+      choices: { value: string; label: string }[]
+    }
+    expect(modelKind.choices).toEqual(
+      expect.arrayContaining([expect.objectContaining({ value: 'opus', label: 'Opus' })])
+    )
+    expect(modelKind.choices.filter(({ value }) => value === 'opus')).toHaveLength(1)
+    expect(snapshot.find(({ id }) => id === 'contextWindow')).toMatchObject({
+      valueSource: 'reported',
+      kind: { currentValue: '1m' }
+    })
+  })
+
   it('restores launch-backed values through the tab-to-PTY cache handoff', () => {
     seedNativeChatAppliedSessionOptions('tab-1', 'claude', {
       model: 'opus',
@@ -114,7 +141,12 @@ describe('native chat PTY session options', () => {
 
     const effortResult = await surface.setOption('effort', 'high')
     expect(dispatch).toHaveBeenCalledWith('/effort high')
-    expect(effortResult.snapshot.map(({ id }) => id)).toEqual(['model', 'effort', 'fastMode'])
+    expect(effortResult.snapshot.map(({ id }) => id)).toEqual([
+      'model',
+      'effort',
+      'contextWindow',
+      'fastMode'
+    ])
     expect(effortResult.snapshot.find(({ id }) => id === 'effort')).toMatchObject({
       valueSource: 'dispatched',
       kind: { currentValue: 'high' }
@@ -127,6 +159,73 @@ describe('native chat PTY session options', () => {
       value: 'high',
       // Claude tracks a real model here, so this stays a persistable selection.
       adoptModelAsLaunchDefault: true
+    })
+  })
+
+  it('switches a live Claude session to the 1M model alias', async () => {
+    seedNativeChatAppliedSessionOptions('pty-1', 'claude', {
+      model: 'opus',
+      effort: 'high'
+    })
+    const dispatch = vi.fn().mockResolvedValue({ outcome: 'applied' })
+    const surface = createNativeChatPtySessionOptions({
+      agent: 'claude',
+      scopeKey: 'pty-1',
+      mode: 'live',
+      dispatchCommand: dispatch
+    })!
+
+    await surface.setOption('contextWindow', '1m')
+
+    expect(dispatch).toHaveBeenCalledWith('/model opus[1m]', {
+      detectAgentInteraction: 'claude-model-switch-confirmation',
+      expectedChoiceLabel: 'Opus'
+    })
+  })
+
+  it('keeps a dispatched Claude model, context, and effort ahead of stale telemetry', async () => {
+    seedNativeChatAppliedSessionOptions('pty-1', 'claude', {
+      model: 'sonnet',
+      effort: 'high',
+      contextWindow: '1m'
+    })
+    const surface = createNativeChatPtySessionOptions({
+      agent: 'claude',
+      scopeKey: 'pty-1',
+      mode: 'live',
+      dispatchCommand: vi.fn()
+    })!
+
+    await surface.setOption('model', 'fable')
+    surface.reportSessionOptions({ model: 'sonnet', contextWindow: '1m' })
+    surface.reportSessionOptions({ model: 'fable', contextWindow: '1m' })
+
+    expect(surface.getSnapshot()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'model',
+          kind: expect.objectContaining({ currentValue: 'fable' })
+        }),
+        expect.objectContaining({
+          id: 'effort',
+          kind: expect.objectContaining({ currentValue: 'high' })
+        }),
+        expect.objectContaining({
+          id: 'contextWindow',
+          valueSource: 'dispatched',
+          kind: expect.objectContaining({ currentValue: 'standard' })
+        })
+      ])
+    )
+
+    surface.reportSessionOptions({
+      model: 'fable',
+      effort: 'high',
+      contextWindow: 'standard'
+    })
+    expect(surface.getSnapshot().find(({ id }) => id === 'contextWindow')).toMatchObject({
+      valueSource: 'reported',
+      kind: { currentValue: 'standard' }
     })
   })
 
@@ -146,16 +245,48 @@ describe('native chat PTY session options', () => {
     })!
     expect(surface.getSnapshot()[0]?.action).toBeUndefined()
 
-    const result = await surface.setOption('model', 'fable')
+    const result = await surface.setOption('model', 'opus')
 
-    expect(dispatch).toHaveBeenCalledWith('/model fable', {
+    expect(dispatch).toHaveBeenCalledWith('/model opus', {
       detectAgentInteraction: 'claude-model-switch-confirmation',
-      expectedChoiceLabel: 'Fable'
+      expectedChoiceLabel: 'Opus'
     })
     expect(onAgentPicker).not.toHaveBeenCalled()
     expect(result.snapshot[0]).toMatchObject({
-      valueSource: 'dispatched',
-      kind: { currentValue: 'fable' }
+      valueSource: 'applied',
+      kind: { currentValue: 'opus' }
+    })
+    expect(result.snapshot.find(({ id }) => id === 'effort')).toMatchObject({
+      kind: { currentValue: 'high' }
+    })
+    expect(result.snapshot.find(({ id }) => id === 'contextWindow')).toMatchObject({
+      valueSource: 'applied',
+      kind: { currentValue: 'standard' }
+    })
+  })
+
+  it('keeps a confirmed custom Codex model in the picker with effort controls', async () => {
+    seedNativeChatAppliedSessionOptions('pty-1', 'codex', {
+      model: 'gpt-5.5',
+      effort: 'high'
+    })
+    const surface = createNativeChatPtySessionOptions({
+      agent: 'codex',
+      scopeKey: 'pty-1',
+      initialModels: [{ id: 'gpt-5.5', label: 'GPT-5.5', options: [codexEffortFromChoices()] }],
+      mode: 'live',
+      dispatchCommand: vi.fn()
+    })!
+
+    surface.addCustomModel('gpt-5.6-sol')
+    surface.reportSessionOptions({ model: 'gpt-5.6-sol', effort: 'medium' })
+    expect(surface.getSnapshot()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'effort', kind: expect.objectContaining({ type: 'select' }) })
+      ])
+    )
+    expect(surface.getSnapshot()[0]?.kind).toMatchObject({
+      choices: expect.arrayContaining([{ value: 'gpt-5.6-sol', label: 'gpt-5.6-sol' }])
     })
   })
 
@@ -178,12 +309,15 @@ describe('native chat PTY session options', () => {
       expectedChoiceLabel: 'Haiku'
     })
     expect(onAgentPicker).toHaveBeenCalledOnce()
-    expect(result.snapshot[0]).toMatchObject({ valueSource: 'unknown' })
+    expect(result.snapshot[0]).toMatchObject({
+      valueSource: 'applied',
+      kind: { currentValue: 'sonnet' }
+    })
   })
 
   it('keeps the prior model and persistence when Claude rejects the switch', async () => {
     seedNativeChatAppliedSessionOptions('pty-1', 'claude', {
-      model: 'fable',
+      model: 'opus',
       effort: 'high'
     })
     const persist = vi.fn()
@@ -203,15 +337,15 @@ describe('native chat PTY session options', () => {
 
     expect(surface.getSnapshot()[0]).toMatchObject({
       valueSource: 'applied',
-      kind: { currentValue: 'fable' }
+      kind: { currentValue: 'opus' }
     })
     expect(persist).not.toHaveBeenCalled()
     expect(onAgentPicker).not.toHaveBeenCalled()
   })
 
-  it('stays native and clears stale truth when the switch cannot be verified', async () => {
+  it('keeps confirmed truth when the switch cannot be verified', async () => {
     seedNativeChatAppliedSessionOptions('pty-1', 'claude', {
-      model: 'fable',
+      model: 'opus',
       effort: 'high'
     })
     const persist = vi.fn()
@@ -229,8 +363,10 @@ describe('native chat PTY session options', () => {
       'Could not verify the model change; open the terminal to check.'
     )
 
-    expect(surface.getSnapshot()).toHaveLength(1)
-    expect(surface.getSnapshot()[0]).toMatchObject({ valueSource: 'unknown' })
+    expect(surface.getSnapshot()[0]).toMatchObject({
+      valueSource: 'applied',
+      kind: { currentValue: 'opus' }
+    })
     expect(persist).not.toHaveBeenCalled()
     expect(onAgentPicker).not.toHaveBeenCalled()
   })
@@ -546,7 +682,7 @@ describe('native chat PTY session options', () => {
     )
   })
 
-  it('hands Codex effort changes to the TUI picker and drops stale truth', async () => {
+  it('hands Codex effort changes to the TUI picker', async () => {
     seedNativeChatAppliedSessionOptions('pty-1', 'codex', {
       model: 'gpt-5.5',
       effort: 'high'
@@ -556,13 +692,17 @@ describe('native chat PTY session options', () => {
     const surface = createNativeChatPtySessionOptions({
       agent: 'codex',
       scopeKey: 'pty-1',
+      initialModels: [
+        { id: 'gpt-5.5', label: 'GPT-5.5', options: [codexEffortFromChoices()] },
+        { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', options: [codexEffortFromChoices()] }
+      ],
       mode: 'live',
       dispatchCommand: dispatch,
       onAgentPicker
     })!
-    expect(surface.getSnapshot().find(({ id }) => id === 'effort')?.action?.type).toBe(
-      'agent-picker'
-    )
+    expect(surface.getSnapshot().find(({ id }) => id === 'effort')?.action).toMatchObject({
+      type: 'agent-picker'
+    })
 
     const result = await surface.invokeAction('effort')
     expect(dispatch).toHaveBeenCalledWith('/model', { delivery: 'type' })
