@@ -20,7 +20,11 @@ import {
   buildWindowsHookStdinDrainEpilogue,
   WINDOWS_HOOK_STDIN_DRAIN_LABEL
 } from '../agent-hooks/hook-stdin-contract'
-import { installManagedClaudeStatusLine, removeManagedClaudeStatusLine } from './managed-statusline'
+import {
+  getManagedClaudeStatusLineScript,
+  installManagedClaudeStatusLine,
+  removeManagedClaudeStatusLine
+} from './managed-statusline'
 import {
   applyManagedHooks,
   CLAUDE_EVENTS,
@@ -177,12 +181,15 @@ export class ClaudeHookService {
   async refreshManagedScripts(): Promise<void> {
     await refreshManagedScriptIfPresent(
       getManagedScriptPath(this.options.settings),
-      getManagedScript('local', { skipWhenDevinImportsClaude: this.options.agent === 'claude' })
+      getManagedScript('local', {
+        agent: this.options.agent,
+        skipWhenDevinImportsClaude: this.options.agent === 'claude'
+      })
     )
     // Why: no agent gate — the statusline script only ever exists for claude, so presence is the gate.
     await refreshManagedScriptIfPresent(
       getStatusLineScriptPath(this.options.settings),
-      getManagedStatusLineScript('local')
+      getManagedClaudeStatusLineScript(this.options.settings, this.options.agent)
     )
   }
 

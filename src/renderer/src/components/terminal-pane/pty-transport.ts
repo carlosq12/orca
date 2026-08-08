@@ -50,6 +50,10 @@ import {
   type PtySideEffectGauge
 } from './pty-side-effect-pending-census'
 import { isTuiAgent } from '../../../../shared/tui-agent-config'
+import { isResumableTuiAgent } from '../../../../shared/agent-session-resume'
+import type { RuntimeEnsureAgentSessionResult } from '../../../../shared/agent-session-host-authority'
+import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
+import { toRuntimeTerminalWorktreeSelector } from '@/runtime/runtime-worktree-selector'
 
 // Re-export public API so existing consumers keep working.
 export {
@@ -563,6 +567,8 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
     commandDelivery,
     launchConfig,
     resumeProviderSession,
+    agentArgsOverride,
+    agentLaunchPreferences,
     launchToken,
     launchAgent,
     startupCommandDelivery,
@@ -581,7 +587,8 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
     onAgentBecameIdle,
     onAgentBecameWorking,
     onAgentExited,
-    onAgentStatus
+    onAgentStatus,
+    onProviderSessionResumeFailure
   } = opts
   let connected = false
   let destroyed = false
@@ -806,52 +813,88 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
         clearConsumedPreHandlerPtyExit(admittedSessionId)
       }
 
+      const providerSessionToResume = options.resumeProviderSession ?? resumeProviderSession
+      const launchAgentToSend = options.launchAgent ?? launchAgent
+      const launchConfigToSend = options.launchConfig ?? launchConfig
+      const shouldUseHostAuthority = Boolean(
+        !connectionId &&
+        !admittedSessionId &&
+        worktreeId &&
+        providerSessionToResume &&
+        isResumableTuiAgent(launchAgentToSend)
+      )
       try {
         // Why: cwd fallback is only for fresh local spawns — reattach keeps the session's cwd and SSH transports resolve cwd on the remote host.
         const shouldSendLocalCwdFallback =
           cwdFallback === 'worktree' && !connectionId && !admittedSessionId
-        const result = await window.api.pty.spawn({
-          cols: options.cols ?? 80,
-          rows: options.rows ?? 24,
-          cwd,
-          ...(shouldSendLocalCwdFallback ? { cwdFallback } : {}),
-          env: options.env ?? env,
-          ...((options.envToDelete ?? envToDelete)
-            ? { envToDelete: options.envToDelete ?? envToDelete }
-            : {}),
-          command: options.command ?? command,
-          ...((options.commandDelivery ?? commandDelivery)
-            ? { commandDelivery: options.commandDelivery ?? commandDelivery }
-            : {}),
-          ...((options.launchConfig ?? launchConfig)
-            ? { launchConfig: options.launchConfig ?? launchConfig }
-            : {}),
-          ...((options.resumeProviderSession ?? resumeProviderSession)
-            ? {
-                resumeProviderSession: options.resumeProviderSession ?? resumeProviderSession
-              }
-            : {}),
-          ...((options.launchToken ?? launchToken)
-            ? { launchToken: options.launchToken ?? launchToken }
-            : {}),
-          ...((options.launchAgent ?? launchAgent)
-            ? { launchAgent: options.launchAgent ?? launchAgent }
-            : {}),
-          ...((options.startupCommandDelivery ?? startupCommandDelivery)
-            ? { startupCommandDelivery: options.startupCommandDelivery ?? startupCommandDelivery }
-            : {}),
-          ...(connectionId ? { connectionId } : {}),
-          ...(admittedSessionId ? { sessionId: admittedSessionId } : {}),
-          // Why: hidden-at-spawn mark must reach main before the PTY's first byte — ride the spawn IPC, not the visibility sync (terminal-query-authority.md).
-          ...(options.initiallyHidden ? { initiallyHidden: true } : {}),
-          worktreeId,
-          ...(tabId ? { tabId } : {}),
-          ...(leafId ? { leafId } : {}),
-          ...(shellOverride ? { shellOverride } : {}),
-          ...(projectRuntime ? { projectRuntime } : {}),
-          ...(terminalColorQueryReplies ? { terminalColorQueryReplies } : {}),
-          ...(telemetry ? { telemetry } : {})
-        })
+        const ensured =
+          shouldUseHostAuthority && worktreeId && providerSessionToResume
+            ? await callRuntimeRpc<RuntimeEnsureAgentSessionResult>(
+                { kind: 'local' },
+                'terminal.ensureAgentSession',
+                {
+                  kind: 'explicit',
+                  worktree: toRuntimeTerminalWorktreeSelector(worktreeId),
+                  agent: launchAgentToSend,
+                  providerSession: providerSessionToResume,
+                  ...(launchConfigToSend?.ompResumeFilePath
+                    ? { ompResumeFilePath: launchConfigToSend.ompResumeFilePath }
+                    : {}),
+                  ...(agentArgsOverride !== undefined ? { agentArgs: agentArgsOverride } : {}),
+                  ...(agentLaunchPreferences ? { launchPreferences: agentLaunchPreferences } : {}),
+                  placement: { tabId, leafId },
+                  presentation: 'background'
+                }
+              )
+            : null
+        const result = ensured
+          ? {
+              id: ensured.terminal.ptyId ?? '',
+              isReattach: ensured.disposition === 'adopted',
+              launchAgent: launchAgentToSend,
+              ...(launchConfigToSend ? { launchConfig: launchConfigToSend } : {})
+            }
+          : await window.api.pty.spawn({
+              cols: options.cols ?? 80,
+              rows: options.rows ?? 24,
+              cwd,
+              ...(shouldSendLocalCwdFallback ? { cwdFallback } : {}),
+              env: options.env ?? env,
+              ...((options.envToDelete ?? envToDelete)
+                ? { envToDelete: options.envToDelete ?? envToDelete }
+                : {}),
+              command: options.command ?? command,
+              ...((options.commandDelivery ?? commandDelivery)
+                ? { commandDelivery: options.commandDelivery ?? commandDelivery }
+                : {}),
+              ...(launchConfigToSend ? { launchConfig: launchConfigToSend } : {}),
+              ...(providerSessionToResume
+                ? { resumeProviderSession: providerSessionToResume }
+                : {}),
+              ...((options.launchToken ?? launchToken)
+                ? { launchToken: options.launchToken ?? launchToken }
+                : {}),
+              ...(launchAgentToSend ? { launchAgent: launchAgentToSend } : {}),
+              ...((options.startupCommandDelivery ?? startupCommandDelivery)
+                ? {
+                    startupCommandDelivery: options.startupCommandDelivery ?? startupCommandDelivery
+                  }
+                : {}),
+              ...(connectionId ? { connectionId } : {}),
+              ...(admittedSessionId ? { sessionId: admittedSessionId } : {}),
+              // Why: hidden-at-spawn mark must reach main before the PTY's first byte — ride the spawn IPC, not the visibility sync (terminal-query-authority.md).
+              ...(options.initiallyHidden ? { initiallyHidden: true } : {}),
+              worktreeId,
+              ...(tabId ? { tabId } : {}),
+              ...(leafId ? { leafId } : {}),
+              ...(shellOverride ? { shellOverride } : {}),
+              ...(projectRuntime ? { projectRuntime } : {}),
+              ...(terminalColorQueryReplies ? { terminalColorQueryReplies } : {}),
+              ...(telemetry ? { telemetry } : {})
+            })
+        if (!result.id) {
+          throw new Error('terminal_pane_owner_unknown')
+        }
         const spawnResult = result as PtyConnectResult & { isReattach?: boolean }
         const resultLaunchAgent = isTuiAgent(spawnResult.launchAgent)
           ? spawnResult.launchAgent
@@ -970,6 +1013,9 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
           }
         } else {
           storedCallbacks.onError?.(msg)
+        }
+        if (shouldUseHostAuthority) {
+          onProviderSessionResumeFailure?.()
         }
         return undefined
       }

@@ -5,6 +5,7 @@ import {
   GitCompare,
   Globe,
   Loader2,
+  MessagesSquare,
   Search,
   Smartphone,
   TerminalSquare
@@ -155,6 +156,8 @@ function getActionPresentation(option: ActiveOption): {
         <FileText className="size-3.5 shrink-0" aria-hidden="true" />
       ) : option.option.kind === 'new-simulator' || option.option.kind === 'go-to-simulator' ? (
         <Smartphone className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : option.option.kind === 'rooms' ? (
+        <MessagesSquare className="size-3.5 shrink-0" aria-hidden="true" />
       ) : (
         <TerminalSquare className="size-3.5 shrink-0" aria-hidden="true" />
       )

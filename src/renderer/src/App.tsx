@@ -570,6 +570,7 @@ function App(): React.JSX.Element {
     activeWorktreeId !== null ||
     backgroundTerminalMountRequested ||
     hasMountedTerminalWorkbenchRef.current
+  const [titlebarTabsTarget, setTitlebarTabsTarget] = useState<HTMLDivElement | null>(null)
   // Why: visible worktree creation owns its faux tab strip start to finish; keep the previous workspace mounted for retention without real chrome.
   const creationLayoutActive = shouldShowWorktreeCreationSurface({
     activeView,
@@ -2218,6 +2219,7 @@ function App(): React.JSX.Element {
       ) : creationLayoutActive ? null : (
         <div
           id="titlebar-tabs"
+          ref={setTitlebarTabsTarget}
           className={`flex flex-1 min-w-0 self-stretch${!workspaceChromeActive ? ' invisible pointer-events-none' : ''}`}
         />
       )}
@@ -2404,7 +2406,7 @@ function App(): React.JSX.Element {
                                     'Terminal, browser, or editor rendering failed in this workspace. Retry to remount it.'
                                   )}
                                 >
-                                  <Terminal />
+                                  <Terminal titlebarTabsTarget={titlebarTabsTarget} />
                                 </RecoverableRenderErrorBoundary>
                               </Suspense>
                             </div>

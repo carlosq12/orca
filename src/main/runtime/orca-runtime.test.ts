@@ -80,6 +80,7 @@ import {
 import type { TerminalSideEffectBatch } from '../../shared/terminal-side-effect-facts'
 import type { RuntimeClientEvent } from '../../shared/runtime-client-events'
 import type { SleepingAgentSessionRecord } from '../../shared/agent-session-resume'
+import type { AiVaultSession } from '../../shared/ai-vault-types'
 import {
   TERMINAL_INPUT_CHUNK_MAX_BYTES,
   TERMINAL_INPUT_MAX_BYTES,
@@ -91,6 +92,7 @@ import {
   AGENT_PROMPT_BRACKETED_PASTE_START,
   buildAgentPromptPasteBytes
 } from '../../shared/agent-prompt-injection'
+import { AGENT_TUI_CLEAR_INPUT_MAX } from '../../shared/agent-tui-input-clear'
 import { CLIPBOARD_TEXT_MEASURE_YIELD_CODE_UNITS } from '../../shared/clipboard-text'
 import { projectHostSetupProjectionFromRepos } from '../../shared/project-host-setup-projection'
 import {
@@ -11694,7 +11696,6 @@ describe('OrcaRuntimeService', () => {
       123
     )
     const [terminal] = (await runtime.listTerminals()).terminals
-
     await expect(runtime.getTerminalAgentStatus(terminal.handle)).resolves.toEqual({
       handle: terminal.handle,
       isRunningAgent: true,
@@ -11705,6 +11706,123 @@ describe('OrcaRuntimeService', () => {
     ).resolves.toMatchObject({
       satisfied: false,
       blockedReason: 'codex-interactive-prompt'
+    })
+  })
+
+  it('reports no agent when permission text lingers over a foreground shell (opt-in)', async () => {
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      spawn: vi.fn().mockResolvedValue({ id: 'pty-1' }),
+      write: () => true,
+      kill: () => true,
+      // The agent died; its modal text stays in the buffer while the shell owns the PTY.
+      getForegroundProcess: async () => 'zsh'
+    })
+    const leafId = '11111111-1111-4111-8111-111111111111'
+    runtime.attachWindow(1)
+    runtime.syncWindowGraph(1, {
+      tabs: [
+        {
+          tabId: 'tab-1',
+          worktreeId: TEST_WORKTREE_ID,
+          title: 'repo terminal',
+          activeLeafId: leafId,
+          layout: null
+        }
+      ],
+      leaves: [
+        {
+          tabId: 'tab-1',
+          worktreeId: TEST_WORKTREE_ID,
+          leafId,
+          paneRuntimeId: 1,
+          ptyId: 'pty-1'
+        }
+      ]
+    })
+    runtime.onPtyData('pty-1', 'Hooks need review. Press enter to confirm\n', 123)
+
+    const [terminal] = (await runtime.listTerminals()).terminals
+
+    await expect(
+      runtime.getTerminalAgentStatus(terminal.handle, { confirmForeground: true })
+    ).resolves.toEqual({
+      handle: terminal.handle,
+      isRunningAgent: false,
+      status: null
+    })
+    // Default polling keeps the historical contract: no foreground reads.
+    await expect(runtime.getTerminalAgentStatus(terminal.handle)).resolves.toEqual({
+      handle: terminal.handle,
+      isRunningAgent: true,
+      status: 'permission'
+    })
+
+    // A stale working title over a shell must not read as a live agent either.
+    runtime.onPtyData('pty-1', '\x1b]0;Codex working\x07', 456)
+    await expect(
+      runtime.getTerminalAgentStatus(terminal.handle, { confirmForeground: true })
+    ).resolves.toEqual({
+      handle: terminal.handle,
+      isRunningAgent: false,
+      status: null
+    })
+  })
+
+  it('resolves room-owned pane keys to their durable terminal handle', () => {
+    const runtime = new OrcaRuntimeService(store)
+    // Room harnesses outlive their renderer panes; without this fallback their
+    // hook statuses lose runtime attribution and vanish from the sidebar.
+    runtime.setRoomService({
+      close: () => {},
+      participantForPane: (paneKey: string) =>
+        paneKey === 'room-tab:room-leaf' ? { terminalHandle: 'term-room' } : null
+    } as never)
+    expect(runtime.getAgentStatusTerminalHandleForPaneKey('room-tab:room-leaf')).toBe('term-room')
+    expect(runtime.getAgentStatusTerminalHandleForPaneKey('other-tab:leaf')).toBeUndefined()
+  })
+
+  it('treats an opaque non-shell foreground as a live agent for room checks', async () => {
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      spawn: vi.fn().mockResolvedValue({ id: 'pty-1' }),
+      write: () => true,
+      kill: () => true,
+      // Claude reports its bare version string as the process title.
+      getForegroundProcess: async () => '2.1.221'
+    })
+    const leafId = '11111111-1111-4111-8111-111111111111'
+    runtime.attachWindow(1)
+    runtime.syncWindowGraph(1, {
+      tabs: [
+        {
+          tabId: 'tab-1',
+          worktreeId: TEST_WORKTREE_ID,
+          title: 'repo terminal',
+          activeLeafId: leafId,
+          layout: null
+        }
+      ],
+      leaves: [
+        {
+          tabId: 'tab-1',
+          worktreeId: TEST_WORKTREE_ID,
+          leafId,
+          paneRuntimeId: 1,
+          ptyId: 'pty-1'
+        }
+      ]
+    })
+
+    const [terminal] = (await runtime.listTerminals()).terminals
+
+    // Name-based recognition misses opaque titles and would evict a live agent.
+    await expect(
+      runtime.getTerminalAgentStatus(terminal.handle, { confirmForeground: true })
+    ).resolves.toEqual({
+      handle: terminal.handle,
+      isRunningAgent: true,
+      status: null
     })
   })
 
@@ -13519,6 +13637,113 @@ describe('OrcaRuntimeService', () => {
         command: expect.stringContaining("'--resume' '/custom/omp/project/session.jsonl'"),
         agentSessionEnsure: expect.objectContaining({
           claim: expect.objectContaining({ agent: 'omp' })
+        })
+      })
+    )
+  })
+
+  it('appends extraAgentArgs after resolved launch defaults for ensured sessions', async () => {
+    const spawn = vi.fn(async (options) => {
+      const ensure = options.agentSessionEnsure
+      expect(ensure).toBeDefined()
+      return {
+        id: 'pty-extra-args',
+        agentSessionEnsure: {
+          disposition: 'created' as const,
+          owner: {
+            claim: ensure!.claim,
+            generation: 'generation-1',
+            phase: 'live' as const,
+            ptyId: 'pty-extra-args',
+            surface: ensure!.surface
+          }
+        }
+      }
+    })
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+
+    await runtime.ensureAgentSession({
+      kind: 'explicit',
+      worktree: `id:${TEST_WORKTREE_ID}`,
+      agent: 'codex',
+      providerSession: { key: 'session_id', id: 'thread-9' },
+      extraAgentArgs: '-c notice.hide_rate_limit_model_nudge=true'
+    })
+
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: expect.stringContaining(
+          "'-c' 'notice.hide_rate_limit_model_nudge=true' 'resume' 'thread-9'"
+        )
+      })
+    )
+  })
+
+  it('claims exact local resume startup and publishes its provider session immediately', async () => {
+    const statusEvents: RuntimeTerminalAgentStatusEvent[] = []
+    const spawn = vi.fn(async (options) => {
+      const ensure = options.agentSessionEnsure!
+      return {
+        id: 'pty-ai-vault-resume',
+        agentSessionEnsure: {
+          disposition: 'created' as const,
+          owner: {
+            claim: ensure.claim,
+            generation: 'generation-1',
+            phase: 'live' as const,
+            ptyId: 'pty-ai-vault-resume',
+            surface: ensure.surface
+          }
+        }
+      }
+    })
+    const runtime = new OrcaRuntimeService(store, undefined, {
+      onTerminalAgentStatus: (event) => statusEvents.push(event)
+    })
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+    const providerSession = { key: 'session_id' as const, id: 'thread-ai-vault' }
+
+    await runtime.ensureAgentSession({
+      kind: 'explicit',
+      worktree: `id:${TEST_WORKTREE_ID}`,
+      agent: 'codex',
+      providerSession,
+      command: "CODEX_HOME='/accounts/selected' codex resume 'thread-ai-vault'",
+      env: { PROFILE: 'selected' },
+      envToDelete: ['ORCA_CODEX_HOME'],
+      launchConfig: {
+        agentCommand: 'codex',
+        agentArgs: '',
+        agentEnv: { PROFILE: 'selected' }
+      }
+    })
+
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "CODEX_HOME='/accounts/selected' codex resume 'thread-ai-vault'",
+        env: expect.objectContaining({ PROFILE: 'selected' }),
+        envToDelete: ['ORCA_CODEX_HOME'],
+        resumeProviderSession: providerSession
+      })
+    )
+    expect(statusEvents).toContainEqual(
+      expect.objectContaining({
+        providerSession,
+        payload: expect.objectContaining({
+          agentType: 'codex',
+          state: 'done',
+          sessionBoundary: true
         })
       })
     )
@@ -15918,6 +16143,122 @@ describe('OrcaRuntimeService', () => {
     })
   })
 
+  it('waits for agent input readiness after the renderer adopts a background PTY', async () => {
+    const runtime = new OrcaRuntimeService(store)
+    const getForegroundProcess = vi.fn(async () => 'login')
+    const confirmForegroundProcess = vi.fn(async () => 'login')
+    runtime.setPtyController({
+      spawn: vi.fn().mockResolvedValue({ id: 'pty-bg' }),
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess,
+      confirmForegroundProcess
+    })
+    const { handle } = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`)
+
+    runtime.attachWindow(1)
+    runtime.syncWindowGraph(1, {
+      tabs: [
+        {
+          tabId: 'tab-bg',
+          worktreeId: TEST_WORKTREE_ID,
+          title: 'Codex',
+          activeLeafId: 'pane-bg',
+          layout: null
+        }
+      ],
+      leaves: [
+        {
+          tabId: 'tab-bg',
+          worktreeId: TEST_WORKTREE_ID,
+          leafId: 'pane-bg',
+          paneRuntimeId: 1,
+          ptyId: 'pty-bg',
+          paneTitle: null
+        }
+      ]
+    })
+
+    const ready = runtime.waitForTerminalAgentInputReady(handle, 'codex')
+    runtime.onPtyData('pty-bg', '\x1b[?2004h›', Date.now())
+
+    await expect(ready).resolves.toBe(true)
+    expect(getForegroundProcess).not.toHaveBeenCalled()
+    expect(confirmForegroundProcess).not.toHaveBeenCalled()
+  })
+
+  it('keeps waiting for a slow room agent composer past the draft-paste deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const runtime = new OrcaRuntimeService(store)
+      runtime.setPtyController({
+        spawn: vi.fn().mockResolvedValue({ id: 'pty-bg' }),
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess: async () => 'codex'
+      })
+      const { handle } = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`)
+      const ready = runtime.waitForTerminalAgentInputReady(handle, 'codex')
+      let settled = false
+      void ready.finally(() => {
+        settled = true
+      })
+
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(settled).toBe(false)
+
+      runtime.onPtyData('pty-bg', '\x1b[?2004h›', Date.now())
+      await expect(ready).resolves.toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for a background leaf to bind its PTY before checking agent input', async () => {
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => 'codex'
+    })
+    const syncGraph = (ptyId: string | null): void => {
+      runtime.syncWindowGraph(1, {
+        tabs: [
+          {
+            tabId: 'tab-bg',
+            worktreeId: TEST_WORKTREE_ID,
+            title: 'Codex',
+            activeLeafId: 'pane-bg',
+            layout: null
+          }
+        ],
+        leaves: [
+          {
+            tabId: 'tab-bg',
+            worktreeId: TEST_WORKTREE_ID,
+            leafId: 'pane-bg',
+            paneRuntimeId: 1,
+            ptyId,
+            paneTitle: null
+          }
+        ]
+      })
+    }
+
+    runtime.attachWindow(1)
+    syncGraph(null)
+    const terminal = (await runtime.listTerminals()).terminals.find(
+      (candidate) => candidate.tabId === 'tab-bg'
+    )
+    expect(terminal).toBeDefined()
+
+    const ready = runtime.waitForTerminalAgentInputReady(terminal!.handle, 'codex')
+    syncGraph('pty-bg')
+    runtime.onPtyData('pty-bg', '\x1b[?2004h›', Date.now())
+
+    await expect(ready).resolves.toBe(true)
+  })
+
   it('does not treat a Codex launch title as tui-idle readiness', async () => {
     vi.useFakeTimers()
     try {
@@ -16747,6 +17088,74 @@ describe('OrcaRuntimeService', () => {
       await vi.advanceTimersByTimeAsync(1)
       await sendPromise
       expect(writes.filter((data) => data === '\r')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears stale TUI input before an automated agent prompt', async () => {
+    vi.useFakeTimers()
+    try {
+      const writes: string[] = []
+      const runtime = new OrcaRuntimeService(store)
+      runtime.setPtyController({
+        spawn: vi.fn().mockResolvedValue({ id: 'pty-bg' }),
+        write: (_ptyId, data) => {
+          writes.push(data)
+          return true
+        },
+        kill: () => true,
+        getForegroundProcess: async () => null
+      })
+      const { handle } = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`)
+
+      const sendPromise = runtime.sendTerminalAgentPrompt(handle, 'room prompt', {
+        clearInput: true
+      })
+      await vi.runAllTimersAsync()
+      await sendPromise
+
+      expect(writes).toEqual([
+        AGENT_TUI_CLEAR_INPUT_MAX,
+        buildAgentPromptPasteBytes('room prompt'),
+        '\r'
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pastes image attachments before the automated prompt', async () => {
+    vi.useFakeTimers()
+    try {
+      const writes: string[] = []
+      const runtime = new OrcaRuntimeService(store)
+      runtime.setPtyController({
+        spawn: vi.fn().mockResolvedValue({ id: 'pty-bg' }),
+        write: (_ptyId, data) => {
+          writes.push(data)
+          return true
+        },
+        kill: () => true,
+        getForegroundProcess: async () => null
+      })
+      const { handle } = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`)
+
+      const sendPromise = runtime.sendTerminalAgentPrompt(handle, 'room prompt', {
+        clearInput: true,
+        imagePaths: ['/room/one.png', '/room/two.jpg']
+      })
+      await vi.runAllTimersAsync()
+      const result = await sendPromise
+
+      expect(writes).toEqual([
+        AGENT_TUI_CLEAR_INPUT_MAX,
+        buildAgentPromptPasteBytes('/room/one.png'),
+        buildAgentPromptPasteBytes('/room/two.jpg'),
+        buildAgentPromptPasteBytes('room prompt'),
+        '\r'
+      ])
+      expect(result.bytesWritten).toBe(Buffer.byteLength(writes.slice(1).join(''), 'utf8'))
     } finally {
       vi.useRealTimers()
     }
@@ -40777,6 +41186,72 @@ describe('OrcaRuntimeService', () => {
 
     expect(setWorktreeMeta).toHaveBeenCalledTimes(2)
     expect(events).toEqual([{ type: 'worktreesChanged', repoId: TEST_REPO_ID }])
+  })
+
+  it('notifyReposChangedForRemoteClients invalidates a catalog cached before repo import', async () => {
+    let repos = store.getRepos().slice(0, 0)
+    const runtime = new OrcaRuntimeService({
+      ...store,
+      getRepos: () => repos,
+      getRepo: (id: string) => repos.find((repo) => repo.id === id)
+    } as never)
+    await expect(runtime.listManagedWorktrees()).resolves.toMatchObject({ worktrees: [] })
+
+    repos = store.getRepos()
+    vi.mocked(listWorktrees).mockResolvedValue([makeWorktreeInfo(TEST_WORKTREE_PATH)])
+    runtime.notifyReposChangedForRemoteClients()
+
+    await expect(runtime.listManagedWorktrees()).resolves.toMatchObject({
+      worktrees: [expect.objectContaining({ path: TEST_WORKTREE_PATH })]
+    })
+  })
+
+  it('resolves only resumable local history belonging to the selected worktree and harness', async () => {
+    const runtime = createRuntime()
+    const history: AiVaultSession = {
+      id: 'local:codex:history-1:/tmp/history-1.jsonl',
+      executionHostId: 'local',
+      agent: 'codex',
+      sessionId: 'history-1',
+      title: 'Historical session',
+      cwd: TEST_WORKTREE_PATH,
+      branch: null,
+      model: 'gpt-5',
+      filePath: '/tmp/history-1.jsonl',
+      codexHome: null,
+      createdAt: null,
+      updatedAt: null,
+      modifiedAt: '2026-08-04T00:00:00.000Z',
+      messageCount: 2,
+      totalTokens: 100,
+      previewMessages: [{ role: 'user', text: 'Continue this work', timestamp: null }],
+      queuedMessageCount: 0,
+      subagentTranscriptCount: 0,
+      resumeCommand: 'codex resume history-1',
+      subagent: null
+    }
+    const list = vi.spyOn(runtime, 'listAiVaultSessions')
+    list.mockResolvedValue({ sessions: [history], issues: [], scannedAt: history.modifiedAt })
+
+    await expect(
+      runtime.resolveRoomHistoricalSession(TEST_WORKTREE_ID, 'codex', history.id)
+    ).resolves.toEqual({
+      key: 'session_id',
+      id: history.sessionId,
+      transcriptPath: history.filePath
+    })
+    expect(list).toHaveBeenCalledWith({ unlimited: true, scopePaths: [TEST_WORKTREE_PATH] })
+
+    for (const invalid of [
+      { ...history, cwd: '/tmp/another-worktree' },
+      { ...history, agent: 'claude' as const },
+      { ...history, messageCount: 0, previewMessages: [] }
+    ]) {
+      list.mockResolvedValueOnce({ sessions: [invalid], issues: [], scannedAt: history.modifiedAt })
+      await expect(
+        runtime.resolveRoomHistoricalSession(TEST_WORKTREE_ID, 'codex', history.id)
+      ).rejects.toThrow('room_historical_session_not_found')
+    }
   })
 
   it('worktree scan cache: folder metadata invalidation preserves raw scans', async () => {

@@ -24,14 +24,13 @@ import { TaskResumeState } from './task-resume-state-schema'
 import { WorkspaceCleanup } from './workspace-cleanup-ui-schema'
 import { omitUndefinedValues, tolerateUnknownValues } from './ui-update-value-tolerance'
 
-const NullableString = z.string().nullable()
-const StringArray = z.array(z.string())
+const NullableString = z.string().nullable(),
+  StringArray = z.array(z.string())
 const TaskProviderParam = z.custom<TaskProvider>(isTaskProvider, {
   message: 'Unknown task provider'
 })
 const FeatureTipIds = z.array(z.custom(isFeatureTipId, { message: 'Unknown feature tip id' }))
 const UnknownRecord = z.record(z.string(), z.unknown())
-const UnknownRecordArray = z.array(UnknownRecord)
 type StaticRightSidebarTab = (typeof STATIC_RIGHT_SIDEBAR_TABS)[number]
 // Derived from the shared union so a new card property cannot drift out of the
 // client schema — it previously omitted 'cli' and rejected the whole payload.
@@ -171,6 +170,7 @@ const TopLevelViewSchema = z.enum([
   'tasks',
   'activity',
   'automations',
+  'rooms',
   'space',
   'artifacts',
   'mobile'
@@ -179,7 +179,9 @@ const UiUpdateFields = z
   .object({
     lastActiveRepoId: NullableString.optional(),
     lastActiveWorktreeId: NullableString.optional(),
-    // Why: sync hydration ignores this persisted startup view, so paired windows stay put.
+    // Why: App.tsx persists this on every top-level view switch (#9002). Desktop
+    // hydration ignores it on 'sync' broadcasts, so accepting it cannot yank a
+    // paired window's current view — it only restores the view on next startup.
     activeView: TopLevelViewSchema.optional(),
     sidebarWidth: z.number().finite().optional(),
     rightSidebarOpen: z.boolean().optional(),
@@ -276,11 +278,11 @@ const UiUpdateFields = z
     usageEmptyStateDismissed: z.boolean().optional(),
     petVisible: z.boolean().optional(),
     petId: z.string().optional(),
-    customPets: UnknownRecordArray.optional(),
+    customPets: z.array(UnknownRecord).optional(),
     petSize: z.number().finite().optional(),
     sidekickVisible: z.boolean().optional(),
     sidekickId: z.string().optional(),
-    customSidekicks: UnknownRecordArray.optional(),
+    customSidekicks: z.array(UnknownRecord).optional(),
     sidekickSize: z.number().finite().optional(),
     taskResumeState: TaskResumeState.optional(),
     workspaceCleanup: WorkspaceCleanup.optional(),

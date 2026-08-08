@@ -12,6 +12,10 @@ import {
   migrateMobilePairingDataToCanonicalUserDataPath
 } from './persistence'
 import { initSessionParseCachePersistence } from './ai-vault/session-parse-cache-persistence'
+import {
+  ingestAgentSessionCompactionHook,
+  ingestAgentSessionStatusLine
+} from './native-chat/session-context-reader'
 import { ensureActiveOrcaProfile, initOrcaProfilePaths } from './orca-profiles/profile-index-store'
 import { getOrcaCloudAuthConfig } from './orca-profiles/profile-cloud-auth-config'
 import { getProfileUserDataPath } from './orca-profiles/profile-storage-paths'
@@ -2304,6 +2308,11 @@ void app.whenReady().then(async () => {
   // would keep the pane's last projection until an unrelated PTY touch came along.
   const hookStatusChangedSessionTabs = createHookStatusSessionTabsInvalidator()
   const unsubscribeHookStatusSessionTabs = agentHookServer.subscribeEnrichedStatus((enriched) => {
+    ingestAgentSessionCompactionHook({
+      ...enriched,
+      model: enriched.payload.model
+    })
+    runtime?.ingestRoomAgentStatus(enriched)
     if (hookStatusChangedSessionTabs(enriched)) {
       runtime?.touchMobileSessionTabsForPane(enriched.paneKey, enriched.worktreeId ?? null)
     }
@@ -2426,7 +2435,11 @@ void app.whenReady().then(async () => {
   )
   // Why: live Claude sessions stream usage windows through their statusLine command; feeding them here avoids OAuth usage-endpoint polling (and its 429s).
   agentHookServer.setClaudeStatusLineListener((event) => {
-    rateLimits?.ingestLiveClaudeRateLimits(event)
+    ingestAgentSessionStatusLine(event)
+    if ((event.agent ?? 'claude') === 'claude') {
+      rateLimits?.ingestLiveClaudeRateLimits(event)
+    }
+    runtime?.ingestRoomClaudeStatusLine(event)
   })
   rateLimits.setOpenCodeGoConfigResolver(() => {
     const settings = store!.getSettings()
@@ -2557,6 +2570,10 @@ void app.whenReady().then(async () => {
   })
   runtime = runtimeService
   runtimeService.prepareLegacyWorkerTerminalRecovery()
+  // Rooms own agent lifecycles beyond any open UI: recovery of pending
+  // deliveries and idle-agent hibernation must run from app start, not from
+  // the first time a room happens to be opened.
+  runtimeService.getRoomService()
   publishProviderSessionChanges(agentHookServer.getProviderSessionIdentities())
   browserManager.setBrowserGuestStateChangedListener((worktreeId) => {
     runtimeService.notifyMobileSessionTabsChanged(worktreeId)
@@ -3233,6 +3250,7 @@ app.on('will-quit', (e) => {
   const codexBackfillRecoveryShutdown = stopCodexStateDbBackfillRecoveries()
   pluginService = null
   setUnreadDockBadgeCount(0)
+  runtime?.closeRoomService()
   agentHookServer.stop()
   // Why: cancels relay restart/reinstall timers and kills wsl.exe children deterministically, not via stdio-pipe teardown.
   wslHookRelayManager.disposeAll()

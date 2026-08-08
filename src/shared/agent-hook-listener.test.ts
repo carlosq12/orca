@@ -201,7 +201,8 @@ describe('shared agent-hook-listener', () => {
         agent: 'openclaude',
         payload: { hook_event_name: 'UserPromptSubmit', prompt: 'hello' }
       },
-      'production'
+      'production',
+      { allowUnanchoredPreCompact: true }
     )
 
     expect(event?.hookEventName).toBe('UserPromptSubmit')

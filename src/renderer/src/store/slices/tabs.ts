@@ -416,6 +416,9 @@ function collapseGroupLayout(
 }
 
 function toVisibleTabType(contentType: TabContentType): WorkspaceVisibleTabType {
+  if (contentType === 'room') {
+    return 'terminal'
+  }
   if (contentType === 'browser' || contentType === 'terminal' || contentType === 'simulator') {
     return contentType
   }
@@ -703,6 +706,9 @@ export function projectWorktreeTabModelReconciliation(
   )
 
   const isRenderableTab = (tab: Tab): boolean => {
+    if (tab.contentType === 'room') {
+      return true
+    }
     if (tab.contentType === 'terminal') {
       return liveTerminalIds.has(tab.entityId)
     }

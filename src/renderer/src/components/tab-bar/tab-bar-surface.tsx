@@ -23,6 +23,7 @@ import type { TabBarItemProjection } from './use-tab-bar-item-projection'
 import type { TabBarItem } from './tab-bar-item-model'
 import { renderTabBarItems } from './tab-bar-item-surface'
 import { renderTabBarStaticCreateMenu } from './tab-bar-static-create-menu'
+import { RoomSelectorDialog } from '../rooms/RoomSelectorDialog'
 
 export function renderTabBarSurface({
   props,
@@ -63,11 +64,17 @@ export function renderTabBarSurface({
     newBrowserShortcut,
     newSimulatorShortcut,
     newFileShortcut,
-    openMarkdownShortcut
+    openMarkdownShortcut,
+    roomProjectId,
+    activeGroupTabId,
+    runtimeTarget,
+    unifiedTabs
   } = runtime
   const {
     newTabMenuOpen,
     setNewTabMenuOpen,
+    roomSelectorOpen,
+    setRoomSelectorOpen,
     setCreateMenuQuery,
     createMenuOptions,
     windowsShellEntries,
@@ -107,7 +114,8 @@ export function renderTabBarSurface({
     newSimulatorShortcut,
     newFileShortcut,
     openMarkdownShortcut,
-    queueNewActiveTerminalFocusAfterNewTabMenuClose
+    queueNewActiveTerminalFocusAfterNewTabMenuClose,
+    onOpenRooms: () => setRoomSelectorOpen(true)
   })
 
   return (
@@ -255,6 +263,20 @@ export function renderTabBarSurface({
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+      {!terminalOnly && roomSelectorOpen ? (
+        <RoomSelectorDialog
+          activeRoomId={
+            unifiedTabs.find((tab) => tab.id === activeGroupTabId && tab.contentType === 'room')
+              ?.entityId ?? null
+          }
+          groupId={resolvedGroupId}
+          open={roomSelectorOpen}
+          onOpenChange={setRoomSelectorOpen}
+          projectId={roomProjectId}
+          target={runtimeTarget}
+          worktreeId={worktreeId}
+        />
+      ) : null}
     </div>
   )
 }

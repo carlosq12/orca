@@ -4460,6 +4460,7 @@ export function registerPtyHandlers(
             args.sessionId ? getAppPtyId(args.connectionId, args.sessionId) : undefined
           ])
         : new Map<string, CodexPaneHomeRoute | null>()
+      const resumeProviderSession = normalizeAgentProviderSession(args.resumeProviderSession)
       const startupPromise = getLocalPtyStartupPromise(args.connectionId)
       if (startupPromise) {
         await startupPromise
@@ -4569,7 +4570,7 @@ export function registerPtyHandlers(
         : prepareCodexResumeHome({
             connectionId: args.connectionId,
             launchAgent: args.launchAgent,
-            providerSession: args.resumeProviderSession,
+            providerSession: resumeProviderSession ?? undefined,
             target: codexSelectionTarget,
             launchEnv: args.env,
             workspacePath: cwd
@@ -5183,7 +5184,8 @@ export function registerPtyHandlers(
           runtime?.registerPty(result.id, owner.surface.worktreeId, args.connectionId ?? null, {
             tabId: owner.surface.tabId,
             leafId: owner.surface.leafId,
-            ...(result.incarnationId ? { incarnationId: result.incarnationId } : {})
+            ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
+            providerSession: resumeProviderSession
           })
           if (!args.connectionId) {
             options?.onCodexHomePtySpawned?.({
@@ -5309,7 +5311,8 @@ export function registerPtyHandlers(
               ? {
                   tabId: args.tabId,
                   leafId: metadataLeafId,
-                  ...(result.incarnationId ? { incarnationId: result.incarnationId } : {})
+                  ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
+                  providerSession: resumeProviderSession
                 }
               : undefined,
             !args.connectionId
@@ -5939,6 +5942,7 @@ export function registerPtyHandlers(
           ])
         : new Map<string, CodexPaneHomeRoute | null>()
       const spawnTiming = createPtySpawnTiming()
+      const resumeProviderSession = normalizeAgentProviderSession(args.resumeProviderSession)
       const startupPromise = getLocalPtyStartupPromise(args.connectionId)
       if (startupPromise) {
         await startupPromise
@@ -6295,7 +6299,7 @@ export function registerPtyHandlers(
           : prepareCodexResumeHome({
               connectionId: args.connectionId,
               launchAgent: args.launchAgent,
-              providerSession: args.resumeProviderSession,
+              providerSession: resumeProviderSession ?? undefined,
               target: codexSelectionTarget,
               launchEnv: baseEnv,
               workspacePath: cwd
@@ -6919,6 +6923,7 @@ export function registerPtyHandlers(
                   tabId: args.tabId,
                   leafId: metadataLeafId,
                   ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
+                  providerSession: resumeProviderSession,
                   ...(agentLaunchAuthority ? { agentLaunchAuthority } : {})
                 }
               : undefined,

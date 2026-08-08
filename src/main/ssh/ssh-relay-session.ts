@@ -1501,6 +1501,7 @@ export class SshRelaySession {
         providerPromptId?: unknown
         compactTrigger?: unknown
         toolUseId?: unknown
+        toolActivity?: unknown
         toolAgentId?: unknown
         toolAgentType?: unknown
         isReplay?: unknown
@@ -1533,6 +1534,7 @@ export class SshRelaySession {
           providerPromptId: envelope.providerPromptId,
           compactTrigger: envelope.compactTrigger,
           toolUseId: typeof envelope.toolUseId === 'string' ? envelope.toolUseId : undefined,
+          toolActivity: envelope.toolActivity,
           toolAgentId: typeof envelope.toolAgentId === 'string' ? envelope.toolAgentId : undefined,
           toolAgentType:
             typeof envelope.toolAgentType === 'string' ? envelope.toolAgentType : undefined,

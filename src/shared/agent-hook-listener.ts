@@ -387,7 +387,6 @@ export function canAcceptClaudeCompactTransition(
   if (
     incoming.source !== 'claude' ||
     incoming.compactTrigger === undefined ||
-    incoming.providerPromptId === undefined ||
     (incoming.hookEventName !== 'PreCompact' && incoming.hookEventName !== 'PostCompact')
   ) {
     return false
@@ -397,6 +396,10 @@ export function canAcceptClaudeCompactTransition(
   }
   if (incoming.hookEventName === 'PostCompact' && options.allowUnanchoredPostCompact) {
     return true
+  }
+  // Anchored flows require a providerPromptId to correlate with the previous event.
+  if (incoming.providerPromptId === undefined) {
+    return false
   }
   if (
     previous?.source !== 'claude' ||
@@ -3580,14 +3583,13 @@ export function markCodexLeadTurnInterrupted(state: HookListenerState, paneKey: 
 function codexLeadStateForHookEvent(
   eventName: string | undefined
 ): CodexLeadTurnState['state'] | undefined {
-  if (eventName === 'Stop') {
+  if (eventName === 'Stop' || eventName === 'SessionStart') {
     return 'done'
   }
   if (eventName === 'PermissionRequest') {
     return 'waiting'
   }
   if (
-    eventName === 'SessionStart' ||
     eventName === 'UserPromptSubmit' ||
     eventName === 'PreToolUse' ||
     eventName === 'PostToolUse'
@@ -3646,6 +3648,7 @@ export function reconcileRemoteCodexState(
     ...payload,
     state: codexRosterEffectiveState(roster, lead.state),
     model: lead.model ?? payload.model,
+    ...(eventName === 'SessionStart' && !agentId ? { sessionBoundary: true } : {}),
     subagents: codexRosterToSnapshots(roster)
   }
 }
@@ -3656,7 +3659,11 @@ function buildCodexStatusPayload(
   promptText: string,
   paneKey: string,
   hookPayload: Record<string, unknown>,
-  options: { stateName: 'working' | 'waiting' | 'done'; updateLead: boolean }
+  options: {
+    stateName: 'working' | 'waiting' | 'done'
+    updateLead: boolean
+    sessionBoundary?: boolean
+  }
 ): ParsedAgentStatusPayload | null {
   const snapshot = options.updateLead
     ? resolveToolState(state, paneKey, extractToolFields('codex', eventName, hookPayload), {
@@ -3676,6 +3683,7 @@ function buildCodexStatusPayload(
     toolInput: snapshot.toolInput,
     interactivePrompt: snapshot.interactivePrompt,
     lastAssistantMessage: snapshot.lastAssistantMessage,
+    sessionBoundary: options.sessionBoundary,
     subagents: codexRosterToSnapshots(state.codexSubagentRosterByPaneKey.get(paneKey))
   })
 }
@@ -3736,12 +3744,15 @@ function normalizeCodexEvent(
     return normalizeCodexSubagentLifecycleEvent(state, eventName, paneKey, hookPayload)
   }
 
+  const agentId = readString(hookPayload, 'agent_id')
+  const rootSessionStart = eventName === 'SessionStart' && !agentId
+
   // Why: Codex's request_user_input (0.145+) is auto-allowed, so it fires PreToolUse while blocked on a human answer; map to waiting like grok's ask_user_question.
   const isUserInputPreTool =
     eventName === 'PreToolUse' &&
     isAskUserQuestionTool(readString(hookPayload, 'tool_name') ?? readString(hookPayload, 'name'))
   const stateName =
-    eventName === 'SessionStart' ||
+    (eventName === 'SessionStart' && !rootSessionStart) ||
     eventName === 'UserPromptSubmit' ||
     eventName === 'PreCompact' ||
     (eventName === 'PreToolUse' && !isUserInputPreTool) ||
@@ -3749,14 +3760,13 @@ function normalizeCodexEvent(
       ? 'working'
       : eventName === 'PermissionRequest' || isUserInputPreTool
         ? 'waiting'
-        : eventName === 'Stop' || eventName === 'PostCompact'
+        : rootSessionStart || eventName === 'Stop' || eventName === 'PostCompact'
           ? 'done'
           : null
   if (!stateName) {
     return null
   }
 
-  const agentId = readString(hookPayload, 'agent_id')
   if (agentId) {
     upsertCodexSubagent(
       getOrCreateCodexSubagentRoster(state, paneKey),
@@ -3801,7 +3811,8 @@ function normalizeCodexEvent(
   )
   return buildCodexStatusPayload(state, eventName, promptText, paneKey, hookPayload, {
     stateName: effectiveState,
-    updateLead: true
+    updateLead: true,
+    sessionBoundary: rootSessionStart
   })
 }
 

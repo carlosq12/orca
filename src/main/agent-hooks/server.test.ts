@@ -148,6 +148,23 @@ describe('AgentHookServer listener replay', () => {
     })
   })
 
+  it('reconciles a remote Codex SessionStart as an idle boundary', () => {
+    const server = new AgentHookServer()
+    server.ingestRemote(
+      {
+        paneKey: PANE,
+        hookEventName: 'SessionStart',
+        payload: { state: 'working', prompt: '', agentType: 'codex' }
+      },
+      'conn-1'
+    )
+
+    expect(server.getStatusSnapshot()[0]).toMatchObject({
+      state: 'done',
+      sessionBoundary: true
+    })
+  })
+
   it('does not carry a remote Codex roster across connection cleanup', () => {
     const server = new AgentHookServer()
     const child = (id: string) => ({
@@ -5136,7 +5153,7 @@ describe('Codex hook normalization', () => {
       buildBody({ hook_event_name: 'SessionStart' }),
       'production'
     )
-    expect(result?.payload.state).toBe('working')
+    expect(result?.payload).toMatchObject({ state: 'done', sessionBoundary: true })
     expect(result?.payload.lastAssistantMessage).toBeUndefined()
   })
 
@@ -5154,7 +5171,7 @@ describe('Codex hook normalization', () => {
       buildBody({ hook_event_name: 'SessionStart' }),
       'production'
     )
-    expect(result?.payload.state).toBe('working')
+    expect(result?.payload).toMatchObject({ state: 'done', sessionBoundary: true })
     expect(result?.payload.prompt).toBe('')
   })
 })

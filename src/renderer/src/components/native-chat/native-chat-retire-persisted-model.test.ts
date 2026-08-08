@@ -7,7 +7,8 @@ import type { PersistedNativeChatSessionOptions } from '../../../../shared/nativ
 import {
   clearNativeChatModelEnrichmentForTests,
   ensureNativeChatModelEnrichment,
-  readNativeChatEnrichedModels
+  readNativeChatEnrichedModels,
+  type NativeChatModelEnrichment
 } from './native-chat-session-option-enrichment'
 
 const mocks = vi.hoisted(() => ({
@@ -34,7 +35,9 @@ const { retirePersistedModelMissingFromDiscovery, useNativeChatSessionOptions } 
   await import('./use-native-chat-session-options')
 
 const models = (...ids: string[]): CatalogModel[] =>
-  ids.map((id) => ({ id, label: id, options: [] }))
+  ids.map((id): CatalogModel => ({ id, label: id, options: [] }))
+
+const enrichment = (...ids: string[]): NativeChatModelEnrichment => ({ models: models(...ids) })
 
 function persist(options: PersistedNativeChatSessionOptions): void {
   mocks.storeState.settings = { nativeChatSessionOptions: options }
@@ -147,7 +150,7 @@ describe('useNativeChatSessionOptions retirement on mount', () => {
     ensureNativeChatModelEnrichment({
       agent: 'grok',
       hostKey: 'local',
-      discover: async () => models('grok-4.5')
+      discover: async () => enrichment('grok-4.5')
     })
     await vi.waitFor(() => expect(readNativeChatEnrichedModels('grok', 'local')).not.toBeNull())
 

@@ -1,5 +1,5 @@
 import type { BrowserTab as BrowserTabState } from '../../../../shared/browser-workspace-types'
-import type { Tab, WorkspaceVisibleTabType } from '../../../../shared/tab-types'
+import type { Tab } from '../../../../shared/tab-types'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import { resolveTerminalTabTitle } from '../../../../shared/tab-title-resolution'
 import type { OpenFile } from '../../store/slices/editor'
@@ -40,6 +40,13 @@ export type TabBarItem =
       isPinned: boolean
       data: Tab
     }
+  | {
+      type: 'room'
+      id: string
+      unifiedTabId: string
+      isPinned: boolean
+      data: Tab
+    }
 
 export function getTabDragLabel(item: TabBarItem, generatedTitlesEnabled: boolean): string {
   if (item.type === 'terminal') {
@@ -50,6 +57,9 @@ export function getTabDragLabel(item: TabBarItem, generatedTitlesEnabled: boolea
   }
   if (item.type === 'simulator') {
     return item.data.label || 'Mobile Emulator'
+  }
+  if (item.type === 'room') {
+    return item.data.customLabel ?? item.data.label
   }
   return getEditorDisplayLabel(item.data)
 }
@@ -99,6 +109,7 @@ export function buildOrderedTabItems({
   editorFileIds,
   browserTabIds,
   simulatorTabIds,
+  roomTabIds,
   terminalMap,
   editorMap,
   browserMap,
@@ -109,6 +120,7 @@ export function buildOrderedTabItems({
   editorFileIds: string[]
   browserTabIds: string[]
   simulatorTabIds: string[]
+  roomTabIds: string[]
   terminalMap: Map<string, TerminalTab & { unifiedTabId?: string }>
   editorMap: Map<string, OpenFile & { tabId?: string }>
   browserMap: Map<string, BrowserTabState & { tabId?: string }>
@@ -119,7 +131,8 @@ export function buildOrderedTabItems({
     terminalIds,
     editorFileIds,
     browserTabIds,
-    simulatorTabIds
+    simulatorTabIds,
+    roomTabIds
   )
   const items: TabBarItem[] = []
   for (const id of ids) {
@@ -168,6 +181,16 @@ export function buildOrderedTabItems({
         isPinned: simulatorTab.isPinned === true,
         data: simulatorTab
       })
+      continue
+    }
+    if (simulatorTab?.contentType === 'room') {
+      items.push({
+        type: 'room',
+        id,
+        unifiedTabId: simulatorTab.id,
+        isPinned: simulatorTab.isPinned === true,
+        data: simulatorTab
+      })
     }
   }
   return items
@@ -189,32 +212,9 @@ export function buildTabDropIndicators(
 
 export function findActiveVisibleTabId(
   items: readonly TabBarItem[],
-  active: {
-    activeTabId: string | null
-    activeFileId?: string | null
-    activeBrowserTabId?: string | null
-    activeSimulatorTabId?: string | null
-    activeTabType?: WorkspaceVisibleTabType
-  }
+  activeGroupTabId: string | null
 ): string | null {
-  const activeItem = items.find((item) => {
-    if (item.type === 'terminal') {
-      return (
-        (active.activeTabType === 'terminal' || active.activeTabType === 'simulator') &&
-        item.id === active.activeTabId
-      )
-    }
-    if (item.type === 'browser') {
-      return active.activeTabType === 'browser' && item.id === active.activeBrowserTabId
-    }
-    if (item.type === 'simulator') {
-      return active.activeTabType === 'simulator' && item.id === active.activeSimulatorTabId
-    }
-    return (
-      (active.activeTabType === 'editor' || active.activeTabType === 'simulator') &&
-      active.activeFileId === item.id
-    )
-  })
+  const activeItem = items.find((item) => item.unifiedTabId === activeGroupTabId)
   return activeItem?.id ?? null
 }
 

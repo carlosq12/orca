@@ -291,16 +291,22 @@ export const GIT_METHODS: RpcMethod[] = [
   defineMethod({
     name: 'git.discoverCommitMessageModels',
     params: GitDiscoverCommitMessageModels,
-    handler: async (params, { runtime }) =>
-      runtime.discoverRuntimeCommitMessageModels(
-        params.worktree,
-        params.agentId,
+    handler: async (params, { runtime }) => {
+      const overrides =
         params.agentCmdOverrides !== undefined
           ? {
               agentCmdOverrides: params.agentCmdOverrides as GlobalSettings['agentCmdOverrides']
             }
           : {}
-      )
+      return params.includeSessionDefaults === undefined
+        ? runtime.discoverRuntimeCommitMessageModels(params.worktree, params.agentId, overrides)
+        : runtime.discoverRuntimeCommitMessageModels(
+            params.worktree,
+            params.agentId,
+            overrides,
+            params.includeSessionDefaults
+          )
+    }
   }),
   defineMethod({
     name: 'git.cancelGenerateCommitMessage',

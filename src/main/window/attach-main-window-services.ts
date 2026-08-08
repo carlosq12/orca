@@ -66,6 +66,7 @@ import {
 import { logStartupMilestone } from '../startup/startup-diagnostics'
 import { createRuntimeRendererNotificationSender } from './runtime-renderer-notification-sender'
 import { registerRendererDocumentNavigation } from './renderer-document-navigation'
+import type { RoomEvent } from '../../shared/rooms'
 
 const UPDATER_SETUP_FALLBACK_MS = 15_000
 
@@ -496,7 +497,8 @@ function registerRuntimeWindowLifecycle(
     nativeChatLaunchDraftResolved: (tabId, resolution) =>
       send('runtime:nativeChatLaunchDraftResolved', { tabId, ...resolution }),
     browserDriverChanged: (browserPageId, driver) =>
-      send('runtime:browserDriverChanged', { browserPageId, driver })
+      send('runtime:browserDriverChanged', { browserPageId, driver }),
+    roomEvent: (roomId: string, event: RoomEvent) => send('runtime:roomEvent', { roomId, event })
   })
   registerRendererDocumentNavigation(mainWebContents, () => {
     rendererNotifications.onMainFrameReloadStarted()

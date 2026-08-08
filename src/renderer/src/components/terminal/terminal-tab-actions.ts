@@ -199,6 +199,9 @@ export function closeTerminalTab(
   const terminalCountBeforeClose =
     precomputedCloseState?.terminalCountBeforeClose ?? currentTerminalTabIds!.length
   if (terminalCountBeforeClose <= 1) {
+    const remainingUnifiedTabs = (state.unifiedTabsByWorktree?.[owningWorktreeId] ?? []).filter(
+      (tab) => !(tab.contentType === 'terminal' && tab.entityId === terminalTabId)
+    )
     closeLocalTerminalTabState(terminalTabId, {
       reason: options?.reason,
       ...(options?.captureRecentlyClosed !== undefined
@@ -212,6 +215,12 @@ export function closeTerminalTab(
         : {})
     })
     if (state.activeWorktreeId === owningWorktreeId) {
+      const roomTab = remainingUnifiedTabs.find((tab) => tab.contentType === 'room')
+      if (roomTab) {
+        state.activateTab(roomTab.id, { worktreeId: owningWorktreeId })
+        options?.onClosed?.()
+        return
+      }
       // Why: only deactivate the worktree when no tabs of any kind remain.
       // Editor files are a separate tab type; closing the last terminal tab
       // should switch to the editor view instead of tearing down the workspace.
@@ -224,7 +233,7 @@ export function closeTerminalTab(
         if (browserTab) {
           state.setActiveBrowserTab(browserTab.id)
           state.setActiveTabType('browser')
-        } else {
+        } else if (remainingUnifiedTabs.length === 0) {
           state.setActiveWorktree(null)
         }
       }

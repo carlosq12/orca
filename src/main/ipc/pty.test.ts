@@ -4608,7 +4608,7 @@ describe('registerPtyHandlers', () => {
           expect.any(String),
           'wt-runtime',
           null,
-          { tabId: 'tab-1', leafId },
+          { tabId: 'tab-1', leafId, providerSession: null },
           false
         )
       })
@@ -8276,7 +8276,7 @@ describe('registerPtyHandlers', () => {
       expect.any(String),
       'wt-1',
       null,
-      { tabId: 'tab-1', leafId, incarnationId: expect.any(String) },
+      { tabId: 'tab-1', leafId, incarnationId: expect.any(String), providerSession: null },
       false
     )
   })
@@ -8387,6 +8387,39 @@ describe('registerPtyHandlers', () => {
         createHash('sha256').update(testCase.expectedToken).digest('hex')
       )
     }
+  })
+
+  it('retains resume identity before the first provider hook arrives', async () => {
+    const runtime = new OrcaRuntimeService()
+    registerPtyHandlers(mainWindow as never, runtime)
+    const worktreeId = 'repo-1::/tmp/provider-session'
+    const tabId = 'tab-provider-session'
+    const leafId = '88888888-8888-4888-8888-888888888888'
+    const providerSession = { key: 'session_id' as const, id: 'room-session' }
+
+    const result = (await handlers.get('pty:spawn')!(mainWindowIpcEvent, {
+      cols: 80,
+      rows: 24,
+      cwd: '/tmp/provider-session',
+      command: 'codex resume room-session',
+      worktreeId,
+      tabId,
+      leafId,
+      launchAgent: 'codex',
+      resumeProviderSession: providerSession,
+      env: {
+        ORCA_PANE_KEY: makePaneKey(tabId, leafId),
+        ORCA_TAB_ID: tabId,
+        ORCA_WORKTREE_ID: worktreeId
+      }
+    })) as { id: string }
+
+    const records = (
+      runtime as unknown as {
+        ptysById: Map<string, { providerSession: typeof providerSession | null }>
+      }
+    ).ptysById
+    expect(records.get(result.id)?.providerSession).toEqual(providerSession)
   })
 
   it('omits the pane identity from registerPty when the leafId is not a terminal leaf (#7587)', async () => {

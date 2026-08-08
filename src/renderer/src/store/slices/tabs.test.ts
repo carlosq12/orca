@@ -157,6 +157,16 @@ describe('TabsSlice', () => {
       expect(tab.label).toBe('main.ts')
     })
 
+    it('creates a room in the workspace tab group', () => {
+      const tab = store.getState().createUnifiedTab(WT, 'room', {
+        entityId: 'room-1',
+        label: 'Research room'
+      })
+
+      expect(tab).toMatchObject({ contentType: 'room', entityId: 'room-1' })
+      expect(store.getState().groupsByWorktree[WT][0].activeTabId).toBe(tab.id)
+    })
+
     it('activates the newly created tab', () => {
       const tab1 = store.getState().createUnifiedTab(WT, 'terminal')
       const tab2 = store.getState().createUnifiedTab(WT, 'terminal')
@@ -2018,6 +2028,19 @@ describe('TabsSlice', () => {
   })
 
   describe('reconcileWorktreeTabModel', () => {
+    it('keeps room tabs without a terminal or editor backing entity', () => {
+      const room = store.getState().createUnifiedTab(WT, 'room', {
+        entityId: 'room-1',
+        label: 'Research room'
+      })
+
+      expect(store.getState().reconcileWorktreeTabModel(WT)).toMatchObject({
+        renderableTabCount: 1,
+        activeRenderableTabId: room.id
+      })
+      expect(store.getState().unifiedTabsByWorktree[WT]).toContainEqual(room)
+    })
+
     it('drops unified tabs whose backing content no longer exists', () => {
       const groupId = 'g-1'
       store.setState({

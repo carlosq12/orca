@@ -405,7 +405,7 @@ function planModelDiscovery(
 }
 
 function startCodexAppServerModelDiscovery(
-  spec: NonNullable<ReturnType<typeof getCommitMessageAgentSpec>>,
+  spec: AgentModelProbeSpec,
   env: NodeJS.ProcessEnv | undefined,
   agentCommandOverride?: string
 ): LocalProcessExecution<DiscoverCommitMessageModelsResult> {

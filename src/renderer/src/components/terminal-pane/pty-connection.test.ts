@@ -13217,7 +13217,7 @@ describe('connectPanePty', () => {
     }
   })
 
-  it('keeps output after a skipped hidden alternate-screen frame pane-local', async () => {
+  it('resets hidden synchronized state when background output is model-restored', async () => {
     const { connectPanePty } = await import('./pty-connection')
     const transport = createMockTransport('pty-id')
     const capturedDataCallback: {
@@ -13230,8 +13230,13 @@ describe('connectPanePty', () => {
     transportFactoryQueue.push(transport)
 
     const pane = createPane(1)
-    const { writes, parseCallbacks } = captureCallbackTerminalWrites(pane)
     const isVisibleRef = { current: false }
+    vi.mocked(window.api.pty.getMainBufferSnapshot).mockResolvedValue({
+      data: '\x1b[?2026l',
+      cols: pane.terminal.cols,
+      rows: pane.terminal.rows,
+      seq: 8
+    })
 
     connectPanePty(
       pane as never,
@@ -13246,21 +13251,21 @@ describe('connectPanePty', () => {
     try {
       capturedDataCallback.current?.('\x1b[?2026h')
       vi.advanceTimersByTime(50)
-      parseCallbacks.shift()?.()
-      writes.length = 0
+      expectNoGlobalAtlasRecovery()
+      pane.terminal.write.mockClear()
 
       isVisibleRef.current = true
       ;(pane.terminal.buffer.active as { type: 'normal' | 'alternate' }).type = 'alternate'
       capturedDataCallback.current?.('\x1b[?2026l', { background: true })
-      expect(writes).toEqual([])
+      await flushAsyncTicks(20)
+      pane.terminal.write.mockClear()
 
       isVisibleRef.current = false
       ;(pane.terminal.buffer.active as { type: 'normal' | 'alternate' }).type = 'normal'
       capturedDataCallback.current?.('plain after skipped close\r\n')
       vi.advanceTimersByTime(50)
-      parseCallbacks.shift()?.()
 
-      expect(writes).toEqual(['plain after skipped close\r\n'])
+      expect(pane.terminal.write).toHaveBeenCalledWith('plain after skipped close\r\n')
       expectNoGlobalAtlasRecovery()
     } finally {
       vi.useRealTimers()
@@ -16853,7 +16858,7 @@ describe('connectPanePty', () => {
     disposable.dispose()
   })
 
-  it('skips a background-origin alternate-screen frame and pulses a PTY repaint', async () => {
+  it('restores a background-origin alternate-screen frame from the authoritative model', async () => {
     const { connectPanePty } = await import('./pty-connection')
     const transport = createMockTransport('pty-id')
     const capturedDataCallback: {
@@ -16872,8 +16877,14 @@ describe('connectPanePty', () => {
     const getMainBufferSnapshot = window.api.pty.getMainBufferSnapshot as unknown as ReturnType<
       typeof vi.fn
     >
-    const signalPty = window.api.pty.signal as unknown as ReturnType<typeof vi.fn>
     const staleHiddenTuiFrame = '\x1b[2Khidden-width codex composer\r\n'
+    const currentSnapshot = '\x1b[2Kfinal answer rendered while hidden\r\n'
+    getMainBufferSnapshot.mockResolvedValue({
+      data: currentSnapshot,
+      cols: 133,
+      rows: 40,
+      seq: staleHiddenTuiFrame.length
+    })
 
     const pane = createPane(1)
     pane.terminal.cols = 133
@@ -16887,7 +16898,6 @@ describe('connectPanePty', () => {
     await flushAsyncTicks(6)
     getMainBufferSnapshot.mockClear()
     transport.resize.mockClear()
-    signalPty.mockClear()
 
     capturedDataCallback.current?.(staleHiddenTuiFrame, {
       seq: staleHiddenTuiFrame.length,
@@ -16896,11 +16906,10 @@ describe('connectPanePty', () => {
     })
     await flushAsyncTicks(20)
 
-    expect(getMainBufferSnapshot).not.toHaveBeenCalled()
+    expect(getMainBufferSnapshot).toHaveBeenCalledWith('pty-id', { scrollbackRows: 5000 })
     expect(pane.terminal.write).not.toHaveBeenCalledWith(staleHiddenTuiFrame, expect.any(Function))
-    expect(transport.resize).toHaveBeenCalledWith(132, 40)
-    expect(transport.resize).toHaveBeenCalledWith(133, 40)
-    expect(signalPty).not.toHaveBeenCalledWith('pty-id', 'SIGWINCH')
+    expect(pane.terminal.write).toHaveBeenCalledWith(currentSnapshot, expect.any(Function))
+    expect(transport.resize).not.toHaveBeenCalled()
     disposable.dispose()
   })
 

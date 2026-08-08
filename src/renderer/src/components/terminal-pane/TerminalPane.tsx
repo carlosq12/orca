@@ -100,6 +100,7 @@ import type { PreparedAgentSessionFork } from './terminal-agent-session-fork'
 import type { AgentSessionContinuationRequest } from '@/lib/agent-session-continuation'
 import { useNotificationDispatch } from './use-notification-dispatch'
 import { connectPanePty } from './pty-connection'
+import type { PtyConnectionDeps } from './pty-connection-types'
 import { resolveTerminalLayoutActiveLeafId } from './terminal-layout-leaf-ids'
 import { shouldPreserveTerminalScrollbackBuffers } from '../../../../shared/workspace-session-terminal-buffers'
 import {
@@ -110,6 +111,7 @@ import { shouldShowMobileDriverOverlay } from './mobile-driver-overlay-visibilit
 import { getAllDrivers, getDriverForPty, isPtyLocked } from '@/lib/pane-manager/mobile-driver-state'
 import { shouldChatTakeOverMobileSurface } from '../native-chat/native-chat-send-eligibility'
 import { canToggleNativeChat } from '../native-chat/native-chat-availability'
+import { NATIVE_CHAT_TOGGLE_REQUEST_EVENT } from '../native-chat/native-chat-shortcut'
 import {
   nativeChatLaunchAgentForLeaf,
   resolveNativeChatLeafRoute,
@@ -141,6 +143,14 @@ import {
 import { isEditableTarget } from '@/lib/editable-target'
 import { copyTerminalSelection } from './terminal-selection-copy'
 import { CODEX_ACCOUNT_RESTART_STARTUP } from '@/lib/codex-session-restart'
+import { buildAgentResumeStartupPlan, buildAgentStartupPlan } from '@/lib/tui-agent-startup'
+import { CLIENT_PLATFORM } from '@/lib/new-workspace'
+import {
+  resolveTuiAgentLaunchArgs,
+  resolveTuiAgentLaunchEnv
+} from '../../../../shared/tui-agent-launch-defaults'
+import { normalizeAgentProviderSession } from '../../../../shared/agent-session-resume'
+import type { SessionOptionValue } from '../../../../shared/native-chat-session-options'
 import { WORKSPACE_FILE_PATH_MIME, WORKSPACE_FILE_PATHS_MIME } from '@/lib/workspace-file-drag'
 import { isTerminalSessionStateSaveFailure } from '../../../../shared/terminal-session-state-save-failure'
 import { isTerminalZeroDimensionsDiagnostic } from '../../../../shared/terminal-zero-dimensions-diagnostic'
@@ -690,6 +700,16 @@ function TerminalPane(
       toggleNativeChatForLeaf(chatLeafId)
     }
   }, [chatLeafId, toggleNativeChatForLeaf])
+  useEffect(() => {
+    const handleRequest = (event: Event): void => {
+      const request = event as CustomEvent<{ terminalTabId?: string }>
+      if (request.detail?.terminalTabId === tabId) {
+        handleToggleNativeChat()
+      }
+    }
+    window.addEventListener(NATIVE_CHAT_TOGGLE_REQUEST_EVENT, handleRequest)
+    return () => window.removeEventListener(NATIVE_CHAT_TOGGLE_REQUEST_EVENT, handleRequest)
+  }, [handleToggleNativeChat, tabId])
   const readNativeChatTerminalScreen = useCallback((): string | null => {
     if (!chatLeafId) {
       return null
@@ -1539,11 +1559,57 @@ function TerminalPane(
   }, [])
 
   const handleRestartCodexPane = useCallback(
-    (paneId: number) => {
+    (
+      paneId: number,
+      sessionOptions?: Record<string, SessionOptionValue>,
+      providerSessionId?: string | null
+    ): boolean => {
       const manager = managerRef.current
       const pane = manager?.getPanes().find((candidate) => candidate.id === paneId)
       if (!manager || !pane) {
-        return
+        return false
+      }
+
+      let startup: NonNullable<PtyConnectionDeps['startup']> = CODEX_ACCOUNT_RESTART_STARTUP
+      if (sessionOptions) {
+        const state = useAppStore.getState()
+        const status = state.agentStatusByPaneKey[makePaneKey(tabId, pane.leafId)]
+        const providerSession = normalizeAgentProviderSession(
+          status?.providerSession ??
+            (providerSessionId ? { key: 'session_id', id: providerSessionId } : null)
+        )
+        const launchConfig = status ? state.getAgentLaunchConfigForStatusEntry(status) : undefined
+        const cmdOverrides = {
+          ...state.settings?.agentCmdOverrides,
+          ...(launchConfig?.agentCommand ? { codex: launchConfig.agentCommand } : {})
+        }
+        const common = {
+          agent: 'codex' as const,
+          cmdOverrides,
+          agentArgs:
+            launchConfig?.agentArgs ??
+            resolveTuiAgentLaunchArgs('codex', state.settings?.agentDefaultArgs),
+          agentEnv:
+            launchConfig?.agentEnv ??
+            resolveTuiAgentLaunchEnv('codex', state.settings?.agentDefaultEnv),
+          sessionOptions,
+          platform: CLIENT_PLATFORM
+        }
+        const plan = providerSession
+          ? buildAgentResumeStartupPlan({ ...common, providerSession })
+          : buildAgentStartupPlan({ ...common, prompt: '', allowEmptyPromptLaunch: true })
+        if (!plan) {
+          return false
+        }
+        startup = {
+          command: plan.launchCommand,
+          startupCommandDelivery: 'shell-ready',
+          launchAgent: 'codex',
+          launchConfig: plan.launchConfig,
+          ...(providerSession ? { resumeProviderSession: providerSession } : {}),
+          sessionOptions,
+          ...(plan.env ? { env: plan.env } : {})
+        }
       }
 
       const transport = paneTransportsRef.current.get(paneId)
@@ -1569,7 +1635,7 @@ function TerminalPane(
         tabId,
         worktreeId,
         cwd,
-        startup: CODEX_ACCOUNT_RESTART_STARTUP,
+        startup,
         mountFollowsTerminalPark: false,
         paneTransportsRef,
         paneMode2031Ref,
@@ -1603,6 +1669,7 @@ function TerminalPane(
       })
       panePtyBindingsRef.current.set(paneId, newPaneBinding)
       manager.setActivePane(paneId, { focus: true })
+      return true
     },
     [
       clearCodexRestartNotice,
@@ -3048,6 +3115,11 @@ function TerminalPane(
                 launchAgent={chatPaneLaunchAgent}
                 resolvedAgent={chatPaneResolvedAgent}
                 onSwitchToTerminal={switchNativeChatToTerminal}
+                restartSession={(values, sessionId) => {
+                  if (!handleRestartCodexPane(chatPane.id, values, sessionId)) {
+                    throw new Error('Codex session cannot be resumed with the selected options.')
+                  }
+                }}
                 readTerminalScreen={readNativeChatTerminalScreen}
                 contextMenuActions={{
                   onSplitRight: () => contextMenu.runForPane(chatPane.id, contextMenu.onSplitRight),

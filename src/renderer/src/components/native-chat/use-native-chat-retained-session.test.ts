@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NativeChatMessage } from '../../../../shared/native-chat-types'
+import type { AgentSessionContextSnapshot } from '../../../../shared/agent-session-context'
 import type {
   NativeChatLiveSession,
   UseNativeChatLiveSessionArgs
@@ -36,6 +37,8 @@ function session(
     sessionId,
     messages,
     status: readPhase === 'loading' ? 'loading' : 'ready',
+    context: {} as AgentSessionContextSnapshot,
+    markCompactionRequested: vi.fn(),
     hasMore: false,
     loadingEarlier: false,
     loadEarlier: vi.fn(),

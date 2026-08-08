@@ -276,6 +276,78 @@ describe('createIpcPtyTransport', () => {
     expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ resumeProviderSession }))
   })
 
+  it('routes local provider resumes through the host authority', async () => {
+    const { createIpcPtyTransport } = await import('./pty-transport')
+    const spawn = window.api.pty.spawn as unknown as ReturnType<typeof vi.fn>
+    const call = vi.fn().mockResolvedValue({
+      id: 'rpc-1',
+      ok: true,
+      result: {
+        disposition: 'adopted',
+        terminal: {
+          handle: 'term-1',
+          ptyId: 'pty-owned',
+          tabId: 'tab-1',
+          worktreeId: 'wt-1',
+          title: null,
+          isReattach: true
+        }
+      }
+    })
+    window.api.runtime = { ...window.api.runtime, call }
+    const transport = createIpcPtyTransport({
+      worktreeId: 'wt-1',
+      tabId: 'tab-1',
+      leafId: '11111111-1111-4111-8111-111111111111',
+      launchAgent: 'codex',
+      resumeProviderSession: { key: 'session_id', id: 'thread-1' }
+    })
+
+    const result = await transport.connect({ url: '', callbacks: {} })
+
+    expect(call).toHaveBeenCalledWith({
+      method: 'terminal.ensureAgentSession',
+      params: {
+        kind: 'explicit',
+        worktree: 'id:wt-1',
+        agent: 'codex',
+        providerSession: { key: 'session_id', id: 'thread-1' },
+        placement: {
+          tabId: 'tab-1',
+          leafId: '11111111-1111-4111-8111-111111111111'
+        },
+        presentation: 'background'
+      }
+    })
+    expect(spawn).not.toHaveBeenCalled()
+    expect(result).toEqual(expect.objectContaining({ id: 'pty-owned', isReattach: true }))
+  })
+
+  it('reports a rejected host-authority resume to its provisional tab owner', async () => {
+    const { createIpcPtyTransport } = await import('./pty-transport')
+    const spawn = window.api.pty.spawn as unknown as ReturnType<typeof vi.fn>
+    window.api.runtime = {
+      ...window.api.runtime,
+      call: vi.fn().mockRejectedValue(new Error('thread already has an active writer'))
+    }
+    const onProviderSessionResumeFailure = vi.fn()
+    const onError = vi.fn()
+    const transport = createIpcPtyTransport({
+      worktreeId: 'wt-1',
+      tabId: 'tab-1',
+      leafId: '11111111-1111-4111-8111-111111111111',
+      launchAgent: 'codex',
+      resumeProviderSession: { key: 'session_id', id: 'thread-1' },
+      onProviderSessionResumeFailure
+    })
+
+    await transport.connect({ url: '', callbacks: { onError } })
+
+    expect(spawn).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith('thread already has an active writer')
+    expect(onProviderSessionResumeFailure).toHaveBeenCalledOnce()
+  })
+
   it('leaves the transport silently unbound after a failed connect — sendInput drops with no write IPC (frozen-terminal repro)', async () => {
     const { createIpcPtyTransport } = await import('./pty-transport')
     const spawn = window.api.pty.spawn as unknown as ReturnType<typeof vi.fn>

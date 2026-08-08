@@ -54,6 +54,15 @@ export function installManagedClaudeStatusLine(
   return next
 }
 
+export function getManagedClaudeStatusLineScript(
+  settings: ClaudeCompatibleHookSettings,
+  agent: 'claude' | 'openclaude'
+): string {
+  const backup = readStatusLineBackup(getStatusLineBackupPath(settings))
+  const userCommand = backup && typeof backup.command === 'string' ? backup.command : undefined
+  return getManagedStatusLineScript('local', agent, userCommand)
+}
+
 export function removeManagedClaudeStatusLine(
   config: HooksConfig,
   settings: ClaudeCompatibleHookSettings

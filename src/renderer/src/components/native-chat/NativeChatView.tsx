@@ -1,4 +1,3 @@
-/* eslint-disable max-lines -- Why: this view composes the shared 1:1 chat surface and controls. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useAppStore } from '../../store'

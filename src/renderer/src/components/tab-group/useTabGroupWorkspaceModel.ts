@@ -79,6 +79,7 @@ export function useTabGroupWorkspaceModel({
   const setActiveTab = useAppStore((state) => state.setActiveTab)
   const setActiveFile = useAppStore((state) => state.setActiveFile)
   const setActiveTabType = useAppStore((state) => state.setActiveTabType)
+  const setActiveView = useAppStore((state) => state.setActiveView)
   const createBrowserTab = useAppStore((state) => state.createBrowserTab)
   const openNewBrowserTabInActiveWorkspace = useAppStore(
     (state) => state.openNewBrowserTabInActiveWorkspace
@@ -261,7 +262,7 @@ export function useTabGroupWorkspaceModel({
         destroyWorkspaceWebviews(browserState.browserPagesByWorkspace, item.entityId)
         closeBrowserTab(item.entityId)
         closeUnifiedTab(item.id)
-      } else if (item.contentType === 'simulator') {
+      } else if (item.contentType === 'simulator' || item.contentType === 'room') {
         closeUnifiedTab(item.id)
       } else {
         const canCloseTab = closeEditorIfUnreferenced(item.entityId, item.id)
@@ -323,7 +324,7 @@ export function useTabGroupWorkspaceModel({
           closeUnifiedTab(item.id)
         } else if (item.contentType === 'terminal') {
           closeTab(item.entityId)
-        } else if (item.contentType === 'simulator') {
+        } else if (item.contentType === 'simulator' || item.contentType === 'room') {
           closeUnifiedTab(item.id)
         } else {
           const canCloseTab = closeEditorIfUnreferenced(item.entityId, item.id)
@@ -345,6 +346,7 @@ export function useTabGroupWorkspaceModel({
         return
       }
       focusGroup(worktreeId, groupId)
+      setActiveView('terminal')
       activateTab(item.id)
       const runtimeEnvironmentId = getRuntimeEnvironmentIdForWorktree(
         useAppStore.getState(),
@@ -370,6 +372,7 @@ export function useTabGroupWorkspaceModel({
       groupTabs,
       setActiveTab,
       setActiveTabType,
+      setActiveView,
       worktreeState.terminalLayoutsByTabId,
       worktreeId
     ]
@@ -403,6 +406,7 @@ export function useTabGroupWorkspaceModel({
         return
       }
       focusGroup(worktreeId, groupId)
+      setActiveView('terminal')
       activateTab(item.id)
       if (item.contentType === 'simulator') {
         setActiveTabType('simulator')
@@ -412,7 +416,16 @@ export function useTabGroupWorkspaceModel({
         setActiveTabType('editor')
       }
     },
-    [activateTab, focusGroup, groupId, groupTabs, setActiveFile, setActiveTabType, worktreeId]
+    [
+      activateTab,
+      focusGroup,
+      groupId,
+      groupTabs,
+      setActiveFile,
+      setActiveTabType,
+      setActiveView,
+      worktreeId
+    ]
   )
 
   const activateBrowser = useCallback(
@@ -424,6 +437,7 @@ export function useTabGroupWorkspaceModel({
         return
       }
       focusGroup(worktreeId, groupId)
+      setActiveView('terminal')
       activateTab(item.id)
       const runtimeEnvironmentId = getRuntimeEnvironmentIdForWorktree(
         useAppStore.getState(),
@@ -442,7 +456,16 @@ export function useTabGroupWorkspaceModel({
       setActiveBrowserTab(browserTabId)
       setActiveTabType('browser')
     },
-    [activateTab, focusGroup, groupId, groupTabs, setActiveBrowserTab, setActiveTabType, worktreeId]
+    [
+      activateTab,
+      focusGroup,
+      groupId,
+      groupTabs,
+      setActiveBrowserTab,
+      setActiveTabType,
+      setActiveView,
+      worktreeId
+    ]
   )
 
   const createSplitGroup = useCallback(

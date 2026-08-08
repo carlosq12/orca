@@ -53,6 +53,8 @@ import {
 } from '../../shared/agent-status-types'
 import { indexAgentStatusRowsByPaneKey } from '../agent-hooks/agent-status-pane-index'
 import type { AgentHookAuthorityAttestation } from '../agent-hooks/server'
+import type { AgentHookEventPayload } from '../../shared/agent-hook-listener'
+import type { ClaudeStatusLineRateLimits } from '../../shared/claude-statusline-rate-limits'
 import type {
   AgentSessionClaimedSpawnResult,
   AgentSessionExecutionClaim,
@@ -64,6 +66,7 @@ import type {
   RuntimeEnsureAgentSessionRequest,
   RuntimeEnsureAgentSessionResult
 } from '../../shared/agent-session-host-authority'
+import type { SessionOptionValue } from '../../shared/native-chat-session-options'
 import {
   AGENT_SESSION_MAX_NEW_OPERATION_AGE_MS,
   AGENT_SESSION_OPERATION_FUTURE_SKEW_MS,
@@ -97,6 +100,8 @@ import {
   AGENT_PROMPT_SUBMIT_DELAY_MS,
   buildAgentPromptPasteBytes
 } from '../../shared/agent-prompt-injection'
+import { AGENT_TUI_CLEAR_INPUT_MAX } from '../../shared/agent-tui-input-clear'
+import { AGENT_COMPACT_COMMAND } from '../../shared/agent-compaction'
 import {
   awaitWindowsHostGitEnvironmentReady,
   gitExecFileAsync,
@@ -113,12 +118,22 @@ import {
 import { getGitCloneFailureMessage } from '../../shared/git-clone-failure-message'
 import { GIT_FETCH_SKIP_AUTO_MAINTENANCE_CONFIG_ARGS } from '../../shared/git-fetch-auto-maintenance'
 import { createHash, randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { extname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { resolveWorktreeCreateBase } from '../worktree-create-base'
 import { resolveWorktreeAddBaseRef } from '../../shared/worktree/base-ref'
 import { OrchestrationDb } from './orchestration/db'
+import { RoomService } from './rooms/service'
+import {
+  ROOM_HARNESS_AGENTS,
+  type RoomAttachableAgent,
+  type RoomAttachment,
+  type RoomEvent,
+  type RoomHarnessAgent,
+  type RoomProviderSession
+} from '../../shared/rooms'
 import { reconcileRequestedWorkerTerminalReleases } from './orchestration/worker-terminal-release-reconciliation'
 import {
   classifyWorkerTerminalProcessIncarnation,
@@ -539,6 +554,8 @@ import type {
   AiVaultSessionTitleRequest,
   AiVaultSessionTitlesResult
 } from '../../shared/ai-vault-session-title'
+import { isAiVaultSessionResumableContent } from '../../shared/ai-vault-types'
+import { isAiVaultSessionInWorkspacePath } from '../../shared/ai-vault-session-filters'
 import type {
   AiVaultPrepareSessionResumeArgs,
   AiVaultPrepareSessionResumeResult
@@ -1358,6 +1375,7 @@ type RuntimePtyWorktreeRecord = {
   launchIncarnationId: PtyIncarnationId | null
   launchAgent: TuiAgent | null
   foregroundAgent: TuiAgent | null
+  providerSession: AgentProviderSessionMetadata | null
   connected: boolean
   disconnectedAt: number | null
   lastExitCode: number | null
@@ -1466,6 +1484,7 @@ function isAgentSessionOperationOutcomeUnknown(error: unknown): boolean {
 
 const AGENT_SESSION_OPERATION_PER_CLIENT_LIMIT = 512
 const AGENT_SESSION_OPERATION_GLOBAL_LIMIT = 4_096
+const AGENT_IMAGE_ATTACHMENT_SETTLE_MS = 300
 
 function deterministicAgentSessionUuid(seed: string): string {
   const hex = createHash('sha256').update(seed).digest('hex').slice(0, 32).split('')
@@ -1569,6 +1588,8 @@ export type RuntimeTerminalAgentStatusEvent = {
   tabId?: string
   worktreeId?: string
   connectionId?: string | null
+  /** Runtime-known session identity for the pane (e.g. a room-owned harness). */
+  providerSession?: AgentProviderSessionMetadata
   payload: ParsedAgentStatusPayload
 }
 
@@ -2028,6 +2049,7 @@ type RuntimeNotifier = {
     resolution: { text: string; createdAt: number }
   ): void
   browserDriverChanged?(browserPageId: string, driver: RuntimeBrowserDriverState): void
+  roomEvent?(roomId: string, event: RoomEvent): void
 }
 
 type TerminalHandleRecord = {
@@ -2943,6 +2965,7 @@ export class OrcaRuntimeService {
   private ptyForegroundProcessReads = new Map<string, PtyForegroundProcessReadEntry>()
   private ptyDelayedForegroundSnapshotTitleObservations = new Map<string, number>()
   private _orchestrationDb: OrchestrationDb | null = null
+  private _roomService: RoomService | null = null
   private messageWaitersByHandle = new Map<string, Set<MessageWaiter>>()
   // Why: mobile clients subscribe to terminal output via terminal.subscribe.
   // These listeners fire on every onPtyData call, enabling real-time streaming
@@ -3940,6 +3963,233 @@ export class OrcaRuntimeService {
     this._orchestrationDb = db
     this.ensureOrchestrationFederationRelay()
     this.scheduleRestoredMessageRepoints()
+  }
+
+  getRoomService(): RoomService {
+    if (!this._roomService) {
+      const { app } = require('electron')
+      this._roomService = new RoomService(join(app.getPath('userData'), 'rooms.db'), this)
+    }
+    return this._roomService
+  }
+
+  setRoomService(service: RoomService): void {
+    this._roomService?.close()
+    this._roomService = service
+  }
+
+  emitRoomEvent(roomId: string, event: RoomEvent): void {
+    this.notifier?.roomEvent?.(roomId, event)
+  }
+
+  async listRoomAttachableAgents(worktreeId: string): Promise<RoomAttachableAgent[]> {
+    const listed = await this.listTerminals(`id:${worktreeId}`, 200, {
+      requireFreshPtyLiveness: true
+    })
+    const supported = new Set<string>(ROOM_HARNESS_AGENTS)
+    const results = await Promise.all(
+      listed.terminals.map(async (terminal): Promise<RoomAttachableAgent | null> => {
+        // Rooms adopt what this returns: demand live-process evidence so a
+        // dead agent's leftover title never offers a bare shell for adoption.
+        const status = await this.getTerminalAgentStatus(terminal.handle, {
+          confirmForeground: true
+        }).catch(() => null)
+        const paneKey = this.getTerminalPaneKey(terminal.handle)
+        if (!status?.isRunningAgent || !paneKey) {
+          return null
+        }
+        const ptyId = this.getTerminalAgentStatusPtyId(terminal.handle)
+        const pty = this.ptysById.get(ptyId)
+        const rows = this.getAgentProviderSessionRowsForPaneFn?.(paneKey) ?? []
+        const latest = [...rows].sort((left, right) => right.receivedAt - left.receivedAt)[0]
+        const agent = pty?.launchAgent ?? pty?.foregroundAgent ?? latest?.agentType
+        if (!agent || !supported.has(agent)) {
+          return null
+        }
+        return {
+          agent: agent as RoomAttachableAgent['agent'],
+          worktreeId,
+          terminalHandle: terminal.handle,
+          paneKey,
+          title: terminal.title,
+          providerSession: pty?.providerSession ?? latest?.providerSession ?? null
+        }
+      })
+    )
+    return results.filter((item): item is RoomAttachableAgent => item !== null)
+  }
+
+  async resolveRoomHistoricalSession(
+    worktreeId: string,
+    agent: RoomHarnessAgent,
+    historyId: string
+  ): Promise<RoomProviderSession> {
+    const worktree = await this.resolveWorktreeSelector(`id:${worktreeId}`)
+    const expectedAgent = agent === 'openclaude' ? 'claude' : agent
+    const result = await this.listAiVaultSessions({ unlimited: true, scopePaths: [worktree.path] })
+    const session = result.sessions.find(
+      (candidate) =>
+        candidate.id === historyId &&
+        candidate.agent === expectedAgent &&
+        isAiVaultSessionResumableContent(candidate) &&
+        candidate.cwd !== null &&
+        isAiVaultSessionInWorkspacePath(worktree.path, candidate.cwd)
+    )
+    if (!session) {
+      throw new Error('room_historical_session_not_found')
+    }
+    return {
+      key: 'session_id',
+      id: session.sessionId,
+      transcriptPath: session.filePath
+    }
+  }
+
+  async stageRoomAttachment(
+    worktreeId: string,
+    terminalHandle: string,
+    attachment: Pick<RoomAttachment, 'id' | 'fileName' | 'localPath'>
+  ): Promise<string> {
+    const ptyId = this.getTerminalAgentStatusPtyId(terminalHandle)
+    const pty = this.ptysById.get(ptyId)
+    if (!pty || !runtimeWorktreeIdsEqual(pty.worktreeId, worktreeId)) {
+      throw new Error('terminal_handle_stale')
+    }
+    const extension = extname(attachment.fileName)
+      .slice(0, 20)
+      .replace(/[^.\p{L}\p{N}_-]/gu, '_')
+    const stableId = attachment.id.replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 160)
+    if (!stableId) {
+      throw new Error('room_attachment_id_invalid')
+    }
+    if (!pty.connectionId) {
+      if (!pty.wslDistro) {
+        return attachment.localPath
+      }
+      return new Promise((resolvePath, reject) => {
+        execFile(
+          'wsl.exe',
+          ['-d', pty.wslDistro!, '--', 'wslpath', '-a', '-u', attachment.localPath],
+          { timeout: 10_000, windowsHide: true },
+          (error, stdout) => {
+            const converted = stdout.trim()
+            if (error || !converted) {
+              reject(error ?? new Error('room_attachment_wsl_path_invalid'))
+            } else {
+              resolvePath(converted)
+            }
+          }
+        )
+      })
+    }
+    const worktree = await this.resolveWorktreeSelector(`id:${worktreeId}`)
+    const pathApi = isWindowsAbsolutePathLike(worktree.path) ? win32 : posix
+    const orcaDirectory = pathApi.join(worktree.path, '.orca')
+    const directory = pathApi.join(orcaDirectory, 'drops')
+    const filePath = pathApi.join(directory, `${stableId}${extension}`)
+    const provider = getSshFilesystemProvider(pty.connectionId)
+    if (!provider) {
+      throw new Error('room_attachment_remote_unavailable')
+    }
+    await provider.createDir(orcaDirectory)
+    const gitignorePath = pathApi.join(orcaDirectory, '.gitignore')
+    try {
+      await provider.stat(gitignorePath)
+    } catch (error) {
+      if (!isENOENT(error)) {
+        throw error
+      }
+      await provider.writeFile(gitignorePath, '*\n!.gitignore\n')
+    }
+    await provider.createDir(directory)
+    try {
+      await provider.stat(filePath)
+      return filePath
+    } catch (error) {
+      if (!isENOENT(error)) {
+        throw error
+      }
+    }
+    if (!provider.openFileUploadSession) {
+      throw new Error('room_attachment_remote_unavailable')
+    }
+    const upload = await provider.openFileUploadSession()
+    try {
+      await upload.uploadFile(attachment.localPath, filePath, { exclusive: true })
+      return filePath
+    } catch (error) {
+      try {
+        await provider.stat(filePath)
+        return filePath
+      } catch {
+        throw error
+      }
+    } finally {
+      upload.close()
+    }
+  }
+
+  closeRoomService(): void {
+    this._roomService?.close()
+    this._roomService = null
+  }
+
+  ingestRoomAgentStatus(event: AgentHookEventPayload & { receivedAt: number }): void {
+    this._roomService?.ingestAgentStatus(event)
+  }
+
+  publishRoomAgentProviderSession(
+    handle: string,
+    agent: string,
+    providerSession: AgentProviderSessionMetadata
+  ): void {
+    const paneKey = this.getTerminalPaneKey(handle)
+    const pty = this.getLivePtyForHandle(handle)
+    if (!paneKey || !pty) {
+      return
+    }
+    pty.pty.providerSession = providerSession
+    this.publishPtyAgentProviderSession(pty.pty, agent, providerSession)
+  }
+
+  private publishPtyAgentProviderSession(
+    pty: RuntimePtyWorktreeRecord,
+    agent: string,
+    providerSession: AgentProviderSessionMetadata
+  ): void {
+    const paneKey = pty.paneKey
+    if (!paneKey) {
+      return
+    }
+    if (!this.onTerminalAgentStatus) {
+      return
+    }
+    const rows = this.getAgentProviderSessionRowsForPaneFn?.(paneKey) ?? []
+    const known = rows.find((row) => row.providerSession?.id === providerSession.id)
+    if (known && known.providerSession?.transcriptPath === providerSession.transcriptPath) {
+      return
+    }
+    // Preserve any live turn state; the publish only attaches session identity.
+    const state = rows[0]?.state ?? 'done'
+    this.onTerminalAgentStatus({
+      ptyId: pty.ptyId,
+      source: 'pty-record',
+      paneKey,
+      tabId: pty.tabId ?? undefined,
+      worktreeId: pty.worktreeId,
+      connectionId: pty.connectionId,
+      providerSession,
+      payload: {
+        state,
+        prompt: '',
+        agentType: agent,
+        ...(state === 'done' ? { sessionBoundary: true } : {})
+      }
+    })
+  }
+
+  ingestRoomClaudeStatusLine(event: ClaudeStatusLineRateLimits): void {
+    this._roomService?.ingestClaudeStatusLine(event)
   }
 
   private getLegacyWorkerTerminalRecoveryPlan(): LegacyWorkerTerminalRecoveryPlan {
@@ -5491,6 +5741,7 @@ export class OrcaRuntimeService {
   // clients need an explicit catalog invalidation; the local renderer already
   // got its own repos:changed and must not be re-notified (#11994).
   notifyReposChangedForRemoteClients(): void {
+    this.invalidateResolvedWorktreeCache()
     this.emitClientEvent({ type: 'reposChanged' })
   }
 
@@ -9583,6 +9834,7 @@ export class OrcaRuntimeService {
       tabId: string
       leafId: string
       incarnationId?: PtyIncarnationId
+      providerSession?: AgentProviderSessionMetadata | null
       agentLaunchAuthority?: { launchToken: string; launchAgent: TuiAgent }
     },
     isWsl?: boolean
@@ -9603,7 +9855,10 @@ export class OrcaRuntimeService {
         : {}),
       ...(isWsl !== undefined ? { isWsl } : {}),
       ...(binding && paneKey ? { tabId: binding.tabId, paneKey } : {}),
-      ...(binding?.incarnationId ? { incarnationId: binding.incarnationId } : {})
+      ...(binding?.incarnationId ? { incarnationId: binding.incarnationId } : {}),
+      ...(binding?.providerSession !== undefined
+        ? { providerSession: binding.providerSession }
+        : {})
     })
     const agentLaunchAuthority = binding?.agentLaunchAuthority
     if (
@@ -9634,6 +9889,9 @@ export class OrcaRuntimeService {
     // mobile create's tab is live; publish its surface main-side (#7587).
     if (binding && paneKey) {
       this.ensurePtyBackedMobileSurfaceForRendererTab(worktreeId, binding.tabId)
+    }
+    if (pty.providerSession && pty.launchAgent) {
+      this.publishPtyAgentProviderSession(pty, pty.launchAgent, pty.providerSession)
     }
   }
 
@@ -16958,17 +17216,23 @@ export class OrcaRuntimeService {
     options: {
       beforeWrite?: (ptyId: string) => void | Promise<void>
       suffixFailureError?: string
+      clearInput?: boolean
+      imagePaths?: readonly string[]
     } = {}
   ): Promise<RuntimeTerminalSend> {
     const payload = buildAgentPromptPasteBytes(prompt)
-    const bytesWritten = Buffer.byteLength(`${payload}${AGENT_PROMPT_SUBMIT}`, 'utf8')
+    const imagePayloads = (options.imagePaths ?? []).map(buildAgentPromptPasteBytes)
+    const bytesWritten = Buffer.byteLength(
+      `${imagePayloads.join('')}${payload}${AGENT_PROMPT_SUBMIT}`,
+      'utf8'
+    )
     const pty = this.getLivePtyForHandle(handle)
     if (pty) {
       if (!pty.pty.connected) {
         throw new Error('terminal_not_writable')
       }
       await assertTerminalInputWithinLimitWithYield(payload)
-      await this.writeTerminalAgentPrompt(pty.pty.ptyId, payload, options)
+      await this.writeTerminalAgentPrompt(pty.pty.ptyId, payload, imagePayloads, options)
       return { handle, accepted: true, bytesWritten }
     }
 
@@ -16982,11 +17246,35 @@ export class OrcaRuntimeService {
     if (await this.isLeafPtyProvenAbsent(leaf.ptyId)) {
       throw new Error('terminal_not_writable')
     }
-    await this.writeTerminalAgentPrompt(leaf.ptyId, payload, options)
+    await this.writeTerminalAgentPrompt(leaf.ptyId, payload, imagePayloads, options)
     return { handle, accepted: true, bytesWritten }
   }
 
-  async getTerminalAgentStatus(handle: string): Promise<RuntimeTerminalAgentStatus> {
+  async waitForTerminalAgentInputReady(handle: string, agent: TuiAgent): Promise<boolean> {
+    const abort = new AbortController()
+    try {
+      const ready = this.waitForStartupDraftReady(handle, agent, {
+        timeoutMs: TUI_IDLE_DEFAULT_TIMEOUT_MS,
+        signal: abort.signal
+      })
+      const exited = this.waitForTerminal(handle, {
+        condition: 'exit',
+        signal: abort.signal
+      }).then(() => null)
+      return (await Promise.race([ready, exited])) !== null
+    } finally {
+      abort.abort()
+    }
+  }
+
+  compactTerminalAgentSession(handle: string): Promise<RuntimeTerminalSend> {
+    return this.sendTerminalAgentPrompt(handle, AGENT_COMPACT_COMMAND)
+  }
+
+  async getTerminalAgentStatus(
+    handle: string,
+    options?: { confirmForeground?: boolean }
+  ): Promise<RuntimeTerminalAgentStatus> {
     const ptyId = this.getTerminalAgentStatusPtyId(handle)
     const terminal = this.getTerminalAgentStatusSnapshot(handle, ptyId)
     const explicitStatus = this.getFreshExplicitAgentStatusForHandle(handle)
@@ -16996,16 +17284,24 @@ export class OrcaRuntimeService {
       terminal.titleStatus !== null &&
       terminal.titleStatus !== 'permission' &&
       !isOpenCodeNativeTitle(terminal.title)
-    if (terminal.titleStatus === 'permission' && terminal.titleStatusIsLive) {
-      return { handle, isRunningAgent: true, status: 'permission' }
-    }
-    if (
-      blockedByWaitText &&
-      !liveTitleClearsBlockedText &&
-      (!explicitStatus ||
-        explicitStatus.status === 'permission' ||
-        (terminal.waitBlockedAt !== null && terminal.waitBlockedAt >= explicitStatus.updatedAt))
-    ) {
+    const permissionEvidence =
+      (terminal.titleStatus === 'permission' && terminal.titleStatusIsLive) ||
+      (blockedByWaitText &&
+        !liveTitleClearsBlockedText &&
+        (!explicitStatus ||
+          explicitStatus.status === 'permission' ||
+          (terminal.waitBlockedAt !== null && terminal.waitBlockedAt >= explicitStatus.updatedAt)))
+    if (permissionEvidence) {
+      // A dead agent leaves its permission title and modal text behind in the
+      // PTY; a plain shell in the foreground proves nothing awaits approval.
+      // Opt-in (rooms): ordinary status polling keeps skipping foreground reads.
+      if (
+        options?.confirmForeground &&
+        (await this.terminalHasShellForegroundProcess(handle, ptyId))
+      ) {
+        this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+        return { handle, isRunningAgent: false, status: null }
+      }
       return { handle, isRunningAgent: true, status: 'permission' }
     }
     if (explicitStatus) {
@@ -17035,11 +17331,27 @@ export class OrcaRuntimeService {
           isRunningAgent,
           status: isRunningAgent ? terminal.titleStatus : null
         }
+      } else {
+        // The title also survives the agent's death; the same opt-in foreground
+        // proof keeps rooms from pasting prompts into a bare shell.
+        if (
+          options?.confirmForeground &&
+          (await this.terminalHasShellForegroundProcess(handle, ptyId))
+        ) {
+          this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+          return { handle, isRunningAgent: false, status: null }
+        }
       }
       return { handle, isRunningAgent: true, status: terminal.titleStatus }
     }
 
-    const isRunningAgent = await this.isTerminalRunningAgent(handle)
+    // Rooms only bind agent panes, and agent CLIs may report opaque process
+    // titles (Claude shows its bare version string), so with the opt-in the
+    // live/dead call is "anything but a shell owns the PTY" — recognition by
+    // name would misread a live Claude as gone and evict it.
+    const isRunningAgent = options?.confirmForeground
+      ? !(await this.terminalHasShellForegroundProcess(handle, ptyId))
+      : await this.isTerminalRunningAgent(handle)
     this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
     return { handle, isRunningAgent, status: null }
   }
@@ -17540,59 +17852,76 @@ export class OrcaRuntimeService {
   private async writeTerminalAgentPrompt(
     ptyId: string,
     pastePayload: string,
+    imagePayloads: readonly string[],
     options: {
       beforeWrite?: (ptyId: string) => void | Promise<void>
       suffixFailureError?: string
+      clearInput?: boolean
     } = {}
   ): Promise<void> {
     const renderGate = this.createClaudeAgentPromptRenderGate(ptyId)
     let wrotePasteBytes = false
-    let completedPaste = false
+    let pasteOpen = false
+    let submitStarted = false
     try {
-      const chunks = iterateTerminalInputChunks(pastePayload)
-      let chunk = chunks.next()
-      while (!chunk.done) {
-        const nextChunk = chunks.next()
+      if (options.clearInput) {
         await options.beforeWrite?.(ptyId)
-        if (nextChunk.done) {
-          renderGate?.arm()
-        }
-        const wrote = this.ptyController?.write(ptyId, chunk.value) ?? false
-        if (!wrote) {
+        if (!(this.ptyController?.write(ptyId, AGENT_TUI_CLEAR_INPUT_MAX) ?? false)) {
           throw new Error('terminal_not_writable')
         }
-        wrotePasteBytes = true
-        chunk = nextChunk
-        if (!chunk.done) {
-          await new Promise((resolve) => setTimeout(resolve, 0))
-        }
       }
-      completedPaste = true
+      const writePaste = async (payload: string, armRenderGate = false): Promise<void> => {
+        pasteOpen = true
+        const chunks = iterateTerminalInputChunks(payload)
+        let chunk = chunks.next()
+        while (!chunk.done) {
+          const nextChunk = chunks.next()
+          await options.beforeWrite?.(ptyId)
+          if (armRenderGate && nextChunk.done) {
+            renderGate?.arm()
+          }
+          const wrote = this.ptyController?.write(ptyId, chunk.value) ?? false
+          if (!wrote) {
+            throw new Error('terminal_not_writable')
+          }
+          wrotePasteBytes = true
+          chunk = nextChunk
+          if (!chunk.done) {
+            await new Promise((resolve) => setTimeout(resolve, 0))
+          }
+        }
+        pasteOpen = false
+      }
+      for (const imagePayload of imagePayloads) {
+        await writePaste(imagePayload)
+      }
+      if (imagePayloads.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, AGENT_IMAGE_ATTACHMENT_SETTLE_MS))
+      }
+      await writePaste(pastePayload, true)
+      if (renderGate) {
+        await renderGate.wait()
+        renderGate.dispose()
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, AGENT_PROMPT_SUBMIT_DELAY_MS))
+      }
+      submitStarted = true
+      await options.beforeWrite?.(ptyId)
+      const suffixWrote = this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT) ?? false
+      if (!suffixWrote) {
+        throw new Error('terminal_not_writable')
+      }
     } catch (error) {
-      if (wrotePasteBytes && !completedPaste) {
+      if (wrotePasteBytes && pasteOpen) {
         this.ptyController?.write(ptyId, AGENT_PROMPT_BRACKETED_PASTE_END)
       }
-      renderGate?.dispose()
-      throw error
-    }
-
-    if (renderGate) {
-      await renderGate.wait()
-      renderGate.dispose()
-    } else {
-      await new Promise((resolve) => setTimeout(resolve, AGENT_PROMPT_SUBMIT_DELAY_MS))
-    }
-    try {
-      await options.beforeWrite?.(ptyId)
-    } catch (error) {
-      if (options.suffixFailureError) {
-        throw new Error(options.suffixFailureError)
+      if (options.clearInput && wrotePasteBytes) {
+        this.ptyController?.write(ptyId, AGENT_TUI_CLEAR_INPUT_MAX)
       }
-      throw error
-    }
-    const suffixWrote = this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT) ?? false
-    if (!suffixWrote) {
-      throw new Error(options.suffixFailureError ?? 'terminal_not_writable')
+      renderGate?.dispose()
+      throw submitStarted && options.suffixFailureError
+        ? new Error(options.suffixFailureError)
+        : error
     }
   }
 
@@ -22034,7 +22363,7 @@ export class OrcaRuntimeService {
     expectedProcess: string
   ): Promise<string | null> {
     const livePty = this.getLivePtyForHandle(handle)
-    const ptyId = livePty?.pty.ptyId
+    const ptyId = livePty?.pty.ptyId ?? this.getLiveLeafForHandle(handle).leaf.ptyId
     if (!ptyId || !this.ptyController) {
       return null
     }
@@ -22043,7 +22372,11 @@ export class OrcaRuntimeService {
         await new Promise((resolve) => setTimeout(resolve, 150))
       }
       try {
-        const foregroundProcess = await this.ptyController.getForegroundProcess(ptyId)
+        const cachedForegroundProcess = await this.ptyController.getForegroundProcess(ptyId)
+        const foregroundProcess = isExpectedAgentProcess(cachedForegroundProcess, expectedProcess)
+          ? cachedForegroundProcess
+          : ((await this.ptyController.confirmForegroundProcess?.(ptyId)) ??
+            cachedForegroundProcess)
         if (isExpectedAgentProcess(foregroundProcess, expectedProcess)) {
           return ptyId
         }
@@ -22061,11 +22394,22 @@ export class OrcaRuntimeService {
     return null
   }
 
-  private waitForStartupDraftReady(handle: string, agent: TuiAgent): Promise<string | null> {
+  private async waitForStartupDraftReady(
+    handle: string,
+    agent: TuiAgent,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<string | null> {
     const livePty = this.getLivePtyForHandle(handle)
-    const ptyId = livePty?.pty.ptyId
+    let ptyId = livePty?.pty.ptyId ?? null
     if (!ptyId) {
-      return Promise.resolve(null)
+      try {
+        ptyId = this.getLiveLeafForHandle(handle).leaf.ptyId
+        if (!ptyId) {
+          ptyId = await this.waitForLeafPtyId(handle)
+        }
+      } catch {
+        return null
+      }
     }
     const readySignal =
       TUI_AGENT_CONFIG[agent].draftPasteReadySignal ?? 'render-quiet-after-bracketed-paste'
@@ -22075,6 +22419,7 @@ export class OrcaRuntimeService {
       let quietTimer: NodeJS.Timeout | null = null
       let hardTimer: NodeJS.Timeout | null = null
       let unsubscribe: (() => void) | null = null
+      const onAbort = (): void => finish(null)
 
       const finish = (value: string | null): void => {
         if (settled) {
@@ -22088,6 +22433,7 @@ export class OrcaRuntimeService {
           clearTimeout(hardTimer)
         }
         unsubscribe?.()
+        options?.signal?.removeEventListener('abort', onAbort)
         resolve(value)
       }
 
@@ -22114,7 +22460,12 @@ export class OrcaRuntimeService {
       if (replay) {
         observeData(replay)
       }
-      hardTimer = setTimeout(() => finish(null), DRAFT_PASTE_READY_TIMEOUT_MS)
+      if (options?.signal?.aborted) {
+        finish(null)
+        return
+      }
+      options?.signal?.addEventListener('abort', onAbort, { once: true })
+      hardTimer = setTimeout(() => finish(null), options?.timeoutMs ?? DRAFT_PASTE_READY_TIMEOUT_MS)
     })
   }
 
@@ -25517,14 +25868,18 @@ export class OrcaRuntimeService {
 
   private toAgentSessionOptions(
     preferences: AgentLaunchPreferences | undefined
-  ): Record<string, string> | undefined {
+  ): Record<string, SessionOptionValue> | undefined {
     if (!preferences) {
       return undefined
     }
     const options = {
       ...(preferences.model ? { model: preferences.model } : {}),
       ...(preferences.effort ? { effort: preferences.effort } : {}),
-      ...(preferences.mode ? { mode: preferences.mode } : {})
+      ...(preferences.mode === 'fast'
+        ? { fastMode: true }
+        : preferences.mode === 'standard'
+          ? { fastMode: false }
+          : {})
     }
     return Object.keys(options).length > 0 ? options : undefined
   }
@@ -25571,10 +25926,12 @@ export class OrcaRuntimeService {
       agent: request.agent,
       providerSession: identity.providerSession,
       cmdOverrides: settings.agentCmdOverrides ?? {},
-      agentArgs:
+      agentArgs: appendExtraAgentLaunchArgs(
         request.agentArgs !== undefined
           ? request.agentArgs
           : resolveTuiAgentLaunchArgs(request.agent, settings.agentDefaultArgs),
+        request.extraAgentArgs
+      ),
       agentEnv: resolveTuiAgentLaunchEnv(request.agent, settings.agentDefaultEnv),
       ompResumeFilePath: request.ompResumeFilePath,
       sessionOptions: this.toAgentSessionOptions(request.launchPreferences),
@@ -25597,11 +25954,15 @@ export class OrcaRuntimeService {
     if (_caller.signal?.aborted) {
       throw new Error('client_disconnected')
     }
+    const trustedLocalStartup = _caller.clientKind === undefined
     const terminal = await this.createTerminal(`id:${workspace.id}`, {
-      command: startup.launchCommand,
-      env: startup.env,
-      launchConfig: startup.launchConfig,
+      command: trustedLocalStartup && request.command ? request.command : startup.launchCommand,
+      env: trustedLocalStartup && request.env ? request.env : startup.env,
+      ...(trustedLocalStartup && request.envToDelete ? { envToDelete: request.envToDelete } : {}),
+      launchConfig:
+        trustedLocalStartup && request.launchConfig ? request.launchConfig : startup.launchConfig,
       launchAgent: request.agent,
+      resumeProviderSession: identity.providerSession,
       presentation: request.presentation ?? 'background',
       tabId: request.placement?.tabId,
       leafId: request.placement?.leafId,
@@ -25641,6 +26002,7 @@ export class OrcaRuntimeService {
           request.promptDelivery ?? null,
           request.agentArgs ?? null,
           request.agentArgs === undefined ? 'host-default' : 'client-override',
+          request.extraAgentArgs ?? null,
           request.launchPreferences?.model ?? null,
           request.launchPreferences?.effort ?? null,
           request.launchPreferences?.mode ?? null,
@@ -25707,6 +26069,7 @@ export class OrcaRuntimeService {
             request.promptDelivery ?? null,
             request.agentArgs ?? null,
             request.agentArgs === undefined ? 'host-default' : 'client-override',
+            request.extraAgentArgs ?? null,
             request.launchPreferences?.model ?? null,
             request.launchPreferences?.effort ?? null,
             request.launchPreferences?.mode ?? null,
@@ -25734,10 +26097,12 @@ export class OrcaRuntimeService {
       const startupArgs = {
         agent: request.agent,
         cmdOverrides: settings.agentCmdOverrides ?? {},
-        agentArgs:
+        agentArgs: appendExtraAgentLaunchArgs(
           request.agentArgs !== undefined
             ? request.agentArgs
             : resolveTuiAgentLaunchArgs(request.agent, settings.agentDefaultArgs),
+          request.extraAgentArgs
+        ),
         agentEnv: resolveTuiAgentLaunchEnv(request.agent, settings.agentDefaultEnv),
         sessionOptions: this.toAgentSessionOptions(request.launchPreferences),
         platform,
@@ -26108,7 +26473,8 @@ export class OrcaRuntimeService {
         this.registerPty(result.id, workspace.id, workspace.connectionId, {
           tabId,
           leafId,
-          ...(result.incarnationId ? { incarnationId: result.incarnationId } : {})
+          ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
+          providerSession: launchOpts.resumeProviderSession ?? null
         })
         const pty = this.getOrCreatePtyWorktreeRecord(result.id)
         if (pty) {
@@ -26134,6 +26500,9 @@ export class OrcaRuntimeService {
           }
           pty.tabId = tabId
           pty.paneKey = paneKey
+          if (pty.providerSession && pty.launchAgent) {
+            this.publishPtyAgentProviderSession(pty, pty.launchAgent, pty.providerSession)
+          }
         }
         const handle = pty ? this.issuePtyHandle(pty) : preAllocatedHandle
         if (pty && !adoptedStablePane && launchOpts.deferMobileSessionPublish !== true) {
@@ -27406,7 +27775,7 @@ export class OrcaRuntimeService {
 
   async focusTerminal(
     handle: string,
-    options: { navigateHost?: boolean } = {}
+    options: { navigateHost?: boolean; viewMode?: 'terminal' | 'chat' } = {}
   ): Promise<RuntimeTerminalFocus> {
     const navigateHost = options.navigateHost !== false
     const livePtyIdentity = (): RuntimeTerminalFocus => {
@@ -27477,7 +27846,12 @@ export class OrcaRuntimeService {
             ptyId: live.pty.ptyId,
             title: getLatestPtyTitle(live.pty),
             ...(live.pty.launchConfig
-              ? { launchConfig: copySleepingAgentLaunchConfig(live.pty.launchConfig) }
+              ? {
+                  launchConfig: {
+                    ...copySleepingAgentLaunchConfig(live.pty.launchConfig),
+                    ...(options.viewMode ? { viewMode: options.viewMode } : {})
+                  }
+                }
               : {}),
             ...(live.pty.launchToken ? { launchToken: live.pty.launchToken } : {}),
             ...(live.pty.launchAgent ? { launchAgent: live.pty.launchAgent } : {}),
@@ -27562,8 +27936,23 @@ export class OrcaRuntimeService {
     })
   }
 
-  async closeTerminal(handle: string): Promise<RuntimeTerminalClose> {
+  async closeTerminal(
+    handle: string,
+    options?: { force?: boolean }
+  ): Promise<RuntimeTerminalClose> {
     const pty = this.getLivePtyForHandle(handle)
+    // A room-owned harness outlives its terminal view — but room-owned stops
+    // (participant removal, reconfigure) pass `force` and must really kill it.
+    const roomParticipant = options?.force
+      ? null
+      : this._roomService?.participantForTerminal(handle)
+    if (roomParticipant && pty) {
+      return {
+        handle,
+        tabId: pty.pty.tabId ?? pty.record.tabId,
+        ptyKilled: false
+      }
+    }
     this.claudeAgentTeams.removeTeamForLeaderHandle(handle)
     if (pty) {
       // Why: PTY exit can immediately replace a ready SSH publication with a pending one, so capture its durable HUB surface before killing it.
@@ -27610,6 +27999,15 @@ export class OrcaRuntimeService {
 
   async closeTerminalTab(handle: string): Promise<RuntimeTerminalClose> {
     const pty = this.getLivePtyForHandle(handle)
+    const roomParticipant = this._roomService?.participantForTerminal(handle)
+    if (roomParticipant && pty) {
+      return {
+        handle,
+        tabId: pty.pty.tabId ?? pty.record.tabId,
+        closeMode: 'tab',
+        ptyKilled: false
+      }
+    }
     if (pty) {
       const tabId = pty.pty.tabId
       if (!tabId) {
@@ -29957,6 +30355,7 @@ export class OrcaRuntimeService {
         | 'isWsl'
         | 'wslDistro'
         | 'incarnationId'
+        | 'providerSession'
       >
     > = {}
   ): RuntimePtyWorktreeRecord {
@@ -29988,6 +30387,7 @@ export class OrcaRuntimeService {
         launchIncarnationId: null,
         launchAgent: null,
         foregroundAgent: null,
+        providerSession: state.providerSession ?? null,
         connected: state.connected ?? true,
         disconnectedAt: state.connected === false ? Date.now() : null,
         lastExitCode: null,
@@ -30033,6 +30433,9 @@ export class OrcaRuntimeService {
     pty.worktreeId = worktreeId
     if (state.incarnationId !== undefined) {
       pty.incarnationId = state.incarnationId
+    }
+    if (state.providerSession !== undefined) {
+      pty.providerSession = state.providerSession
     }
     if (state.connectionId !== undefined) {
       pty.connectionId = state.connectionId
@@ -31831,7 +32234,14 @@ export class OrcaRuntimeService {
   }
 
   getAgentStatusTerminalHandleForPaneKey(paneKey: string): string | undefined {
-    return this.getTerminalHandleForPaneKey(paneKey) ?? undefined
+    const direct = this.getTerminalHandleForPaneKey(paneKey)
+    if (direct) {
+      return direct
+    }
+    // Room-owned harnesses outlive their renderer panes; the room's durable
+    // pane binding is the only runtime identity the renderer can attribute
+    // their statuses with (sidebar rows need worktree attribution evidence).
+    return this._roomService?.participantForPane(paneKey)?.terminalHandle ?? undefined
   }
 
   getAgentStatusLaunchConfigForPaneKey(
@@ -37538,6 +37948,13 @@ function isKnownReadyPromptPreview(preview: string): boolean {
     return false
   }
   return true
+}
+
+function appendExtraAgentLaunchArgs(base: string | null, extra: string | undefined): string | null {
+  if (!extra?.trim()) {
+    return base
+  }
+  return base?.trim() ? `${base} ${extra}` : extra
 }
 
 function detectTerminalWaitBlockedReason(preview: string): RuntimeTerminalWaitBlockedReason | null {

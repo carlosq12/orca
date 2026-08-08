@@ -255,4 +255,5 @@ export type IpcPtyTransportOptions = {
   onAgentBecameWorking?: () => void
   onAgentExited?: () => void
   onAgentStatus?: (payload: ParsedAgentStatusPayload) => void
+  onProviderSessionResumeFailure?: () => void
 }

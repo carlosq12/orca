@@ -1,11 +1,13 @@
 import React from 'react'
 import { resolveTerminalTabTitle } from '../../../../shared/tab-title-resolution'
 import type { OpenFile } from '../../store/slices/editor'
+import { useAppStore } from '../../store'
 import { canToggleNativeChat } from '../native-chat/native-chat-availability'
 import { resolveCommittedTitleAgentType } from '@/lib/pane-agent-evidence'
 import SortableTab from './SortableTab'
 import EditorFileTab from './EditorFileTab'
 import BrowserTab from './BrowserTab'
+import { RoomTab } from './RoomTab'
 import type { DropIndicator } from './drop-indicator'
 import type { TabDragItemData } from '../tab-group/useTabDragSplit'
 import { getTabDragLabel, type TabBarItem } from './tab-bar-item-model'
@@ -29,11 +31,6 @@ export function renderTabBarItems({
 }): React.ReactNode[] {
   const {
     worktreeId,
-    activeTabId,
-    activeFileId,
-    activeBrowserTabId,
-    activeSimulatorTabId,
-    activeTabType,
     expandedPaneByTabId,
     onActivate,
     onClose,
@@ -60,7 +57,8 @@ export function renderTabBarItems({
     nativeChatTabWideFallbackUnsafeTabsById,
     nativeChatTranscriptIsLocalReadable,
     toggleTabViewMode,
-    statusByRelativePath
+    statusByRelativePath,
+    activeGroupTabId
   } = runtime
 
   return items.map((item, index) => {
@@ -113,10 +111,7 @@ export function renderTabBarItems({
           }
           hasTabsToRight={index < items.length - 1}
           hasTabsToLeft={index > 0}
-          isActive={
-            (activeTabType === 'terminal' || activeTabType === 'simulator') &&
-            item.id === activeTabId
-          }
+          isActive={activeGroupTabId === item.unifiedTabId}
           isPinned={item.isPinned}
           isExpanded={expandedPaneByTabId[item.id] === true}
           onActivate={onActivate}
@@ -139,7 +134,7 @@ export function renderTabBarItems({
         <BrowserTab
           key={item.id}
           tab={item.data}
-          isActive={activeTabType === 'browser' && activeBrowserTabId === item.id}
+          isActive={activeGroupTabId === item.unifiedTabId}
           isPinned={item.isPinned}
           hasTabsToRight={index < items.length - 1}
           hasTabsToLeft={index > 0}
@@ -161,6 +156,22 @@ export function renderTabBarItems({
         />
       )
     }
+    if (item.type === 'room') {
+      return (
+        <RoomTab
+          key={item.id}
+          tab={item.data}
+          isActive={activeGroupTabId === item.unifiedTabId}
+          hasTabsToRight={index < items.length - 1}
+          onActivate={() => {
+            useAppStore.getState().activateTab(item.unifiedTabId, { worktreeId })
+          }}
+          onClose={() => {
+            useAppStore.getState().closeUnifiedTab(item.unifiedTabId)
+          }}
+        />
+      )
+    }
     if (item.type === 'simulator') {
       const simulatorLabel = item.data.label || 'Mobile Emulator'
       const simulatorFile: OpenFile & { tabId: string } = {
@@ -178,7 +189,7 @@ export function renderTabBarItems({
         <EditorFileTab
           key={item.id}
           file={simulatorFile}
-          isActive={activeTabType === 'simulator' && item.id === activeSimulatorTabId}
+          isActive={activeGroupTabId === item.unifiedTabId}
           isPinned={item.isPinned}
           hasTabsToRight={index < items.length - 1}
           hasTabsToLeft={index > 0}
@@ -202,9 +213,7 @@ export function renderTabBarItems({
       <EditorFileTab
         key={item.id}
         file={item.data}
-        isActive={
-          (activeTabType === 'editor' || activeTabType === 'simulator') && activeFileId === item.id
-        }
+        isActive={activeGroupTabId === item.unifiedTabId}
         isPinned={item.isPinned}
         hasTabsToRight={index < items.length - 1}
         hasTabsToLeft={index > 0}

@@ -1400,6 +1400,7 @@ function createRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime']> {
     onTerminalFitOverrideChanged: () => noopUnsubscribe,
     onTerminalDriverChanged: () => noopUnsubscribe,
     onNativeChatLaunchDraftResolved: () => noopUnsubscribe,
+    onRoomEvent: () => noopUnsubscribe,
     onBrowserDriverChanged: () => noopUnsubscribe
   }
 }
