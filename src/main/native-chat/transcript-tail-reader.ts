@@ -24,6 +24,7 @@ import {
   wslGatedStat
 } from './wsl-transcript-fs-access'
 import { wslTranscriptFsRefusal } from './wsl-transcript-fs-gate'
+import { mergeNativeChatHookActivity, nativeChatHookActivityStore } from './hook-activity-store'
 
 export const MAX_NATIVE_CHAT_TRANSCRIPT_RECORD_BYTES = 2 * 1024 * 1024
 const TAIL_CHUNK_BYTES = 64 * 1024
@@ -291,7 +292,11 @@ export async function readNativeChatTranscriptTail(
     )
     signal?.throwIfAborted()
     return {
-      messages: result.messages,
+      messages: mergeNativeChatHookActivity(
+        result.messages,
+        nativeChatHookActivityStore.read(args.agent, args.sessionId),
+        args.beforeOffset === undefined
+      ),
       // Why: an older pagination page must not rewind the live lifecycle; only
       // the current transcript tail can authoritatively describe turn state.
       ...(args.beforeOffset === undefined && result.lifecycle

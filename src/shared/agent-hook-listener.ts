@@ -55,7 +55,11 @@ import {
   type CodexSubagentTranscriptState
 } from './codex-subagent-transcript'
 import { ORCA_HOOK_PROTOCOL_VERSION } from './agent-hook-types'
-import { REMOTE_AGENT_HOOK_ENV, type AgentHookSource } from './agent-hook-relay'
+import {
+  REMOTE_AGENT_HOOK_ENV,
+  type AgentHookSource,
+  type AgentHookToolActivity
+} from './agent-hook-relay'
 import {
   agentProviderSessionsEqual,
   extractAgentProviderSession,
@@ -348,6 +352,8 @@ export type AgentHookEventPayload = {
   compactTrigger?: 'manual' | 'auto'
   /** Claude tool-use identifier when the hook source exposes one. */
   toolUseId?: string
+  /** Full native tool arguments/result for consumers that render activity. */
+  toolActivity?: AgentHookToolActivity
   /** Claude agent/subagent identifier when the hook source exposes one. */
   toolAgentId?: string
   /** Agent/subagent type from the source hook payload, when present. */
@@ -987,7 +993,40 @@ function extractToolResponseText(toolResponse: unknown): string | undefined {
       }
     }
   }
+  const nested = record.output ?? record.result
+  if (nested !== undefined && nested !== toolResponse) {
+    return extractToolResponseText(nested)
+  }
   return undefined
+}
+
+function extractCodexToolActivity(
+  eventName: unknown,
+  hookPayload: Record<string, unknown>
+): AgentHookToolActivity | undefined {
+  if (eventName !== 'PreToolUse' && eventName !== 'PostToolUse') {
+    return undefined
+  }
+  const input = hookPayload.tool_input ?? hookPayload.input ?? hookPayload.arguments
+  if (eventName === 'PreToolUse') {
+    return input === undefined ? {} : { input }
+  }
+  const response =
+    hookPayload.tool_response ?? hookPayload.tool_output ?? hookPayload.output ?? hookPayload.result
+  const responseRecord =
+    typeof response === 'object' && response !== null
+      ? (response as Record<string, unknown>)
+      : undefined
+  const output =
+    extractToolResponseText(response) ??
+    (response === undefined ? undefined : JSON.stringify(response))
+  return {
+    ...(input === undefined ? {} : { input }),
+    ...(output !== undefined ? { output } : {}),
+    ...(responseRecord?.success === false || responseRecord?.is_error === true
+      ? { isError: true }
+      : {})
+  }
 }
 
 const TRANSCRIPT_CHUNK_BYTES = 64 * 1024
@@ -2879,9 +2918,9 @@ function normalizeClaudeEvent(
   // PostCompact clears it so a finished compact cannot leave a sticky working spinner (#11352).
   const reportedStateName =
     eventName === 'UserPromptSubmit' ||
+    eventName === 'PreCompact' ||
     eventName === 'PostToolUse' ||
     eventName === 'PostToolUseFailure' ||
-    eventName === 'PreCompact' ||
     (eventName === 'PostCompact' && hookPayload.trigger === 'auto') ||
     (eventName === 'PreToolUse' && !isAskUserQuestion)
       ? 'working'
@@ -3704,12 +3743,13 @@ function normalizeCodexEvent(
   const stateName =
     eventName === 'SessionStart' ||
     eventName === 'UserPromptSubmit' ||
+    eventName === 'PreCompact' ||
     (eventName === 'PreToolUse' && !isUserInputPreTool) ||
     eventName === 'PostToolUse'
       ? 'working'
       : eventName === 'PermissionRequest' || isUserInputPreTool
         ? 'waiting'
-        : eventName === 'Stop'
+        : eventName === 'Stop' || eventName === 'PostCompact'
           ? 'done'
           : null
   if (!stateName) {
@@ -4112,13 +4152,19 @@ function normalizeGrokEvent(
 
   let stateName: 'working' | 'waiting' | 'done' | null = null
   if (
-    isGrokEvent(eventName, 'user_prompt_submit', 'post_tool_use', 'post_tool_use_failure') ||
+    isGrokEvent(
+      eventName,
+      'user_prompt_submit',
+      'post_tool_use',
+      'post_tool_use_failure',
+      'pre_compact'
+    ) ||
     (isGrokEvent(eventName, 'pre_tool_use') && !isUserInputPreTool)
   ) {
     stateName = 'working'
   } else if (isUserInputPreTool) {
     stateName = 'waiting'
-  } else if (isGrokEvent(eventName, 'stop', 'session_end', 'stop_failure')) {
+  } else if (isGrokEvent(eventName, 'stop', 'session_end', 'stop_failure', 'post_compact')) {
     stateName = 'done'
   } else if (
     isGrokEvent(eventName, 'notification') &&
@@ -4457,6 +4503,9 @@ export function normalizeHookPayload(
       payload = normalizeKimiEvent(state, eventName, promptText, paneKey, hookPayloadRecord)
       break
   }
+  if (source === 'claude' && readStringField(record, 'agent') === 'openclaude' && payload) {
+    payload = { ...payload, agentType: 'openclaude' }
+  }
 
   const providerSessionOnly =
     (source === 'pi' || source === 'prime-agent') &&
@@ -4470,6 +4519,11 @@ export function normalizeHookPayload(
       : null)
   const restoredUnconfirmed =
     source === 'claude' && state.claudeUnconfirmedRestoredStatusPaneKeys.delete(paneKey)
+  const toolUseId = readFirstString(hookPayloadRecord, ['tool_use_id', 'toolUseId'])
+  const toolActivity =
+    source === 'codex' && toolUseId
+      ? extractCodexToolActivity(eventName, hookPayloadRecord)
+      : undefined
   return transportPayload
     ? {
         paneKey,
@@ -4496,7 +4550,8 @@ export function normalizeHookPayload(
         hookEventName: typeof eventName === 'string' ? eventName : undefined,
         providerPromptId,
         compactTrigger,
-        toolUseId: readFirstString(hookPayloadRecord, ['tool_use_id', 'toolUseId']),
+        toolUseId,
+        ...(toolActivity ? { toolActivity } : {}),
         toolAgentId: readFirstString(hookPayloadRecord, ['agent_id', 'agentId']),
         toolAgentType: readString(hookPayloadRecord, 'agent_type'),
         ...(source === 'claude'

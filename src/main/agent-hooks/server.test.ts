@@ -6837,6 +6837,60 @@ describe('Last-status persistence', () => {
     }
   })
 
+  it('keeps one pane status when a provider session moves to a new pane', async () => {
+    mkdirSync(join(userDataPath, 'agent-hooks'), { recursive: true })
+    const older = recentTs()
+    const newer = recentTs(1_000)
+    const persistedEntry = (paneKey: string, tabId: string, receivedAt: number) => ({
+      paneKey,
+      tabId,
+      worktreeId: 'wt-1',
+      connectionId: null,
+      providerSession: { key: 'session_id', id: 'shared-session' },
+      receivedAt,
+      stateStartedAt: receivedAt,
+      payload: { state: 'done', prompt: 'room turn', agentType: 'claude' }
+    })
+    writeFileSync(
+      lastStatusPath(),
+      JSON.stringify({
+        version: 2,
+        entries: {
+          [OLD_PANE]: persistedEntry(OLD_PANE, 'tab-old', older),
+          [FRESH_PANE]: persistedEntry(FRESH_PANE, 'tab-fresh', newer)
+        }
+      }),
+      'utf8'
+    )
+
+    const server = new AgentHookServer()
+    const cleared = vi.fn()
+    server.setPaneStatusClearListener(cleared)
+    await server.start({ env: 'production', userDataPath })
+    try {
+      expect(server.getStatusSnapshot().map((entry) => entry.paneKey)).toEqual([FRESH_PANE])
+
+      const response = await postHookEvent(
+        server,
+        buildBody({
+          hook_event_name: 'Stop',
+          session_id: 'shared-session',
+          prompt: 'room turn'
+        })
+      )
+
+      expect(response.status).toBe(204)
+      expect(server.getStatusSnapshot().map((entry) => entry.paneKey)).toEqual([PANE])
+      expect(cleared).toHaveBeenCalledWith({ paneKey: FRESH_PANE })
+      server.flushStatusPersistSync()
+      expect(Object.keys(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries)).toEqual([
+        PANE
+      ])
+    } finally {
+      server.stop()
+    }
+  })
+
   it('scrubs a legacy persisted launch bearer while retaining its authority commitment', async () => {
     mkdirSync(join(userDataPath, 'agent-hooks'), { recursive: true })
     const receivedAt = recentTs()

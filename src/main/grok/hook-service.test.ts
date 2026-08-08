@@ -228,8 +228,10 @@ describe('GrokHookService', () => {
     expect(Object.keys(config.hooks).sort()).toEqual(
       [
         'Notification',
+        'PostCompact',
         'PostToolUse',
         'PostToolUseFailure',
+        'PreCompact',
         'PreToolUse',
         'SessionEnd',
         'SessionStart',
