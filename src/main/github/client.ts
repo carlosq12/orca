@@ -19,7 +19,8 @@ import type {
   GitHubPullRequestStateUpdate,
   GitHubRerunPRChecksResult,
   GitHubPRMergeMethod,
-  GitHubPRMergeMethodSettings
+  GitHubPRMergeMethodSettings,
+  GitHubPRMergeEvidence
 } from '../../shared/types'
 import type { CreateHostedReviewInput, CreateHostedReviewResult } from '../../shared/hosted-review'
 import {
@@ -4152,6 +4153,92 @@ query($owner: String!, $repo: String!, $pr: Int!) {
   }
 }`
 
+const PR_MERGE_EVIDENCE_QUERY = `
+query($owner: String!, $repo: String!, $pr: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      number
+      headRefOid
+      baseRefName
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { isResolved }
+      }
+      files(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { path }
+      }
+    }
+  }
+}`
+
+/** Fresh, bounded evidence for an owner-authorized exact-head merge. */
+export async function getPRMergeEvidence(
+  repoPath: string,
+  prNumber: number,
+  prRepo?: GitHubApiRepository | null,
+  connectionId?: string | null,
+  localGitOptions: LocalGitExecOptions = {}
+): Promise<GitHubPRMergeEvidence> {
+  const { ownerRepo, ghOptions } = await resolveGitHubRepoExecution(
+    repoPath,
+    prRepo,
+    connectionId,
+    localGitOptions
+  )
+  if (!ownerRepo) throw new Error('Could not resolve GitHub owner/repo for this repository')
+  await assertRateLimitBudget('graphql', ownerRepo, ghOptions)
+  await acquire()
+  try {
+    const { stdout } = await ghExecFileAsync(
+      [
+        'api',
+        'graphql',
+        '-f',
+        `query=${PR_MERGE_EVIDENCE_QUERY}`,
+        '-f',
+        `owner=${ownerRepo.owner}`,
+        '-f',
+        `repo=${ownerRepo.repo}`,
+        '-F',
+        `pr=${prNumber}`
+      ],
+      ghOptions
+    )
+    noteRepositoryRateLimitSpend(ownerRepo, 'graphql', 1, ghOptions)
+    const pr = (JSON.parse(stdout) as {
+      data?: {
+        repository?: {
+          pullRequest?: {
+            number?: number
+            headRefOid?: string
+            baseRefName?: string
+            reviewThreads?: { pageInfo?: { hasNextPage?: boolean }; nodes?: { isResolved?: boolean }[] }
+            files?: { pageInfo?: { hasNextPage?: boolean }; nodes?: { path?: string }[] }
+          }
+        }
+      }
+    }).data?.repository?.pullRequest
+    if (!pr || pr.number !== prNumber || !pr.headRefOid || !pr.baseRefName) {
+      throw new Error('GitHub returned incomplete PR merge evidence')
+    }
+    const threads = pr.reviewThreads
+    const files = pr.files
+    return {
+      repo: ownerRepo,
+      prNumber,
+      headSha: pr.headRefOid,
+      baseRefName: pr.baseRefName,
+      reviewThreadsComplete: threads?.pageInfo?.hasNextPage === false,
+      unresolvedReviewThreadCount: (threads?.nodes ?? []).filter((thread) => thread.isResolved !== true).length,
+      filesComplete: files?.pageInfo?.hasNextPage === false,
+      files: (files?.nodes ?? []).map((file) => file.path).filter((path): path is string => Boolean(path))
+    }
+  } finally {
+    release()
+  }
+}
+
 /**
  * Get all comments on a PR — both top-level conversation comments and inline
  * review comments (including suggestions). Uses GraphQL for review threads
@@ -4640,7 +4727,8 @@ export async function mergePR(
   method: 'merge' | 'squash' | 'rebase' = 'squash',
   connectionId?: string | null,
   prRepo?: GitHubApiRepository | null,
-  localGitOptions: LocalGitExecOptions = {}
+  localGitOptions: LocalGitExecOptions = {},
+  expectedHeadOid?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const { ownerRepo, ghOptions } = await resolveGitHubRepoExecution(
     repoPath,
@@ -4667,6 +4755,11 @@ export async function mergePR(
 
     // Don't use --delete-branch: it deletes the local branch, which fails while the worktree is checked out on it.
     const args = ['pr', 'merge', String(prNumber), `--${method}`]
+    if (expectedHeadOid) {
+      // Why: this is GitHub's atomic compare-and-merge fence. A separate fresh
+      // read followed by an unfenced merge still permits head drift in between.
+      args.push('--match-head-commit', expectedHeadOid)
+    }
     if (ownerRepo) {
       args.push('--repo', `${ownerRepo.owner}/${ownerRepo.repo}`)
     }
