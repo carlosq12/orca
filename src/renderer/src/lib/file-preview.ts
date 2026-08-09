@@ -10,7 +10,7 @@ import { createWebRuntimeSessionBrowserTab } from '@/runtime/web-runtime-session
 import { observeE2eWebRuntimeBrowserCreation } from '@/runtime/web-runtime-browser-creation-e2e-fault'
 import { useAppStore } from '@/store'
 import type { AppState } from '@/store/types'
-import { findSiblingGroupId } from '@/store/slices/tabs'
+import { resolveSideGroupPlacement, resolveSourceGroupId } from '@/lib/side-group-placement'
 
 export type PreviewableLanguage = 'html'
 export const REMOTE_FILE_BROWSER_UNSUPPORTED_MESSAGE =
@@ -191,30 +191,28 @@ export function openFilePreviewToSide(params: {
     return
   }
 
-  // Resolve the group this action originated from. Prefer the caller-supplied
-  // id (the tab's own group under split-pane layouts), fall back to the
-  // worktree's active group.
-  const sourceGroupId =
-    params.sourceGroupId ??
-    state.activeGroupIdByWorktree[worktreeId] ??
-    state.groupsByWorktree[worktreeId]?.[0]?.id ??
-    null
+  const sourceGroupId = resolveSourceGroupId({
+    requestedGroupId: params.sourceGroupId,
+    activeGroupId: state.activeGroupIdByWorktree?.[worktreeId] ?? null,
+    fallbackGroupId: state.groupsByWorktree[worktreeId]?.[0]?.id ?? null
+  })
   if (!sourceGroupId) {
     return
   }
 
-  const layout = state.layoutByWorktree[worktreeId] ?? null
-  const existingSibling = layout ? findSiblingGroupId(layout, sourceGroupId) : null
-
-  let targetGroupId = existingSibling
-  if (!targetGroupId) {
-    // Why: no split yet — create one to the right so the preview lands beside
-    // the editor. Remote previews stay unfocused until click, so do not activate
-    // the empty group or a host snapshot will treat it as a terminal pane.
-    targetGroupId = environmentId
-      ? state.createEmptySplitGroup(worktreeId, sourceGroupId, 'right', { activate: false })
-      : state.createEmptySplitGroup(worktreeId, sourceGroupId, 'right')
-  }
+  const placement = resolveSideGroupPlacement({
+    layout: state.layoutByWorktree[worktreeId] ?? null,
+    sourceGroupId
+  })
+  // Why: no split yet — create one to the right so the preview lands beside the
+  // editor. Remote previews stay unfocused until click, so do not activate the
+  // empty group or a host snapshot will treat it as a terminal pane.
+  const targetGroupId =
+    placement.kind === 'existing'
+      ? placement.groupId
+      : environmentId
+        ? state.createEmptySplitGroup(worktreeId, sourceGroupId, 'right', { activate: false })
+        : state.createEmptySplitGroup(worktreeId, sourceGroupId, 'right')
   if (!targetGroupId) {
     return
   }
@@ -226,7 +224,7 @@ export function openFilePreviewToSide(params: {
         environmentId,
         url: target.url,
         clientTargetGroupId: targetGroupId,
-        clientTargetGroupCreated: !existingSibling,
+        clientTargetGroupCreated: placement.kind === 'split-right',
         focusOnCreate: false,
         stagedTitle: target.title,
         stagedFocusAddressBar: false
