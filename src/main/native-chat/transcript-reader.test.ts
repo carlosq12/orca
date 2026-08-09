@@ -205,7 +205,7 @@ describe('readNativeChatTranscript (codex)', () => {
         payload: {
           type: 'message',
           role: 'user',
-          content: [{ type: 'text', text: 'Run the build' }]
+          content: [{ type: 'input_text', text: 'Run the build' }]
         }
       },
       {
@@ -250,7 +250,11 @@ describe('readNativeChatTranscript (codex)', () => {
       {
         type: 'response_item',
         timestamp: '2026-06-01T10:00:05.000Z',
-        payload: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }
+        payload: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Done.' }]
+        }
       }
     ])
 

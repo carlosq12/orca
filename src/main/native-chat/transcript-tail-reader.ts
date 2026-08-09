@@ -4,13 +4,10 @@ import type {
   NativeChatMessage,
   NativeChatTurnLifecycle
 } from '../../shared/native-chat-types'
-import { resolveNativeChatTranscriptAgent } from '../../shared/native-chat-agent-support'
 import { resolveSessionFilePath, type ResolveSessionFileOptions } from './session-file-resolver'
 import {
-  decodeClaudeTranscriptLine,
-  decodeCodexTranscriptLine,
-  decodeGrokTranscriptLine,
-  decodeOmpTranscriptLine
+  nativeChatLineDecoderForAgent,
+  type NativeChatLineDecoder
 } from './transcript-line-decoders'
 import { transcriptFallbackId } from './transcript-fallback-id'
 import {
@@ -29,24 +26,7 @@ import { mergeNativeChatHookActivity, nativeChatHookActivityStore } from './hook
 export const MAX_NATIVE_CHAT_TRANSCRIPT_RECORD_BYTES = 2 * 1024 * 1024
 const TAIL_CHUNK_BYTES = 64 * 1024
 
-export type NativeChatLineDecoder = (line: string, fallbackId: string) => NativeChatMessage | null
-
-export function nativeChatLineDecoderForAgent(agent: AgentType): NativeChatLineDecoder | null {
-  const transcriptAgent = resolveNativeChatTranscriptAgent(agent)
-  if (transcriptAgent === 'claude') {
-    return decodeClaudeTranscriptLine
-  }
-  if (transcriptAgent === 'codex') {
-    return decodeCodexTranscriptLine
-  }
-  if (transcriptAgent === 'grok') {
-    return decodeGrokTranscriptLine
-  }
-  if (transcriptAgent === 'omp') {
-    return decodeOmpTranscriptLine
-  }
-  return null
-}
+export { nativeChatLineDecoderForAgent, type NativeChatLineDecoder }
 
 export async function readNativeChatTranscriptTailFile(
   filePath: string,
@@ -83,6 +63,24 @@ export async function readNativeChatTranscriptTailFile(
   let oversizedRecordCount = 0
   let ignoreNextMalformedRecord = false
   try {
+    if (decode.seedHistoryMode) {
+      const buffer = Buffer.allocUnsafe(Math.min(end, 64 * 1024))
+      const { bytesRead } = await wslGatedRead(
+        handle,
+        filePath,
+        buffer,
+        0,
+        buffer.length,
+        0,
+        'exact',
+        signal
+      )
+      signal?.throwIfAborted()
+      const newline = buffer.subarray(0, bytesRead).indexOf(0x0a)
+      decode.seedHistoryMode(
+        buffer.subarray(0, newline === -1 ? bytesRead : newline).toString('utf8')
+      )
+    }
     signal?.throwIfAborted()
     const consumedTo = includeTrailingLine
       ? end
