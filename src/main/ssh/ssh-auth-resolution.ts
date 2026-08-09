@@ -3,6 +3,7 @@ import { utils, type BaseAgent, type ParsedKey } from 'ssh2'
 import type { SshTarget } from '../../shared/ssh-types'
 import type { SshResolvedConfig } from './ssh-config-parser'
 import { createIdentityFilteredAgent } from './ssh-agent-identity-filter'
+import { getProbedAgentSocket, WINDOWS_OPENSSH_AGENT_PIPE } from './ssh-agent-socket-probe'
 import { resolveSshConfigHomePath } from './ssh-config-path-expansion'
 import { isOpenSshConfigBackedTarget } from './system-ssh-args'
 
@@ -16,7 +17,6 @@ const DEFAULT_KEY_PATHS = DEFAULT_KEY_NAMES.map((name) => `~/.ssh/${name}`)
 const DEFAULT_IDENTITY_PATHS = [...DEFAULT_KEY_NAMES, ...DEFAULT_SECURITY_KEY_NAMES].map(
   (name) => `~/.ssh/${name}`
 )
-const WINDOWS_OPENSSH_AGENT_PIPE = '\\\\.\\pipe\\openssh-ssh-agent'
 
 // Why: resolved IdentityFile paths are expanded before auth resolution, so they
 // won't match the ~/... form in DEFAULT_KEY_PATHS.
@@ -64,21 +64,42 @@ function expandIdentityAgentEnv(value: string): string | undefined {
 }
 
 function resolveDefaultAgentSocket(): string | undefined {
+  // Why: the probed socket is the first candidate proven to hold keys; absent a
+  // probe result, preserve the historical env/pipe fallback exactly.
   return (
+    getProbedAgentSocket() ||
     process.env.SSH_AUTH_SOCK ||
     (process.platform === 'win32' ? WINDOWS_OPENSSH_AGENT_PIPE : undefined)
   )
 }
 
-export function resolveAgentSocket(
-  target: Pick<SshTarget, 'identityAgent' | 'configHost' | 'source' | 'host'>,
+type IdentityAgentSource = Pick<SshTarget, 'identityAgent' | 'configHost' | 'source' | 'host'>
+
+function resolveConfiguredIdentityAgent(
+  target: IdentityAgentSource,
   resolved: Pick<SshResolvedConfig, 'identityAgent'> | null
-): string | undefined {
+): string | null | undefined {
   // Why: imported config-host targets may contain raw OpenSSH tokens like %d.
   // ssh -G resolves those tokens, so its value must win when available.
-  const configuredIdentityAgent = isOpenSshConfigBackedTarget(target)
+  return isOpenSshConfigBackedTarget(target)
     ? (resolved?.identityAgent ?? target.identityAgent)
     : (target.identityAgent ?? resolved?.identityAgent)
+}
+
+/** Whether an explicit `IdentityAgent` (incl. `none`) is configured — if so, the probed/default branch is unreachable and probing can be skipped. */
+export function hasConfiguredIdentityAgent(
+  target: IdentityAgentSource,
+  resolved: Pick<SshResolvedConfig, 'identityAgent'> | null
+): boolean {
+  return resolveConfiguredIdentityAgent(target, resolved) != null
+}
+
+/** Resolves the SSH agent socket path, honoring an explicit `IdentityAgent` before falling back to the probed/env/pipe default. */
+export function resolveAgentSocket(
+  target: IdentityAgentSource,
+  resolved: Pick<SshResolvedConfig, 'identityAgent'> | null
+): string | undefined {
+  const configuredIdentityAgent = resolveConfiguredIdentityAgent(target, resolved)
   if (configuredIdentityAgent != null) {
     const trimmed = configuredIdentityAgent.trim()
     if (!trimmed || trimmed.toLowerCase() === 'none') {
@@ -185,6 +206,7 @@ export function findEncryptedPrivateKeyPath(keys: PrivateKeyFile[]): string | un
   return undefined
 }
 
+/** Resolves the ssh2 `agent` config under `IdentitiesOnly`: filter to identity-file keys, fail closed only on explicitly configured files. */
 export function resolveAgentConfigValue(
   agentSocket: string,
   target: SshTarget,
@@ -195,5 +217,20 @@ export function resolveAgentConfigValue(
     return agentSocket
   }
 
-  return createIdentityFilteredAgent(agentSocket, resolveIdentityFilePaths(target, resolved))
+  const identityFilePaths = resolveIdentityFilePaths(target, resolved)
+  const filtered = createIdentityFilteredAgent(agentSocket, identityFilePaths)
+  if (filtered) {
+    return filtered
+  }
+  // Why: ssh -G injects default identity paths even when none are configured, so
+  // a deliberate restriction is only evidenced by an explicit non-default path or
+  // a default-named file that exists on disk yet yields no usable key — both fail
+  // closed; otherwise agent-only keys (e.g. 1Password) keep the raw agent.
+  const restrictedToFiles =
+    resolveExplicitPrivateKeyPaths(target, resolved).length > 0 ||
+    identityFilePaths.some((keyPath) => {
+      const resolvedPath = resolveSshConfigHomePath(keyPath)
+      return EXPANDED_DEFAULT_KEY_PATHS.includes(resolvedPath) && existsSync(resolvedPath)
+    })
+  return restrictedToFiles ? undefined : agentSocket
 }

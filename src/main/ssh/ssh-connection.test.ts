@@ -184,11 +184,19 @@ vi.mock('./ssh-config-parser', () => ({
   resolveWithSshG: vi.fn().mockResolvedValue(null)
 }))
 
+// Why: probing a developer's real SSH_AUTH_SOCK would hang fake-timer tests on real socket I/O.
+vi.mock('./ssh-agent-socket-probe', () => ({
+  probePreferredAgentSocket: vi.fn().mockResolvedValue(undefined),
+  getProbedAgentSocket: vi.fn().mockReturnValue(undefined),
+  WINDOWS_OPENSSH_AGENT_PIPE: '\\\\.\\pipe\\openssh-ssh-agent'
+}))
+
 import {
   SshConnection,
   shouldUseSystemSshTransport,
   type SshConnectionCallbacks
 } from './ssh-connection'
+import { probePreferredAgentSocket } from './ssh-agent-socket-probe'
 import { SshConnectionManager } from './ssh-connection-manager'
 import { resolveWithSshG, type SshResolvedConfig } from './ssh-config-parser'
 import {
@@ -363,6 +371,18 @@ describe('SshConnection', () => {
       'target-1',
       expect.objectContaining({ status: 'connected' })
     )
+  })
+
+  it('skips the agent socket probe when an IdentityAgent is explicitly configured', async () => {
+    vi.mocked(probePreferredAgentSocket).mockClear()
+    const conn = new SshConnection(
+      createTarget({ identityAgent: '~/.1password/agent.sock' }),
+      createCallbacks()
+    )
+
+    await conn.connect()
+
+    expect(probePreferredAgentSocket).not.toHaveBeenCalled()
   })
 
   it('enables TCP_NODELAY on the ssh2 client after ready', async () => {
@@ -745,6 +765,33 @@ describe('SshConnection', () => {
     await expect(superseded).rejects.toThrow('SSH connection attempt was cancelled')
     expect(conn.getState().status).toBe('connected')
     expect(published).not.toContain('error')
+  })
+
+  it('cancels a superseded attempt while the agent socket probe is stalled', async () => {
+    let releaseProbe: (() => void) | null = null
+    vi.mocked(probePreferredAgentSocket).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseProbe = () => resolve(undefined)
+        })
+    )
+    const conn = new SshConnection(createTarget(), createCallbacks())
+
+    const superseded = conn.connect()
+    // Why: the attempt crosses macrotask boundaries before parking inside the probe.
+    await vi.waitFor(() => {
+      if (!releaseProbe) {
+        throw new Error('probe not reached yet')
+      }
+    })
+
+    const current = conn.connect()
+    releaseProbe!()
+
+    await expect(superseded).rejects.toThrow('SSH connection attempt was cancelled')
+    await current
+    expect(conn.getState().status).toBe('connected')
+    expect(clientInstances).toHaveLength(1)
   })
 
   it('transitions through connecting → connected states', async () => {

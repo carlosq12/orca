@@ -35,6 +35,7 @@ import {
   INITIAL_RETRY_DELAY_MS,
   RECONNECT_BACKOFF_MS
 } from './ssh-connection-utils'
+import { _resetProbedAgentSocket, _setProbedAgentSocketForTest } from './ssh-agent-socket-probe'
 import { resolveEffectiveProxy } from './ssh-proxy-command'
 import type { SshTarget } from '../../shared/ssh-types'
 import type { SshResolvedConfig } from './ssh-config-parser'
@@ -397,6 +398,7 @@ describe('buildConnectConfig', () => {
     mockExistsSync.mockReturnValue(false)
     mockReadFileSync.mockReset()
     process.env.SSH_AUTH_SOCK = '/tmp/agent.sock'
+    _resetProbedAgentSocket()
   })
 
   afterEach(() => {
@@ -525,6 +527,30 @@ describe('buildConnectConfig', () => {
     }
   })
 
+  it('uses the probed agent socket for the default branch', () => {
+    // Arrange module state directly: simulate a completed probe.
+    // (probePreferredAgentSocket is exercised end-to-end in its own test file.)
+    _setProbedAgentSocketForTest('/tmp/1password-agent.sock')
+    const config = buildConnectConfig(makeTarget(), null)
+    expect(config.agent).toBe('/tmp/1password-agent.sock')
+  })
+
+  it('explicit IdentityAgent still wins over the probed socket', () => {
+    _setProbedAgentSocketForTest('/tmp/1password-agent.sock')
+    const config = buildConnectConfig(
+      makeTarget({ identityAgent: '/tmp/explicit-agent.sock' }),
+      null
+    )
+    expect(config.agent).toBe('/tmp/explicit-agent.sock')
+  })
+
+  it('falls back to env SSH_AUTH_SOCK when nothing was probed', () => {
+    _resetProbedAgentSocket()
+    process.env.SSH_AUTH_SOCK = '/tmp/env-agent.sock'
+    const config = buildConnectConfig(makeTarget(), null)
+    expect(config.agent).toBe('/tmp/env-agent.sock')
+  })
+
   it('uses configured IdentityAgent before SSH_AUTH_SOCK', () => {
     const config = buildConnectConfig(
       makeTarget(),
@@ -584,7 +610,7 @@ describe('buildConnectConfig', () => {
     expect(mockReadFileSync).toHaveBeenCalledWith('/home/user/.ssh/work_key.pub')
   })
 
-  it('does not offer broad agent auth when IdentitiesOnly keys cannot be parsed', () => {
+  it('does not offer the agent when a configured IdentitiesOnly key cannot be parsed', () => {
     mockReadFileSync.mockReturnValue(Buffer.from('not-a-key'))
     const config = buildConnectConfig(
       makeTarget(),
@@ -593,6 +619,60 @@ describe('buildConnectConfig', () => {
 
     expect(config.agent).toBeUndefined()
     expect(config.privateKey).toEqual(Buffer.from('not-a-key'))
+  })
+
+  it('does not offer the agent when a configured IdentitiesOnly identity file cannot be read', () => {
+    process.env.SSH_AUTH_SOCK = '/tmp/env-agent.sock'
+    const config = buildConnectConfig(
+      makeTarget({ identitiesOnly: true, identityFile: '/nonexistent/id_ed25519' }),
+      null
+    )
+    expect(config.agent).toBeUndefined()
+  })
+
+  it('falls back to the raw agent socket when IdentitiesOnly has no configured identity file', () => {
+    process.env.SSH_AUTH_SOCK = '/tmp/env-agent.sock'
+    const config = buildConnectConfig(makeTarget({ identitiesOnly: true }), null)
+    expect(config.agent).toBe('/tmp/env-agent.sock')
+  })
+
+  it('keeps the raw agent when ssh -G only injected missing default identity paths', () => {
+    // Why: ssh -G reports ~/.ssh/id_* defaults even with no IdentityFile configured.
+    process.env.SSH_AUTH_SOCK = '/tmp/env-agent.sock'
+    const config = buildConnectConfig(
+      makeTarget({ source: 'ssh-config', configHost: 'work' }),
+      makeResolved({
+        identityFile: [testHomePath('.ssh', 'id_ed25519'), testHomePath('.ssh', 'id_rsa')],
+        identitiesOnly: true
+      })
+    )
+    expect(config.agent).toBe('/tmp/env-agent.sock')
+  })
+
+  it('fails closed when an existing default-named IdentitiesOnly file yields no usable key', () => {
+    // Why: an explicitly configured ~/.ssh/id_* path looks identical to an ssh -G
+    // injected default; the file existing on disk is the evidence of intent.
+    mockExistsSync.mockImplementation(
+      (path: unknown) => path === testHomePath('.ssh', 'id_ed25519')
+    )
+    mockReadFileSync.mockReturnValue(Buffer.from('not-a-key'))
+    const config = buildConnectConfig(
+      makeTarget({ source: 'ssh-config', configHost: 'work' }),
+      makeResolved({ identityFile: [testHomePath('.ssh', 'id_ed25519')], identitiesOnly: true })
+    )
+    expect(config.agent).toBeUndefined()
+  })
+
+  it('fails closed when a config-backed target has an explicit unparseable IdentitiesOnly file', () => {
+    mockReadFileSync.mockReturnValue(Buffer.from('not-a-key'))
+    const config = buildConnectConfig(
+      makeTarget({ source: 'ssh-config', configHost: 'work' }),
+      makeResolved({
+        identityFile: [testHomePath('.ssh', 'id_ed25519'), '/home/user/.ssh/work_key'],
+        identitiesOnly: true
+      })
+    )
+    expect(config.agent).toBeUndefined()
   })
 
   it('includes unencrypted target.identityFile auth when an agent is available', () => {
