@@ -434,6 +434,17 @@ document.addEventListener(
     if (e.dataTransfer?.types.includes(ORCA_INTERNAL_FILE_DRAG_TYPE)) {
       return
     }
+    // Rooms need browser File bytes; path IPC would discard them before upload.
+    if (
+      e
+        .composedPath()
+        .some(
+          (entry) =>
+            entry instanceof HTMLElement && entry.dataset.roomAttachmentDropTarget === 'true'
+        )
+    ) {
+      return
+    }
 
     e.preventDefault()
     e.stopPropagation()
@@ -4130,6 +4141,10 @@ const api = {
       ipcRenderer.invoke('clipboard:readText', options),
     readSelectionClipboardText: (options?: ReadClipboardTextOptions): Promise<string> =>
       ipcRenderer.invoke('clipboard:readSelectionText', options),
+    readClipboardImage: (): Promise<{
+      content: ArrayBuffer
+      mimeType: 'image/png'
+    } | null> => ipcRenderer.invoke('clipboard:readImage'),
     saveClipboardImageAsTempFile: (args?: {
       connectionId?: string | null
       runtimeEnvironmentId?: string | null
