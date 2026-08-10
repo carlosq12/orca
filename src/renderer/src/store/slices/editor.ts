@@ -452,6 +452,7 @@ export type EditorSlice = {
   // Right sidebar
   rightSidebarOpen: boolean
   rightSidebarWidth: number
+  subagentSheetWidth: number
   rightSidebarTab: ActiveRightSidebarTab
   rightSidebarExplorerView: RightSidebarExplorerView
   rightSidebarRouteRequestId: number
@@ -461,6 +462,7 @@ export type EditorSlice = {
   toggleRightSidebar: () => void
   setRightSidebarOpen: (open: boolean) => void
   setRightSidebarWidth: (width: number) => void
+  setSubagentSheetWidth: (width: number) => void
   setRightSidebarTab: (tab: ActiveRightSidebarTab) => void
   setRightSidebarExplorerView: (view: RightSidebarExplorerView) => void
   showRightSidebarFiles: () => void
@@ -1562,6 +1564,7 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
   // Right sidebar
   rightSidebarOpen: false,
   rightSidebarWidth: 280,
+  subagentSheetWidth: 760,
   rightSidebarTab: 'explorer',
   rightSidebarExplorerView: 'files',
   rightSidebarRouteRequestId: 0,
@@ -1571,6 +1574,7 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
   toggleRightSidebar: () => set((s) => ({ rightSidebarOpen: !s.rightSidebarOpen })),
   setRightSidebarOpen: (open) => set({ rightSidebarOpen: open }),
   setRightSidebarWidth: (width) => set({ rightSidebarWidth: width }),
+  setSubagentSheetWidth: (width) => set({ subagentSheetWidth: width }),
   setRightSidebarTab: (tab) =>
     set((s) => ({
       rightSidebarTab: tab,

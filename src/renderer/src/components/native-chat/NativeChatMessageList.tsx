@@ -21,6 +21,7 @@ import {
 } from '../rooms/RoomActivityTimeline'
 import { buildRoomActivitySections } from '../rooms/room-activity-timeline'
 import { briefToolArg } from '../../../../shared/native-chat-tool-summary'
+import { isSubagentToolName, nativeChatToolLabel } from '../../../../shared/native-chat-tool-name'
 import { NativeChatMessageRow } from './NativeChatMessageRow'
 import { AgentSubagentTurnLink } from '../agent-subagents/AgentSubagentContext'
 
@@ -61,8 +62,13 @@ function NativeChatLiveActivity({
   const sections = useMemo(() => buildRoomActivitySections(messages), [messages])
   const latest = sections.at(-1)
   const latestTool = latest?.kind === 'tools' ? latest.tools.at(-1) : null
-  const label = latestTool ? liveActivityLabel(latestTool.kind) : 'Thinking'
-  const detail = latestTool ? briefToolArg(latestTool.call.input) : null
+  const subagentTool = latestTool ? isSubagentToolName(latestTool.call.name) : false
+  const label = latestTool
+    ? subagentTool
+      ? nativeChatToolLabel(latestTool.call.name)
+      : liveActivityLabel(latestTool.kind)
+    : 'Thinking'
+  const detail = latestTool && !subagentTool ? briefToolArg(latestTool.call.input) : null
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000)
@@ -118,6 +124,7 @@ function formatElapsed(startedAt: number, completedAt: number): string {
 function AssistantTurnRow({
   item,
   agent,
+  assistantLabel,
   expandSignal,
   onScrollMessageToTop,
   onLinkClick,
@@ -126,6 +133,7 @@ function AssistantTurnRow({
 }: {
   item: Extract<NativeChatConversationItem, { kind: 'assistant-turn' }>
   agent: NativeChatLiveSession['agent']
+  assistantLabel?: string
   expandSignal: boolean
   onScrollMessageToTop: (el: HTMLElement) => void
   onLinkClick?: CommentMarkdownLinkClickHandler
@@ -140,7 +148,9 @@ function AssistantTurnRow({
         <AgentIcon agent={iconAgent} size={16} />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="mb-1 text-xs font-semibold text-foreground">@{agent}</div>
+        <div className="mb-1 text-xs font-semibold text-foreground">
+          {assistantLabel ?? `@${agent}`}
+        </div>
         {item.working ? (
           showActivity ? (
             <NativeChatLiveActivity messages={item.activityMessages} startedAt={item.startedAt} />
@@ -164,6 +174,7 @@ function AssistantTurnRow({
             sourceKey={subagentSourceKey}
             startedAt={item.startedAt}
             completedAt={item.completedAt}
+            messages={item.activityMessages}
           />
         ) : null}
         {item.finalMessage ? (
@@ -189,7 +200,8 @@ export function NativeChatMessageList({
   onLinkClick,
   allowFileUriLinks = false,
   failedDeliveryMessageIds,
-  subagentSourceKey
+  subagentSourceKey,
+  assistantLabel
 }: {
   session: NativeChatLiveSession
   isWorking: boolean
@@ -203,6 +215,7 @@ export function NativeChatMessageList({
   allowFileUriLinks?: boolean
   failedDeliveryMessageIds?: ReadonlySet<string>
   subagentSourceKey?: string
+  assistantLabel?: string
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -361,6 +374,7 @@ export function NativeChatMessageList({
                 key={item.id}
                 item={item}
                 agent={session.agent}
+                assistantLabel={assistantLabel}
                 expandSignal={expandSignal}
                 onScrollMessageToTop={scrollMessageToTop}
                 onLinkClick={onLinkClick}
