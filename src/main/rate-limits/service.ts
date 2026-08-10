@@ -26,6 +26,13 @@ import { fetchGrokRateLimits } from './grok-fetcher'
 import { readGrokAuthSession } from './grok-auth'
 import { hasMiniMaxSessionCookie } from '../minimax/minimax-cookie-store'
 import { fetchMiniMaxRateLimits } from './minimax-fetcher'
+import {
+  hasZhipuCredentials,
+  readZhipuCredentials,
+  type ZhipuCredentials
+} from '../zhipu/zhipu-credential-store'
+import { ZHIPU_DEFAULT_BASE_URL } from '../../shared/zhipu-usage'
+import { fetchZhipuRateLimits } from './zhipu-fetcher'
 import { fetchOpenCodeGoRateLimits } from './opencode-go-usage-fetcher'
 import {
   normalizeCodexAccountSelectionTarget,
@@ -58,6 +65,11 @@ type MiniMaxRateLimitConfig = {
 
 type MiniMaxResolvedConfig = {
   config: MiniMaxRateLimitConfig
+  error: string | null
+}
+
+type ZhipuResolvedCredentials = {
+  credentials: ZhipuCredentials
   error: string | null
 }
 
@@ -109,6 +121,7 @@ type InternalRateLimitState = {
   antigravity: ProviderRateLimits | null
   minimax: ProviderRateLimits | null
   grok: ProviderRateLimits | null
+  zhipu: ProviderRateLimits | null
 }
 
 function normalizePollingInterval(ms: number): number {
@@ -175,7 +188,8 @@ export class RateLimitService {
     kimi: null,
     antigravity: null,
     minimax: null,
-    grok: null
+    grok: null,
+    zhipu: null
   }
   private grokAuthConfigured = readGrokAuthSession().status === 'ok'
   private pollInterval: number = DEFAULT_POLL_MS
@@ -190,6 +204,7 @@ export class RateLimitService {
     kimi: 0,
     minimax: 0,
     grok: 0,
+    zhipu: 0,
     antigravity: 0
   }
   // Why: consecutive failures drive exponential backoff of the fast activation-retry lane; reset on any success/unavailable result.
@@ -201,6 +216,7 @@ export class RateLimitService {
     kimi: 0,
     minimax: 0,
     grok: 0,
+    zhipu: 0,
     antigravity: 0
   }
   private mainWindow: BrowserWindow | null = null
@@ -218,8 +234,11 @@ export class RateLimitService {
   private lastClaudeAuthSnapshot: { configDir: string | null; provenance: string } | null = null
   private opencodeFetchGeneration = 0
   private minimaxFetchGeneration = 0
+  private zhipuFetchGeneration = 0
+  private zhipuCredentialsConfigured = hasZhipuCredentials()
   private lastOpencodeConfigHash = ''
   private lastMiniMaxConfigHash = ''
+  private lastZhipuConfigHash = ''
   private codexHomePathResolver: CodexHomePathResolver | null = null
   private codexFetchTarget: NormalizedCodexAccountSelectionTarget = {
     runtime: 'host',
@@ -388,6 +407,7 @@ export class RateLimitService {
       // Why: the cookie lives on the filesystem, not GlobalSettings; surface its presence so the renderer keeps the MiniMax bar across reloads.
       minimaxCookieConfigured: hasMiniMaxSessionCookie(),
       grokAuthConfigured: this.grokAuthConfigured,
+      zhipuCredentialsConfigured: this.zhipuCredentialsConfigured,
       claudeTarget: this.claudeFetchTarget,
       codexTarget: this.codexFetchTarget,
       inactiveClaudeAccounts: this.buildInactiveArray(
@@ -425,6 +445,16 @@ export class RateLimitService {
     this.updateState({
       ...this.state,
       minimax: this.withFetchingStatus(null, 'minimax')
+    })
+  }
+
+  invalidateZhipuCredentialState(): void {
+    this.zhipuFetchGeneration += 1
+    this.zhipuCredentialsConfigured = hasZhipuCredentials()
+    // Why: saving/forgetting the token can race an in-flight fetch; clear the visible snapshot before any old-token result returns.
+    this.updateState({
+      ...this.state,
+      zhipu: this.withFetchingStatus(null, 'zhipu')
     })
   }
 
@@ -871,6 +901,7 @@ export class RateLimitService {
       kimi: this.state.kimi,
       minimax: this.state.minimax,
       grok: this.state.grok,
+      zhipu: this.state.zhipu,
       antigravity: this.state.antigravity
     }
     return Object.entries(byProvider).map(([provider, limits]) => ({
@@ -1438,6 +1469,43 @@ export class RateLimitService {
     }
   }
 
+  private resolveZhipuCredentials(): ZhipuResolvedCredentials {
+    try {
+      const credentials = readZhipuCredentials()
+      this.zhipuCredentialsConfigured = credentials !== null
+      return {
+        credentials: credentials ?? {
+          baseUrl: ZHIPU_DEFAULT_BASE_URL,
+          authToken: ''
+        },
+        error: null
+      }
+    } catch (error) {
+      this.zhipuCredentialsConfigured = hasZhipuCredentials()
+      // Why: one unreadable token must not abort every provider's refresh; surface it as Zhipu-only state instead.
+      return {
+        credentials: {
+          baseUrl: ZHIPU_DEFAULT_BASE_URL,
+          authToken: ''
+        },
+        error: toErrorMessage(error)
+      }
+    }
+  }
+
+  private getZhipuCredentialError(message: string): ProviderRateLimits {
+    return {
+      provider: 'zhipu',
+      session: null,
+      weekly: null,
+      monthly: null,
+      updatedAt: Date.now(),
+      error: message,
+      status: 'error',
+      usageMetadata: { failureKind: 'keychain-unavailable', source: 'web' }
+    }
+  }
+
   // Why: hitting a usage endpoint before its Retry-After expires burns the budget for nothing and keeps the 429 window alive.
   private isRetryAfterActive(limits: ProviderRateLimits | null): boolean {
     return Boolean(
@@ -1577,6 +1645,7 @@ export class RateLimitService {
       | 'kimi'
       | 'minimax'
       | 'grok'
+      | 'zhipu'
       | 'antigravity'
   ): ProviderRateLimits {
     if (!current) {
@@ -1632,6 +1701,9 @@ export class RateLimitService {
     const miniMaxCookie = miniMaxConfigResult.config.sessionCookie
     const miniMaxGroupId = miniMaxConfigResult.config.groupId
     const miniMaxModels = miniMaxConfigResult.config.models
+    const zhipuCredentialsResult = this.resolveZhipuCredentials()
+    const zhipuBaseUrl = zhipuCredentialsResult.credentials.baseUrl
+    const zhipuAuthToken = zhipuCredentialsResult.credentials.authToken
     const geminiCliOAuthEnabled = this.geminiCliOAuthEnabledResolver?.() ?? false
     // Why: getState() is hot (renderer pushes + mobile snapshots); keep Grok's sync auth-file probe on fetch cycles instead.
     const grokAuthReadResult = readGrokAuthSession()
@@ -1653,6 +1725,13 @@ export class RateLimitService {
       this.minimaxFetchGeneration += 1
     }
     const miniMaxGeneration = this.minimaxFetchGeneration
+    const currentZhipuConfigHash = `${zhipuBaseUrl}|${zhipuAuthToken}|${zhipuCredentialsResult.error ?? ''}`
+    const zhipuConfigChanged = currentZhipuConfigHash !== this.lastZhipuConfigHash
+    if (zhipuConfigChanged) {
+      this.lastZhipuConfigHash = currentZhipuConfigHash
+      this.zhipuFetchGeneration += 1
+    }
+    const zhipuGeneration = this.zhipuFetchGeneration
 
     // Mark all providers fetching while keeping previous data visible (Codex is cleared separately on account change).
     this.updateState({
@@ -1671,7 +1750,10 @@ export class RateLimitService {
       minimax: miniMaxConfigChanged
         ? this.withFetchingStatus(null, 'minimax')
         : this.withFetchingStatus(previousState.minimax, 'minimax'),
-      grok: this.withFetchingStatus(previousState.grok, 'grok')
+      grok: this.withFetchingStatus(previousState.grok, 'grok'),
+      zhipu: zhipuConfigChanged
+        ? this.withFetchingStatus(null, 'zhipu')
+        : this.withFetchingStatus(previousState.zhipu, 'zhipu')
     })
 
     const missingWslCodexHome =
@@ -1688,25 +1770,32 @@ export class RateLimitService {
     const claudeFetchGated =
       !options?.force && this.shouldSkipAutomatedClaudeFetch(previousState.claude)
 
-    const [claudeResult, codexResult, geminiResult, opencodeGoResult, kimiResult, miniMaxResult] =
-      await Promise.allSettled([
-        claudeFetchGated
-          ? Promise.resolve(previousState.claude as ProviderRateLimits)
-          : fetchClaudeRateLimits({
-              authPreparation: claudeAuthPreparation,
-              allowPtyFallback: this.shouldAllowClaudePtyFallback(claudeAuthPreparation),
-              allowUsagePanelSupplement: this.shouldAllowClaudeUsagePanelSupplement(),
-              networkProxySettings: this.networkProxySettingsResolver?.(),
-              signal
-            }),
-        codexFetchGated
-          ? Promise.resolve(previousState.codex as ProviderRateLimits)
-          : (missingWslCodexHome ??
-            fetchCodexRateLimits({
-              codexHomePath,
-              allowPtyFallback: this.shouldAllowCodexPtyFallback(),
-              signal
-            })),
+    const [
+      claudeResult,
+      codexResult,
+      geminiResult,
+      opencodeGoResult,
+      kimiResult,
+      miniMaxResult,
+      zhipuResult
+    ] = await Promise.allSettled([
+      claudeFetchGated
+        ? Promise.resolve(previousState.claude as ProviderRateLimits)
+        : fetchClaudeRateLimits({
+            authPreparation: claudeAuthPreparation,
+            allowPtyFallback: this.shouldAllowClaudePtyFallback(claudeAuthPreparation),
+            allowUsagePanelSupplement: this.shouldAllowClaudeUsagePanelSupplement(),
+            networkProxySettings: this.networkProxySettingsResolver?.(),
+            signal
+          }),
+      codexFetchGated
+        ? Promise.resolve(previousState.codex as ProviderRateLimits)
+        : (missingWslCodexHome ??
+          fetchCodexRateLimits({
+            codexHomePath,
+            allowPtyFallback: this.shouldAllowCodexPtyFallback(),
+            signal
+          })),
         fetchGeminiRateLimits(geminiCliOAuthEnabled),
         fetchOpenCodeGoRateLimits(
           cookie,
@@ -1720,8 +1809,15 @@ export class RateLimitService {
               cookie: miniMaxCookie,
               groupId: miniMaxGroupId,
               models: miniMaxModels
-            })
-      ])
+            }),
+      zhipuCredentialsResult.error
+        ? Promise.resolve(this.getZhipuCredentialError(zhipuCredentialsResult.error))
+        : fetchZhipuRateLimits({
+            baseUrl: zhipuBaseUrl,
+            authToken: zhipuAuthToken,
+            signal
+          })
+    ])
 
     if (signal.aborted) {
       return
@@ -1815,6 +1911,20 @@ export class RateLimitService {
             status: 'error'
           } satisfies ProviderRateLimits)
 
+    const zhipu =
+      zhipuResult.status === 'fulfilled'
+        ? zhipuResult.value
+        : ({
+            provider: 'zhipu',
+            session: null,
+            weekly: null,
+            monthly: null,
+            updatedAt: Date.now(),
+            error:
+              zhipuResult.reason instanceof Error ? zhipuResult.reason.message : 'Unknown error',
+            status: 'error'
+          } satisfies ProviderRateLimits)
+
     const latestCodexHome = this.resolveCodexHome(codexTarget)
     const latestClaudeAuthPreparation = await this.claudeAuthPreparationResolver?.(claudeTarget)
     if (signal.aborted) {
@@ -1838,6 +1948,7 @@ export class RateLimitService {
       this.isSameClaudeTarget(claudeTarget, this.claudeFetchTarget)
     const shouldApplyOpencode = opencodeGeneration === this.opencodeFetchGeneration
     const shouldApplyMiniMax = miniMaxGeneration === this.minimaxFetchGeneration
+    const shouldApplyZhipu = zhipuGeneration === this.zhipuFetchGeneration
 
     if (shouldApplyClaude) {
       this.trackActiveFailureStreak('claude', claude)
@@ -1853,6 +1964,9 @@ export class RateLimitService {
     this.trackActiveFailureStreak('kimi', kimi)
     if (shouldApplyMiniMax) {
       this.trackActiveFailureStreak('minimax', miniMax)
+    }
+    if (shouldApplyZhipu) {
+      this.trackActiveFailureStreak('zhipu', zhipu)
     }
 
     // Why: apply a Codex result only when provenance and generation still match, else a raced in-flight fetch overwrites the new account.
@@ -1878,7 +1992,12 @@ export class RateLimitService {
         ? miniMaxConfigChanged
           ? miniMax
           : this.applyStalePolicy(miniMax, previousState.minimax)
-        : this.state.minimax
+        : this.state.minimax,
+      zhipu: shouldApplyZhipu
+        ? zhipuConfigChanged
+          ? zhipu
+          : this.applyStalePolicy(zhipu, previousState.zhipu)
+        : this.state.zhipu
     })
 
     const grokResult = await grokResultPromise
