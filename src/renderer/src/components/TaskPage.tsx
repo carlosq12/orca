@@ -3641,6 +3641,12 @@ export default function TaskPage(): React.JSX.Element {
   const [gitlabLoading, setGitlabLoading] = useState(false)
   const [gitlabError, setGitlabError] = useState<string | null>(null)
   const [gitlabRefreshNonce, setGitlabRefreshNonce] = useState(0)
+  // Why: GitLab issues used a single page of 50 with no pager (#13357); 0-based UI maps to GitLab's 1-based page.
+  const GITLAB_ISSUE_PAGE_SIZE = 50
+  const [gitlabIssuePage, setGitlabIssuePage] = useState(0)
+  const [gitlabIssueLoadingTargetPage, setGitlabIssueLoadingTargetPage] = useState<number | null>(
+    null
+  )
   // Why: separate from gitlabItems so the dialog target survives a list refresh that removes the item from the visible filter (e.g. closing an MR).
   const [gitlabDialogItem, setGitlabDialogItem] = useState<GitLabWorkItem | null>(null)
 
@@ -4917,6 +4923,12 @@ export default function TaskPage(): React.JSX.Element {
     jiraTaskSourceContext
   ])
 
+  // Why: filter/view/repo changes start at page 0 so a deep page from another chip is not reused (#13357).
+  useEffect(() => {
+    setGitlabIssuePage(0)
+    setGitlabIssueLoadingTargetPage(null)
+  }, [taskSource, gitlabView, activeGitlabFilter, selectedReposKey, gitlabRefreshNonce])
+
   // Why: fetch GitLab Issues and MRs separately so errors stay isolated per tab (mirrors GitHub's split endpoints).
   useEffect(() => {
     if (taskSource !== 'gitlab') {
@@ -4958,7 +4970,8 @@ export default function TaskPage(): React.JSX.Element {
                 sourceContext: getTaskPageRepoSourceContext(repo, 'gitlab'),
                 state: 'opened',
                 assignee: isAssignedToMe ? '@me' : undefined,
-                limit: 50
+                limit: GITLAB_ISSUE_PAGE_SIZE,
+                page: gitlabIssuePage + 1
               })
               .then((result) => {
                 const typed = result as {
@@ -5018,13 +5031,21 @@ export default function TaskPage(): React.JSX.Element {
       .finally(() => {
         if (!stale) {
           setGitlabLoading(false)
+          setGitlabIssueLoadingTargetPage(null)
         }
       })
     return () => {
       stale = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- selectedReposKey covers every selectedRepos field read above (see its GitHub-scoped-context note); keying off the array ref would re-run on every parent render.
-  }, [taskSource, gitlabView, activeGitlabFilter, gitlabRefreshNonce, selectedReposKey])
+  }, [
+    taskSource,
+    gitlabView,
+    activeGitlabFilter,
+    gitlabRefreshNonce,
+    selectedReposKey,
+    gitlabIssuePage
+  ])
 
   // Why: Todos fetch has its own effect — different trigger (no chip filter) and data path (gl.todos is user-scoped, not repo-scoped).
   useEffect(() => {
@@ -10842,7 +10863,10 @@ export default function TaskPage(): React.JSX.Element {
                               aria-label={translate(
                                 'auto.components.TaskPage.5e8061b088',
                                 'Start workspace from {{value0}} {{value1}}',
-                                { value0: item.type === 'mr' ? 'MR' : 'issue', value1: item.number }
+                                {
+                                  value0: item.type === 'mr' ? 'MR' : 'issue',
+                                  value1: item.number
+                                }
                               )}
                             >
                               <ArrowRight className="size-3.5" />
@@ -10871,6 +10895,24 @@ export default function TaskPage(): React.JSX.Element {
                   ))}
                 </div>
               </div>
+              {gitlabView === 'issues' &&
+              (gitlabIssuePage > 0 || displayedGitLabItems.length >= GITLAB_ISSUE_PAGE_SIZE) ? (
+                <div className="flex-none border-t border-border/50 bg-muted/50">
+                  <PaginationBar
+                    currentPage={gitlabIssuePage}
+                    totalPages={
+                      displayedGitLabItems.length < GITLAB_ISSUE_PAGE_SIZE
+                        ? gitlabIssuePage + 1
+                        : gitlabIssuePage + 2
+                    }
+                    loadingTarget={gitlabIssueLoadingTargetPage}
+                    onPageChange={(page) => {
+                      setGitlabIssueLoadingTargetPage(page)
+                      setGitlabIssuePage(page)
+                    }}
+                  />
+                </div>
+              ) : null}
             </div>
           ) : taskSource === 'jira' ? (
             !jiraStatusReady ? (

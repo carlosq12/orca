@@ -2096,6 +2096,7 @@ export type PreloadApi = {
         state?: 'opened' | 'closed' | 'all'
         assignee?: string
         limit?: number
+        page?: number
       }
     ) => Promise<{ items: GitLabWorkItem[]; error?: ClassifiedError }>
     createIssue: (
