@@ -19597,6 +19597,7 @@ export class OrcaRuntimeService {
   }> {
     const repo = await this.resolveRepoSelector(repoSelector)
     const normalized = normalizeGitLabIssueListArgs({ state, assignee, limit, page })
+    // Why: page is after localGitOptions; never spread optional args before it (#13538).
     const result = await listGitLabIssues(
       repo.path,
       normalized.limit,
@@ -19604,7 +19605,7 @@ export class OrcaRuntimeService {
       normalized.state,
       normalized.assignee,
       repo.connectionId ?? null,
-      ...this.getLocalGitExecutionOptionArgs(repo),
+      this.getLocalGitExecutionOptionArgs(repo)[0] ?? {},
       normalized.page
     )
     // Why: web runtime mirrors the desktop preload contract, where GitLab

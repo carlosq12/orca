@@ -3644,6 +3644,8 @@ export default function TaskPage(): React.JSX.Element {
   // Why: GitLab issues used a single page of 50 with no pager (#13357); 0-based UI maps to GitLab's 1-based page.
   const GITLAB_ISSUE_PAGE_SIZE = 50
   const [gitlabIssuePage, setGitlabIssuePage] = useState(0)
+  // Why: multi-repo merges can exceed 50 without any repo having a next page; key has-next off a full per-repo page (#13538).
+  const [gitlabIssueHasNextPage, setGitlabIssueHasNextPage] = useState(false)
   const [gitlabIssueLoadingTargetPage, setGitlabIssueLoadingTargetPage] = useState<number | null>(
     null
   )
@@ -5009,10 +5011,14 @@ export default function TaskPage(): React.JSX.Element {
         }
         const merged: GitLabWorkItem[] = []
         const errs: string[] = []
+        let anyRepoFullPage = false
         for (const r of results) {
           if (r.status !== 'fulfilled') {
             errs.push(r.reason instanceof Error ? r.reason.message : String(r.reason))
             continue
+          }
+          if (r.value.items.length >= GITLAB_ISSUE_PAGE_SIZE) {
+            anyRepoFullPage = true
           }
           for (const item of r.value.items) {
             merged.push({ ...item, repoId: r.value.repoId })
@@ -5021,8 +5027,15 @@ export default function TaskPage(): React.JSX.Element {
             errs.push(r.value.error.message)
           }
         }
+        // Why: exact multiples of page size advertise Next; clamp back instead of parking on an empty page.
+        if (merged.length === 0 && gitlabIssuePage > 0) {
+          setGitlabIssuePage((page) => Math.max(0, page - 1))
+          setGitlabIssueHasNextPage(false)
+          return
+        }
         merged.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
         setGitlabItems(merged)
+        setGitlabIssueHasNextPage(anyRepoFullPage)
         // Why: only banner when every eligible repo failed; a partial one would hide working rows in a mixed (non-GitLab) selection.
         if (errs.length > 0 && merged.length === 0) {
           setGitlabError(errs[0])
@@ -10895,18 +10908,16 @@ export default function TaskPage(): React.JSX.Element {
                   ))}
                 </div>
               </div>
-              {gitlabView === 'issues' &&
-              (gitlabIssuePage > 0 || displayedGitLabItems.length >= GITLAB_ISSUE_PAGE_SIZE) ? (
+              {gitlabView === 'issues' && (gitlabIssuePage > 0 || gitlabIssueHasNextPage) ? (
                 <div className="flex-none border-t border-border/50 bg-muted/50">
                   <PaginationBar
                     currentPage={gitlabIssuePage}
-                    totalPages={
-                      displayedGitLabItems.length < GITLAB_ISSUE_PAGE_SIZE
-                        ? gitlabIssuePage + 1
-                        : gitlabIssuePage + 2
-                    }
+                    totalPages={gitlabIssueHasNextPage ? gitlabIssuePage + 2 : gitlabIssuePage + 1}
                     loadingTarget={gitlabIssueLoadingTargetPage}
                     onPageChange={(page) => {
+                      if (page === gitlabIssuePage) {
+                        return
+                      }
                       setGitlabIssueLoadingTargetPage(page)
                       setGitlabIssuePage(page)
                     }}

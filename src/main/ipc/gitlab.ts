@@ -219,6 +219,8 @@ export function registerGitLabHandlers(store: Store): void {
       const page = normalizeGitLabPositiveInteger(args.page, 1, 10_000)
       const state = normalizeGitLabIssueListState(args.state)
       const assignee = normalizeGitLabIssueAssignee(args.assignee)
+      // Why: page must stay before the optional local-git bag — spreading [] would
+      // bind page into localGitOptions and leave the formal page default at 1 (#13538).
       const result = await listIssues(
         repo.path,
         limit,
@@ -226,7 +228,7 @@ export function registerGitLabHandlers(store: Store): void {
         state,
         assignee,
         repoConnectionId(repo),
-        ...localGitOptionArgs(store, repo),
+        localGitOptionArgs(store, repo)[0] ?? {},
         page
       )
       // Why: Tasks page expects GitLabWorkItem[] so it can share row
