@@ -277,8 +277,10 @@ export type OpenFile = {
   pendingOwnerMigration?: boolean
   /** Why: routes an Orca-owned move's destination-watcher echo into content verification. On the tab so it survives the atomic rekey; operationId supersedes a stale verification on re-move. Not persisted. */
   pendingSelfMoveEcho?: { operationId: string; targetPath: string }
-  /** Why: diff bodies are cached in EditorPanel; bump this on re-select so the panel refetches instead of reusing a stale snapshot. */
+  /** Why: rotates the modified Monaco model only; bump it after replacement content is already cached, never before. */
   diffContentReloadNonce?: number
+  /** Why: diff bodies are cached in EditorPanel; bump this on re-select so the panel refetches instead of reusing a stale snapshot. */
+  diffContentRefreshNonce?: number
   /** Why: bumping refetches clean tabs — the user's manual recovery when a remote watcher misses an external write. */
   fileContentReloadNonce?: number
   /** Why: CI check-details tabs are virtual editor tabs backed by fetched PR check-run metadata, not a file on disk. */
@@ -528,6 +530,7 @@ export type EditorSlice = {
   reorderFiles: (fileIds: string[]) => void
   markFileDirty: (fileId: string, dirty: boolean) => void
   setExternalMutation: (fileId: string, mutation: 'deleted' | 'renamed' | 'changed' | null) => void
+  requestDiffContentReload: (fileId: string) => void
   setLastKnownDiskSignature: (fileId: string, signature: string) => void
   clearPendingDiskBaselineVerification: (fileId: string) => void
   setPendingDiskBaselineVerification: (fileId: string, value: boolean) => void
@@ -1050,7 +1053,7 @@ export function buildDiffEditorFileId(
 function withDiffContentReloadRequest(file: OpenFile): OpenFile {
   return {
     ...file,
-    diffContentReloadNonce: (file.diffContentReloadNonce ?? 0) + 1
+    diffContentRefreshNonce: (file.diffContentRefreshNonce ?? 0) + 1
   }
 }
 
@@ -2639,6 +2642,24 @@ export const createEditorSlice: StateCreator<AppState, [], [], EditorSlice> = (s
       }
       return {
         openFiles: s.openFiles.map((f) => (f.id === fileId ? { ...f, externalMutation: next } : f))
+      }
+    }),
+
+  requestDiffContentReload: (fileId) =>
+    set((s) => {
+      const file = s.openFiles.find((candidate) => candidate.id === fileId)
+      if (!file) {
+        return s
+      }
+      return {
+        openFiles: s.openFiles.map((candidate) =>
+          candidate.id === fileId
+            ? {
+                ...candidate,
+                diffContentReloadNonce: (candidate.diffContentReloadNonce ?? 0) + 1
+              }
+            : candidate
+        )
       }
     }),
 

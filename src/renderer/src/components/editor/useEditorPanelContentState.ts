@@ -120,6 +120,9 @@ export function useEditorPanelContentState({
   openFilesRef.current = openFiles
   const editorViewModeRef = useRef(editorViewMode)
   editorViewModeRef.current = editorViewMode
+  const requestDiffContentReload = useCallback((fileId: string): void => {
+    useAppStore.getState().requestDiffContentReload(fileId)
+  }, [])
   const selectedConflictReviewFile =
     activeFile?.mode === 'conflict-review' && activeFile.conflictReview?.selectedFileId
       ? (openFiles.find((file) => file.id === activeFile.conflictReview?.selectedFileId) ?? null)
@@ -264,9 +267,9 @@ export function useEditorPanelContentState({
   )
 
   const loadDiffContent = useCallback(
-    async (file: OpenFile | null, options?: { force?: boolean }): Promise<void> => {
+    async (file: OpenFile | null, options?: { force?: boolean }): Promise<boolean> => {
       if (!file || (file.mode === 'edit' && !canUseChangesModeForFile(file))) {
-        return
+        return false
       }
       const generation = diffReadGenerationCounterRef.current + 1
       diffReadGenerationCounterRef.current = generation
@@ -360,12 +363,13 @@ export function useEditorPanelContentState({
         }
         const result = await pending
         if (diffReadGenerationRef.current[file.id] !== generation) {
-          return
+          return false
         }
         setDiffContents((prev) => ({ ...prev, [file.id]: result }))
+        return true
       } catch (err) {
         if (diffReadGenerationRef.current[file.id] !== generation) {
-          return
+          return false
         }
         setDiffContents((prev) => ({
           ...prev,
@@ -377,6 +381,7 @@ export function useEditorPanelContentState({
             modifiedIsBinary: false
           }
         }))
+        return true
       }
     },
     []
@@ -538,7 +543,7 @@ export function useEditorPanelContentState({
   ])
 
   useEffect(() => {
-    const nonce = activeFile?.diffContentReloadNonce
+    const nonce = activeFile?.diffContentRefreshNonce
     if (!activeFile?.id || nonce === undefined || nonce === 0) {
       return
     }
@@ -546,16 +551,19 @@ export function useEditorPanelContentState({
     if (!current || !isReloadableSingleFileDiffTab(current)) {
       return
     }
-    setDiffContents((prev) => {
-      if (!prev[current.id]) {
-        return prev
+    // Why: re-opening a diff tab must refetch, but the model may only rotate
+    // once the replacement body is cached, else it seeds from the stale entry.
+    void loadDiffContent(current, { force: true }).then((replaced) => {
+      if (replaced) {
+        requestDiffContentReload(current.id)
       }
-      const next = { ...prev }
-      delete next[current.id]
-      return next
     })
-    void loadDiffContent(current, { force: true })
-  }, [activeFile?.diffContentReloadNonce, activeFile?.id, loadDiffContent])
+  }, [
+    activeFile?.diffContentRefreshNonce,
+    activeFile?.id,
+    loadDiffContent,
+    requestDiffContentReload
+  ])
 
   useEffect(() => {
     const nonce = activeFile?.fileContentReloadNonce
@@ -589,7 +597,8 @@ export function useEditorPanelContentState({
     openFilesRef,
     editorViewModeRef,
     setFileContents,
-    setDiffContents
+    setDiffContents,
+    requestDiffContentReload
   })
   usePruneClosedEditorContent(
     openFiles,

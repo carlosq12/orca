@@ -14,7 +14,7 @@ import { isReloadableSingleFileDiffTab } from './editor-panel-diff-reload'
 type EditorViewModeByFile = ReturnType<typeof useAppStore.getState>['editorViewMode']
 
 type UseEditorPanelExternalContentEventsParams = {
-  loadDiffContent: (file: OpenFile | null, options?: { force?: boolean }) => Promise<void>
+  loadDiffContent: (file: OpenFile | null, options?: { force?: boolean }) => Promise<boolean>
   loadFileContent: (
     filePath: string,
     id: string,
@@ -26,6 +26,7 @@ type UseEditorPanelExternalContentEventsParams = {
   editorViewModeRef: MutableRefObject<EditorViewModeByFile>
   setFileContents: Dispatch<SetStateAction<Record<string, FileContent>>>
   setDiffContents: Dispatch<SetStateAction<Record<string, DiffContent>>>
+  requestDiffContentReload: (fileId: string) => void
 }
 
 export function useEditorPanelExternalContentEvents({
@@ -34,9 +35,19 @@ export function useEditorPanelExternalContentEvents({
   openFilesRef,
   editorViewModeRef,
   setFileContents,
-  setDiffContents
+  setDiffContents,
+  requestDiffContentReload
 }: UseEditorPanelExternalContentEventsParams): void {
   useEffect(() => {
+    const reloadDiffContent = (file: OpenFile): void => {
+      // Why: replace the content before rotating the model path so a fresh
+      // model is seeded from the external result, not the stale model.
+      void loadDiffContent(file, { force: true }).then((replaced) => {
+        if (replaced) {
+          requestDiffContentReload(file.id)
+        }
+      })
+    }
     const handler = (event: Event): void => {
       const detail = (event as CustomEvent<EditorPathMutationTarget>).detail
       if (!detail) {
@@ -56,17 +67,17 @@ export function useEditorPanelExternalContentEvents({
             force: true
           })
           if (editorViewModeRef.current[file.id] === 'changes') {
-            void loadDiffContent(file, { force: true })
+            reloadDiffContent(file)
           }
         } else if (isReloadableSingleFileDiffTab(file)) {
-          void loadDiffContent(file, { force: true })
+          reloadDiffContent(file)
         }
       }
     }
     window.addEventListener(ORCA_EDITOR_EXTERNAL_FILE_CHANGE_EVENT, handler as EventListener)
     return () =>
       window.removeEventListener(ORCA_EDITOR_EXTERNAL_FILE_CHANGE_EVENT, handler as EventListener)
-  }, [editorViewModeRef, loadDiffContent, loadFileContent, openFilesRef])
+  }, [editorViewModeRef, loadDiffContent, loadFileContent, openFilesRef, requestDiffContentReload])
 
   useEffect(() => {
     const handler = (event: Event): void => {
