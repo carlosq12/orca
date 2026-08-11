@@ -1876,6 +1876,7 @@ describe('useIpcEvents updater integration', () => {
     const setActiveTab = vi.fn()
     const revealWorktreeInSidebar = vi.fn()
     const setTabCustomTitle = vi.fn()
+    const setTabViewMode = vi.fn()
     const queueTabStartupCommand = vi.fn()
     const registerAgentLaunchConfig = vi.fn()
     const clearAgentLaunchConfig = vi.fn()
@@ -1904,6 +1905,7 @@ describe('useIpcEvents updater integration', () => {
       setActiveTab,
       revealWorktreeInSidebar,
       setTabCustomTitle,
+      setTabViewMode,
       queueTabStartupCommand,
       registerAgentLaunchConfig,
       clearAgentLaunchConfig,
@@ -2882,13 +2884,15 @@ describe('useIpcEvents updater integration', () => {
     createTerminalListenerRef.current({
       worktreeId: 'wt-2',
       ptyId: 'pty-bg',
-      title: 'Runtime title'
+      title: 'Runtime title',
+      viewMode: 'chat'
     })
 
     expect(createTab).not.toHaveBeenCalled()
     expect(setActiveTab).not.toHaveBeenCalled()
     expect(revealWorktreeInSidebar).toHaveBeenCalledWith('wt-2')
     expect(setTabCustomTitle).not.toHaveBeenCalled()
+    expect(setTabViewMode).toHaveBeenCalledWith('tab-existing', 'chat')
 
     createTerminalListenerRef.current({
       requestId: 'req-reveal',

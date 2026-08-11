@@ -1,6 +1,14 @@
 /* eslint-disable max-lines -- Why: the right sidebar owns activity-bar visibility, routing, and resize behavior as one interaction surface; splitting the tab table away would make hidden-tab fallbacks harder to audit. */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Plug, Files, GitBranch, ListChecks, PanelRight, Workflow } from 'lucide-react'
+import {
+  Plug,
+  Files,
+  GitBranch,
+  ListChecks,
+  MessagesSquare,
+  PanelRight,
+  Workflow
+} from 'lucide-react'
 import { useAppStore } from '@/store'
 import type { ActiveRightSidebarTab, ActivityBarPosition } from '@/store/slices/editor'
 import { useRepoById } from '@/store/selectors'
@@ -21,7 +29,8 @@ import { getTopActivityBarLayout } from './activity-bar-overflow'
 import {
   ActivityBarButton,
   TopActivityOverflowMenu,
-  type ActivityBarItem
+  type ActivityBarItem,
+  type RightSidebarActivityTab
 } from './activity-bar-buttons'
 import { getActiveChecksStatus } from './active-checks-status'
 import { getVisibleRightSidebarActivityItems } from './right-sidebar-activity-visibility'
@@ -57,7 +66,13 @@ import { useInstalledPluginRouteReconciliation } from './use-installed-plugin-ro
 
 const ACTIVITY_BAR_SIDE_WIDTH = 40
 
-function RightSidebarInner(): React.JSX.Element {
+function RightSidebarInner({
+  roomMode = false,
+  roomPanelRef
+}: {
+  roomMode?: boolean
+  roomPanelRef?: (node: HTMLDivElement | null) => void
+}): React.JSX.Element {
   const hasDesktopWindowChrome = shouldRenderDesktopWindowChrome({
     platform: getRendererAppPlatform(),
     isWebClient: isPairedWebClientWindow()
@@ -79,6 +94,7 @@ function RightSidebarInner(): React.JSX.Element {
   const activityBarPosition = useAppStore((s) => s.activityBarPosition)
   const setActivityBarPosition = useAppStore((s) => s.setActivityBarPosition)
   const [topActivityStripWidth, setTopActivityStripWidth] = useState<number | null>(null)
+  const [roomPanelSelected, setRoomPanelSelected] = useState(roomMode)
   const activeWorktreeId = useAppStore((s) => (rightSidebarOpen ? s.activeWorktreeId : null))
   // Why: source control and checks are meaningless for non-git folders.
   // Hide those tabs so the activity bar only shows relevant actions.
@@ -106,18 +122,35 @@ function RightSidebarInner(): React.JSX.Element {
 
   const activityItems = useMemo<ActivityBarItem[]>(
     () => [
+      ...(roomMode
+        ? [
+            {
+              id: 'room' as const,
+              icon: MessagesSquare,
+              title: translate('rooms.inspector.room', 'Room'),
+              shortcut: ''
+            }
+          ]
+        : []),
       {
         id: 'explorer',
         icon: Files,
         title: translate('auto.components.right.sidebar.index.8bc2bbc3a0', 'Explorer'),
         shortcut: explorerShortcut === 'Unassigned' ? '' : explorerShortcut
       },
-      {
-        id: 'vault',
-        icon: AgentSessionHistoryIcon,
-        title: translate('auto.components.right.sidebar.index.aiVaultSessionHistory', 'Agents'),
-        shortcut: ''
-      },
+      ...(!roomMode
+        ? [
+            {
+              id: 'vault' as const,
+              icon: AgentSessionHistoryIcon,
+              title: translate(
+                'auto.components.right.sidebar.index.aiVaultSessionHistory',
+                'Agents'
+              ),
+              shortcut: ''
+            }
+          ]
+        : []),
       {
         id: 'workspaces',
         icon: Workflow,
@@ -166,6 +199,7 @@ function RightSidebarInner(): React.JSX.Element {
       pluginPanelErrors,
       visiblePluginPanels,
       portsShortcut,
+      roomMode,
       sourceControlShortcut
     ]
   )
@@ -202,12 +236,16 @@ function RightSidebarInner(): React.JSX.Element {
     rightSidebarRouteRequestId !== lastRightSidebarRouteRequestIdRef.current
       ? normalizedActiveTab
       : null
-  const effectiveTab = resolveRightSidebarEffectiveTab({
+  const standardEffectiveTab = resolveRightSidebarEffectiveTab({
     normalizedActiveTab,
-    visibleItems,
+    visibleItems: visibleItems.filter(
+      (item): item is ActivityBarItem & { id: ActiveRightSidebarTab } => item.id !== 'room'
+    ),
     activeFolderWorkspaceKey,
     rememberedFolderTab: requestedFolderTab ?? rememberedFolderTab
   })
+  const effectiveTab: RightSidebarActivityTab =
+    roomMode && roomPanelSelected ? 'room' : standardEffectiveTab
 
   useInstalledPluginRouteReconciliation({
     pluginSystemEnabled,
@@ -222,12 +260,21 @@ function RightSidebarInner(): React.JSX.Element {
   }, [rightSidebarRouteRequestId])
 
   useEffect(() => {
-    if (!activeFolderWorkspaceKey || !visibleItems.some((item) => item.id === effectiveTab)) {
+    if (
+      effectiveTab === 'room' ||
+      !activeFolderWorkspaceKey ||
+      !visibleItems.some((item) => item.id === effectiveTab)
+    ) {
       return
     }
     rememberedFolderTabByWorkspaceKeyRef.current[activeFolderWorkspaceKey] = effectiveTab
   }, [activeFolderWorkspaceKey, effectiveTab, visibleItems])
-  const selectActivityTab = (tab: ActiveRightSidebarTab): void => {
+  const selectActivityTab = (tab: RightSidebarActivityTab): void => {
+    if (tab === 'room') {
+      setRoomPanelSelected(true)
+      return
+    }
+    setRoomPanelSelected(false)
     if (activeFolderWorkspaceKey) {
       rememberedFolderTabByWorkspaceKeyRef.current[activeFolderWorkspaceKey] = tab
     }
@@ -270,7 +317,11 @@ function RightSidebarInner(): React.JSX.Element {
           property) rather than in a bottom-docked dashboard panel that
           competed with file Explorer/Search for vertical space. The right
           sidebar is back to tab-only content. */}
-      <RightSidebarPanelContent effectiveTab={effectiveTab} rightSidebarOpen={rightSidebarOpen} />
+      <RightSidebarPanelContent
+        effectiveTab={effectiveTab}
+        rightSidebarOpen={rightSidebarOpen}
+        roomPanelRef={roomPanelRef}
+      />
     </div>
   ) : null
 

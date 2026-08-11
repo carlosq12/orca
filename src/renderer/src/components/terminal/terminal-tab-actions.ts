@@ -242,7 +242,14 @@ export function closeTerminalTab(
     return
   }
 
-  if (state.activeWorktreeId === owningWorktreeId && terminalTabId === state.activeTabId) {
+  const closingUnifiedTab = (state.unifiedTabsByWorktree?.[owningWorktreeId] ?? []).find(
+    (tab) => tab.contentType === 'terminal' && tab.entityId === terminalTabId
+  )
+  const activeGroupId = state.activeGroupIdByWorktree?.[owningWorktreeId]
+  const activeGroup = (state.groupsByWorktree?.[owningWorktreeId] ?? []).find(
+    (group) => group.id === activeGroupId
+  )
+  if (closingUnifiedTab && activeGroup?.activeTabId === closingUnifiedTab.id) {
     const currentIndex = currentTerminalTabIds?.indexOf(terminalTabId) ?? -1
     const nextTabId = precomputedCloseState
       ? precomputedCloseState.nextTerminalTabId

@@ -1566,6 +1566,9 @@ export function useIpcEvents(): void {
                 `[onCreateTerminal] tabId hint ${tabId} ignored for ptyId ${ptyId}; existing tab ${tab.id} adopted instead (hook attribution will degrade for this terminal)`
               )
             }
+            if (reusedTab && viewMode) {
+              store.setTabViewMode(tab.id, viewMode)
+            }
             if (shouldActivate) {
               store.setActiveTabType('terminal')
               store.setActiveTab(tab.id)

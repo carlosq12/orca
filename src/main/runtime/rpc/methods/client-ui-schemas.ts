@@ -37,7 +37,7 @@ type StaticRightSidebarTab = (typeof STATIC_RIGHT_SIDEBAR_TABS)[number]
 const WorktreeCardPropertyParam = z.enum(WORKTREE_CARD_PROPERTIES)
 const WorktreeCardProperties = z
   .array(WorktreeCardPropertyParam)
-  .transform((value) => normalizeWorktreeCardProperties(value))
+  .transform(normalizeWorktreeCardProperties)
 const STATIC_RIGHT_SIDEBAR_TABS = [
   'explorer',
   'search',
@@ -57,7 +57,6 @@ const RightSidebarTabParam = z.custom<StaticRightSidebarTab | `plugin:${string}`
       isPluginPanelTabKey(value)),
   { message: 'Unknown right sidebar tab' }
 )
-const AgentActivityDisplayMode = z.enum(['compact', 'full'])
 const StatusBarItem = z.enum([
   'claude',
   'codex',
@@ -179,15 +178,15 @@ const UiUpdateFields = z
   .object({
     lastActiveRepoId: NullableString.optional(),
     lastActiveWorktreeId: NullableString.optional(),
-    // Why: App.tsx persists this on every top-level view switch (#9002). Desktop
-    // hydration ignores it on 'sync' broadcasts, so accepting it cannot yank a
-    // paired window's current view — it only restores the view on next startup.
+    // Why: persisted on every top-level view switch; sync hydration ignores it,
+    // so paired windows stay put while startup still restores the view.
     activeView: TopLevelViewSchema.optional(),
     sidebarWidth: z.number().finite().optional(),
     rightSidebarOpen: z.boolean().optional(),
     rightSidebarTab: RightSidebarTabParam.optional(),
     rightSidebarExplorerView: z.enum(['files', 'search']).optional(),
     rightSidebarWidth: z.number().finite().optional(),
+    subagentSheetWidth: z.number().finite().optional(),
     markdownTocPanelWidth: z.number().finite().optional(),
     combinedDiffFileTreeWidth: z.number().finite().optional(),
     groupBy: z.enum(['none', 'workspace-status', 'repo', 'pr-status']).optional(),
@@ -213,7 +212,7 @@ const UiUpdateFields = z
     editorFontZoomLevel: z.number().finite().optional(),
     worktreeCardProperties: WorktreeCardProperties.optional(),
     _worktreeCardModeDefaulted: z.boolean().optional(),
-    agentActivityDisplayMode: AgentActivityDisplayMode.optional(),
+    agentActivityDisplayMode: z.enum(['compact', 'full']).optional(),
     workspaceStatuses: z.array(WorkspaceStatusDefinition).optional(),
     workspaceBoardOpacity: z.number().finite().optional(),
     workspaceBoardColumnWidth: z.number().finite().optional(),

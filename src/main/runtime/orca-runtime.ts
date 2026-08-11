@@ -4149,13 +4149,14 @@ export class OrcaRuntimeService {
       return
     }
     pty.pty.providerSession = providerSession
-    this.publishPtyAgentProviderSession(pty.pty, agent, providerSession)
+    this.publishPtyAgentProviderSession(pty.pty, agent, providerSession, true)
   }
 
   private publishPtyAgentProviderSession(
     pty: RuntimePtyWorktreeRecord,
     agent: string,
-    providerSession: AgentProviderSessionMetadata
+    providerSession: AgentProviderSessionMetadata,
+    force = false
   ): void {
     const paneKey = pty.paneKey
     if (!paneKey) {
@@ -4166,7 +4167,11 @@ export class OrcaRuntimeService {
     }
     const rows = this.getAgentProviderSessionRowsForPaneFn?.(paneKey) ?? []
     const known = rows.find((row) => row.providerSession?.id === providerSession.id)
-    if (known && known.providerSession?.transcriptPath === providerSession.transcriptPath) {
+    if (
+      !force &&
+      known &&
+      known.providerSession?.transcriptPath === providerSession.transcriptPath
+    ) {
       return
     }
     // Preserve any live turn state; the publish only attaches session identity.
@@ -27845,6 +27850,7 @@ export class OrcaRuntimeService {
           const revealed = await notifier.revealTerminalSession(live.pty.worktreeId, {
             ptyId: live.pty.ptyId,
             title: getLatestPtyTitle(live.pty),
+            ...(options.viewMode ? { viewMode: options.viewMode } : {}),
             ...(live.pty.launchConfig
               ? {
                   launchConfig: {

@@ -17342,7 +17342,7 @@ describe('OrcaRuntimeService', () => {
       title: 'worker'
     })
 
-    await expect(runtime.focusTerminal(handle)).resolves.toMatchObject({
+    await expect(runtime.focusTerminal(handle, { viewMode: 'chat' })).resolves.toMatchObject({
       handle,
       tabId: 'tab-adopted',
       worktreeId: TEST_WORKTREE_ID
@@ -17352,7 +17352,8 @@ describe('OrcaRuntimeService', () => {
       ptyId: 'pty-bg',
       title: 'worker',
       tabId: expect.stringMatching(UUID_RE),
-      leafId: expect.stringMatching(UUID_RE)
+      leafId: expect.stringMatching(UUID_RE),
+      viewMode: 'chat'
     })
   })
 

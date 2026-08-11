@@ -707,6 +707,7 @@ function App(): React.JSX.Element {
   const shouldMountSetupGuideTelemetryObserver = persistedUIReady
   const shouldMountUpdateCard = shouldMountUpdateCardForStatus(updateStatus)
   const rightSidebarWidth = useAppStore((s) => s.rightSidebarWidth)
+  const subagentSheetWidth = useAppStore((s) => s.subagentSheetWidth)
   const markdownTocPanelWidth = useAppStore((s) => s.markdownTocPanelWidth)
   const combinedDiffFileTreeWidth = useAppStore((s) => s.combinedDiffFileTreeWidth)
   const rightSidebarOpen = useAppStore((s) => s.rightSidebarOpen)
@@ -1422,6 +1423,7 @@ function App(): React.JSX.Element {
         rightSidebarTab,
         rightSidebarExplorerView,
         rightSidebarWidth,
+        subagentSheetWidth,
         markdownTocPanelWidth,
         combinedDiffFileTreeWidth,
         groupBy,
@@ -1461,6 +1463,7 @@ function App(): React.JSX.Element {
     rightSidebarTab,
     rightSidebarExplorerView,
     rightSidebarWidth,
+    subagentSheetWidth,
     markdownTocPanelWidth,
     combinedDiffFileTreeWidth,
     groupBy,

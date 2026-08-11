@@ -1,4 +1,3 @@
-/* eslint-disable max-lines -- Why: composer input and provider session controls share one state boundary. */
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../store'
 import { sendRuntimePtyInput } from '@/runtime/runtime-terminal-inspection'
@@ -44,6 +43,7 @@ import type {
   NativeChatComposerHandle,
   NativeChatComposerProps
 } from './native-chat-composer-types'
+import { useNativeChatDraftFieldEvents } from './use-native-chat-draft-field-events'
 
 export type {
   NativeChatComposerHandle,
@@ -376,16 +376,15 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
       setHistory
     })
 
-    const handleDraftChange = useCallback(
-      (value: string, element: HTMLTextAreaElement) => {
-        setDraft(value)
-        setHistory((prev) => ({ entries: prev.entries, index: null }))
-        syncCaret(element)
-        handleDraftOrCaretChange(value, element.selectionStart ?? value.length)
-        setActiveSuggestion(0)
-      },
-      [handleDraftOrCaretChange, setDraft, syncCaret]
-    )
+    const draftFieldEvents = useNativeChatDraftFieldEvents({
+      draft,
+      isComposingRef,
+      setDraft,
+      setHistory,
+      setActiveSuggestion,
+      syncCaret,
+      handleDraftOrCaretChange
+    })
 
     return (
       <NativeChatComposerField
@@ -404,22 +403,11 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
         dictationDisabled={dictationDisabled}
         isDictating={isDictating}
         isDictationHoldMode={isDictationHoldMode}
-        onDraftChange={handleDraftChange}
-        onTextareaSelect={(element) => {
-          syncCaret(element)
-          handleDraftOrCaretChange(element.value, element.selectionStart ?? element.value.length)
-          setActiveSuggestion(0)
-        }}
+        onDraftChange={draftFieldEvents.onDraftChange}
+        onTextareaSelect={draftFieldEvents.onTextareaSelect}
         onKeyDown={handleKeyDown}
-        onCompositionStart={() => {
-          isComposingRef.current = true
-        }}
-        onCompositionEnd={(event) => {
-          isComposingRef.current = false
-          if (event.currentTarget.value !== draft) {
-            handleDraftChange(event.currentTarget.value, event.currentTarget)
-          }
-        }}
+        onCompositionStart={draftFieldEvents.onCompositionStart}
+        onCompositionEnd={draftFieldEvents.onCompositionEnd}
         onPaste={handlePaste}
         pickerListboxId={picker.listboxId}
         onChoosePickerItem={completeItem}
