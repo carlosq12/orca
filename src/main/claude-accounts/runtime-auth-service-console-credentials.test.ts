@@ -17,11 +17,9 @@ describe('ClaudeRuntimeAuthService - Console Credentials Storage', () => {
   }
 
   beforeEach(() => {
-    // Reset all mocks before each test
     testState.userDataDir = mkdtempSync(join(tmpdir(), 'orca-console-creds-test-'))
     testState.fakeHomeDir = mkdtempSync(join(tmpdir(), 'orca-home-test-'))
 
-    // Reset safeStorage mock for each test
     safeStorageMock = {
       encryptString: vi.fn((value: string) => Buffer.from(value)),
       decryptString: vi.fn((value: Buffer) => value.toString('utf8')),
@@ -36,7 +34,6 @@ describe('ClaudeRuntimeAuthService - Console Credentials Storage', () => {
   })
 
   async function createServiceWithSafeStorage() {
-    // Clear all mocks and re-mock with current safeStorageMock
     vi.resetModules()
 
     vi.doMock('electron', () => ({
@@ -110,13 +107,11 @@ describe('ClaudeRuntimeAuthService - Console Credentials Storage', () => {
 
     await service.setConsoleCredential(testKey)
 
-    // Verify the file was written with hex encoding
     const credentialPath = join(testState.userDataDir, 'claude-runtime-auth', 'console-api-key.enc')
     expect(existsSync(credentialPath)).toBe(true)
     const fileContents = readFileSync(credentialPath, 'utf-8')
     expect(fileContents).toBe(encryptedData.toString('hex'))
 
-    // Verify reading back works
     const retrieved = await service.getConsoleCredential()
     expect(retrieved).toBe('test-api-key')
   })
@@ -134,29 +129,24 @@ describe('ClaudeRuntimeAuthService - Console Credentials Storage', () => {
     const service = await createServiceWithSafeStorage()
     const testKey = 'test-api-key'
 
-    // First, set a credential
     await service.setConsoleCredential(testKey)
     const credentialPath = join(testState.userDataDir, 'claude-runtime-auth', 'console-api-key.enc')
     expect(existsSync(credentialPath)).toBe(true)
 
-    // Then, clear it
     await service.clearConsoleCredential()
 
-    // Verify file is gone
     expect(existsSync(credentialPath)).toBe(false)
   })
 
   it('clearConsoleCredential does not throw when credential file does not exist', async () => {
     const service = await createServiceWithSafeStorage()
 
-    // Should not throw even though file doesn't exist
     await expect(service.clearConsoleCredential()).resolves.toBeUndefined()
   })
 
   it('getConsoleCredential handles decryption errors gracefully', async () => {
     const service = await createServiceWithSafeStorage()
 
-    // First set a credential
     await service.setConsoleCredential('test-key')
 
     // Mock decryptString to throw (sync, so use mockImplementation)
@@ -164,7 +154,6 @@ describe('ClaudeRuntimeAuthService - Console Credentials Storage', () => {
       throw new Error('Decryption failed')
     })
 
-    // Should return null instead of throwing
     const result = await service.getConsoleCredential()
     expect(result).toBeNull()
   })

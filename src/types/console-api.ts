@@ -1,9 +1,5 @@
-/**
- * Types for console.claude.ai API integration
- * Handles organization balance and spending metrics fetching
- */
+// Shapes for the console.claude.ai balance API.
 
-// API response from console.claude.ai
 export type ConsoleApiOrganizationBalance = {
   id: string
   balance_in_cents: number
@@ -13,7 +9,6 @@ export type ConsoleApiOrganizationBalance = {
   }
 }
 
-// Internal representation for rate-limit tracking
 export type ConsoleBalance = {
   organization_id: string
   balance_in_cents: number
