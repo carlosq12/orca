@@ -31,7 +31,6 @@ import { salvagedField, salvagedOptional, salvagingArray, salvagingRecord } from
 
 // ─── Terminal pane layout (recursive) ───────────────────────────────
 
-const terminalPaneSplitDirectionSchema = z.enum(['vertical', 'horizontal'])
 const terminalTabIdSchema = z
   .string()
   .min(1)
@@ -50,7 +49,7 @@ const terminalPaneLayoutNodeSchema: z.ZodType<TerminalPaneLayoutNode> = z.lazy((
     }),
     z.object({
       type: z.literal('split'),
-      direction: terminalPaneSplitDirectionSchema,
+      direction: z.enum(['vertical', 'horizontal']),
       first: terminalPaneLayoutNodeSchema,
       second: terminalPaneLayoutNodeSchema,
       ratio: z.number().optional()
@@ -92,6 +91,7 @@ const terminalTabSchema = z.object({
   customTitle: z.string().nullable(),
   color: z.string().nullable(),
   isPinned: z.boolean().optional(),
+  preserveSessionOnClose: z.boolean().optional(),
   sortOrder: z.number(),
   createdAt: z.number(),
   generation: z.number().optional(),
@@ -115,7 +115,8 @@ const tabContentTypeSchema = z.enum([
   'conflict-review',
   'check-details',
   'browser',
-  'simulator'
+  'simulator',
+  'room'
 ])
 
 const workspaceVisibleTabTypeSchema = z.enum(['terminal', 'editor', 'browser', 'simulator'])

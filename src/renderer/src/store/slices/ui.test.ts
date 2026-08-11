@@ -822,6 +822,19 @@ describe('createUISlice hydratePersistedUI', () => {
     expect(store.getState().activeView).toBe('terminal')
   })
 
+  it('migrates the removed rooms view to the unified workspace', () => {
+    const store = createUIStore()
+
+    store.getState().hydratePersistedUI(
+      makePersistedUI({
+        activeView: 'rooms' as unknown as PersistedUIState['activeView']
+      }),
+      'startup'
+    )
+
+    expect(store.getState().activeView).toBe('terminal')
+  })
+
   it('drops a persisted activity view when experimental activity is disabled', () => {
     const store = createUIStore()
     store.setState({

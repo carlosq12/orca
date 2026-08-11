@@ -524,6 +524,26 @@ function App(): React.JSX.Element {
     activeTabCanExpand,
     effectiveActiveTabExpanded
   } = useAppStore(useShallow(selectActiveTerminalChromeState))
+  const activeGroupId = useAppStore((state) =>
+    activeWorktreeId
+      ? (state.activeGroupIdByWorktree[activeWorktreeId] ??
+        state.groupsByWorktree[activeWorktreeId]?.[0]?.id ??
+        null)
+      : null
+  )
+  const activeWorkspaceTabType = useAppStore((state) => {
+    if (!activeWorktreeId || !activeGroupId) {
+      return null
+    }
+    const activeTabId = state.groupsByWorktree[activeWorktreeId]?.find(
+      (group) => group.id === activeGroupId
+    )?.activeTabId
+    return (
+      state.unifiedTabsByWorktree[activeWorktreeId]?.find((tab) => tab.id === activeTabId)
+        ?.contentType ?? null
+    )
+  })
+  const roomMode = activeView === 'terminal' && activeWorkspaceTabType === 'room'
   const activePendingCreationId = useAppStore((s) => s.activePendingCreationId)
   // Why: the creation surface owns the tab strip from the first pending frame; gating on the delayed loader flag swapped the tab bar mid-create.
   const activePendingCreationExists = useAppStore(
@@ -571,6 +591,7 @@ function App(): React.JSX.Element {
     backgroundTerminalMountRequested ||
     hasMountedTerminalWorkbenchRef.current
   const [titlebarTabsTarget, setTitlebarTabsTarget] = useState<HTMLDivElement | null>(null)
+  const [roomInspectorTarget, setRoomInspectorTarget] = useState<HTMLDivElement | null>(null)
   // Why: visible worktree creation owns its faux tab strip start to finish; keep the previous workspace mounted for retention without real chrome.
   const creationLayoutActive = shouldShowWorktreeCreationSurface({
     activeView,
@@ -2409,7 +2430,10 @@ function App(): React.JSX.Element {
                                     'Terminal, browser, or editor rendering failed in this workspace. Retry to remount it.'
                                   )}
                                 >
-                                  <Terminal titlebarTabsTarget={titlebarTabsTarget} />
+                                  <Terminal
+                                    titlebarTabsTarget={titlebarTabsTarget}
+                                    roomInspectorTarget={roomInspectorTarget}
+                                  />
                                 </RecoverableRenderErrorBoundary>
                               </Suspense>
                             </div>
@@ -2476,7 +2500,11 @@ function App(): React.JSX.Element {
                       'Retry the sidebar or switch tabs to reload this surface.'
                     )}
                   >
-                    <RightSidebar />
+                    <RightSidebar
+                      key={roomMode ? 'room' : 'workspace'}
+                      roomMode={roomMode}
+                      roomPanelRef={setRoomInspectorTarget}
+                    />
                   </RecoverableRenderErrorBoundary>
                 ) : null}
               </div>

@@ -628,7 +628,7 @@ function normalizeRemoteToolActivity(value: unknown): AgentHookToolActivity | un
     return undefined
   }
   return {
-    ...(Object.prototype.hasOwnProperty.call(record, 'input') ? { input: record.input } : {}),
+    ...(Object.hasOwn(record, 'input') ? { input: record.input } : {}),
     ...(typeof record.output === 'string' ? { output: record.output } : {}),
     ...(record.isError === true ? { isError: true } : {})
   }
@@ -1863,15 +1863,18 @@ export class AgentHookServer {
     }
   }
 
-  ingestTerminalStatus(event: {
-    paneKey: string
-    tabId?: string
-    worktreeId?: string
-    connectionId?: string | null
-    /** Runtime-known session identity (e.g. a room-owned harness); wins over the cached one. */
-    providerSession?: AgentProviderSessionMetadata
-    payload: ParsedAgentStatusPayload
-  }): void {
+  ingestTerminalStatus(
+    event: {
+      paneKey: string
+      tabId?: string
+      worktreeId?: string
+      connectionId?: string | null
+      /** Runtime-known session identity (e.g. a room-owned harness); wins over the cached one. */
+      providerSession?: AgentProviderSessionMetadata
+      payload: ParsedAgentStatusPayload
+    },
+    options?: { force?: boolean }
+  ): void {
     const physicalPaneKey = event.paneKey.trim()
     const paneKey = this.resolvePaneKeyAlias(physicalPaneKey)
     const parsedPaneKey = parsePaneKey(paneKey)
@@ -1907,6 +1910,7 @@ export class AgentHookServer {
       | EnrichedAgentHookEventPayload
       | undefined
     if (
+      !options?.force &&
       !previous?.restoredUnconfirmed &&
       previous?.connectionId === connectionId &&
       previous.tabId === tabId &&

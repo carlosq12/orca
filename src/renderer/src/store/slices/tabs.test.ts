@@ -186,6 +186,16 @@ describe('TabsSlice', () => {
       expect(group.recentTabIds).toEqual([tab1.id])
     })
 
+    it('enters the workspace only when the new tab activates', () => {
+      store.setState({ activeWorktreeId: WT, activeView: 'settings' })
+
+      store.getState().createUnifiedTab(WT, 'browser', { activate: false })
+      expect(store.getState().activeView).toBe('settings')
+
+      store.getState().createUnifiedTab(WT, 'room')
+      expect(store.getState().activeView).toBe('terminal')
+    })
+
     it('replaces existing preview tab when creating a new preview', () => {
       const preview1 = store.getState().createUnifiedTab(WT, 'editor', {
         id: 'file-a.ts',
@@ -580,6 +590,15 @@ describe('TabsSlice', () => {
       store.getState().activateTab(t1.id)
 
       expect(store.getState().groupsByWorktree[WT][0].activeTabId).toBe(t1.id)
+    })
+
+    it('enters the workspace when an active-worktree tab activates', () => {
+      const room = store.getState().createUnifiedTab(WT, 'room')
+      store.setState({ activeWorktreeId: WT, activeView: 'settings' })
+
+      store.getState().activateTab(room.id)
+
+      expect(store.getState().activeView).toBe('terminal')
     })
 
     it('promotes a preview tab to permanent on activation', () => {

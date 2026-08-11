@@ -633,6 +633,7 @@ export type TerminalSlice = {
       viewMode?: Tab['viewMode']
       startupCwd?: string
       forceHostRuntime?: boolean
+      preserveSessionOnClose?: boolean
     }
   ) => TerminalTab
   openNewTerminalTabInActiveWorkspace: (groupId: string) => Promise<void>
@@ -644,6 +645,7 @@ export type TerminalSlice = {
       captureRecentlyClosed?: boolean
       remoteCloseOwnedByHost?: boolean
       localPtyTeardownOwnedExternally?: boolean
+      preserveSessionOnClose?: boolean
       precomputedRetirementPlan?: TerminalTabRetirementPlan
     }
   ) => void
@@ -676,6 +678,7 @@ export type TerminalSlice = {
     opts?: { recordInteraction?: boolean }
   ) => void
   setTabColor: (tabId: string, color: string | null) => void
+  setTabPreserveSessionOnClose: (worktreeId: string, tabId: string) => void
   updateTabPtyId: (
     tabId: string,
     ptyId: string,
@@ -1364,6 +1367,7 @@ export const createTerminalSlice: StateCreator<AppState, [], [], TerminalSlice> 
         ...(createdShellOverride !== undefined ? { shellOverride: createdShellOverride } : {}),
         ...(startupCwd && startupCwd.length > 0 ? { startupCwd } : {}),
         ...(options?.forceHostRuntime ? { forceHostRuntime: true } : {}),
+        ...(options?.preserveSessionOnClose ? { preserveSessionOnClose: true } : {}),
         ...(options?.launchAgent ? { launchAgent: options.launchAgent } : {}),
         // Why: mark click-caused (not work-caused) spawns so updateTabPtyId skips the activity/sortEpoch bump that would reorder Recent/Smart on click.
         ...(options?.pendingActivationSpawn ? { pendingActivationSpawn: true } : {})
@@ -1557,7 +1561,8 @@ export const createTerminalSlice: StateCreator<AppState, [], [], TerminalSlice> 
 
   closeTab: (tabId, opts) => {
     const closeReason = opts?.reason ?? 'user'
-    const retiresSession = closeReason === 'user' || closeReason === 'cleanup'
+    const retiresSession =
+      !opts?.preserveSessionOnClose && (closeReason === 'user' || closeReason === 'cleanup')
     const retirementPlan =
       opts?.precomputedRetirementPlan?.tabId === tabId
         ? opts.precomputedRetirementPlan
@@ -1644,6 +1649,7 @@ export const createTerminalSlice: StateCreator<AppState, [], [], TerminalSlice> 
           : undefined
       const capturedSnapshot =
         closeReason === 'user' &&
+        !opts?.preserveSessionOnClose &&
         opts?.captureRecentlyClosed !== false &&
         closedTab &&
         closedWorktreeId
@@ -1832,17 +1838,19 @@ export const createTerminalSlice: StateCreator<AppState, [], [], TerminalSlice> 
     })
     // Why: sweep tab agent status through its suppressor-aware removal path.
     // Why: Pi can leave a completed row keyed under an already-missing tab id; pass the worktree to sweep that orphan while preserving active pre-render child rows.
-    get().dropAgentStatusByTabPrefix(
-      tabId,
-      closingWorktreeId ? { worktreeId: closingWorktreeId } : undefined
-    )
-    // Why: retired pane keys never recur, so stranded foreground entries would accumulate for the renderer's whole lifetime.
-    get().clearPaneForegroundAgentByTabPrefix(tabId)
-    // Why: closing a tab permanently retires its panes (reopen mints a fresh leafId), so drop hibernation output epochs to keep the module map from growing forever.
-    forgetAgentHibernationTabOutput(tabId)
-    // Why: same rationale — retired tab ids never recur, so drop the foreground last-seen and consumed agent-startup delivery guards.
-    forgetForegroundTerminalTabs([tabId])
-    forgetAgentStartupDeliveriesForTabs([tabId])
+    if (!opts?.preserveSessionOnClose) {
+      get().dropAgentStatusByTabPrefix(
+        tabId,
+        closingWorktreeId ? { worktreeId: closingWorktreeId } : undefined
+      )
+      // Why: retired pane keys never recur, so stranded foreground entries would accumulate for the renderer's whole lifetime.
+      get().clearPaneForegroundAgentByTabPrefix(tabId)
+      // Why: closing a tab permanently retires its panes (reopen mints a fresh leafId), so drop hibernation output epochs to keep the module map from growing forever.
+      forgetAgentHibernationTabOutput(tabId)
+      // Why: same rationale — retired tab ids never recur, so drop the foreground last-seen and consumed agent-startup delivery guards.
+      forgetForegroundTerminalTabs([tabId])
+      forgetAgentStartupDeliveriesForTabs([tabId])
+    }
     for (const tabs of Object.values(get().unifiedTabsByWorktree)) {
       const workspaceItem = tabs.find(
         (entry) => entry.contentType === 'terminal' && entry.entityId === tabId
@@ -2262,6 +2270,23 @@ export const createTerminalSlice: StateCreator<AppState, [], [], TerminalSlice> 
         )
       }
     }
+  },
+
+  setTabPreserveSessionOnClose: (worktreeId, tabId) => {
+    set((state) => {
+      const tabs = state.tabsByWorktree[worktreeId]
+      if (!tabs?.some((tab) => tab.id === tabId && !tab.preserveSessionOnClose)) {
+        return {}
+      }
+      return {
+        tabsByWorktree: {
+          ...state.tabsByWorktree,
+          [worktreeId]: tabs.map((tab) =>
+            tab.id === tabId ? { ...tab, preserveSessionOnClose: true } : tab
+          )
+        }
+      }
+    })
   },
 
   updateTabPtyId: (tabId, ptyId, replacedPtyId, directSshRetryAttemptId) => {

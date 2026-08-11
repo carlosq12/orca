@@ -269,7 +269,7 @@ export type AgentStatusSlice = {
   clearTransientAgentStatuses: (connectionId: string, clearedAt: number) => void
 
   /** Remove a single entry AND suppress re-retention on its next disappearance (user-initiated teardown: X button, pane close). */
-  dropAgentStatus: (paneKey: string) => void
+  dropAgentStatus: (paneKey: string, options?: { rendererOnly?: boolean }) => void
 
   /** Remove all entries under a tab AND suppress re-retention for each (tab close — no rows may reappear). */
   dropAgentStatusByTabPrefix: (
@@ -2575,7 +2575,7 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
       }
     },
 
-    dropAgentStatus: (paneKey) => {
+    dropAgentStatus: (paneKey, options) => {
       // Why: zustand set is synchronous, so capture liveExisted once inside the callback instead of double-reading the store.
       let liveExisted = false
       set((s) => {
@@ -2627,7 +2627,8 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
         }
 
         // Why: explicit teardown must not let retention sync resurrect this row — plant a one-shot suppressor, but only when hasLive (a retained-only key has no live→gone transition to consume it, so it leaks) and not already present (re-spreading spuriously re-renders subscribers).
-        const needsSuppressorWrite = hasLive && !(paneKey in s.retentionSuppressedPaneKeys)
+        const needsSuppressorWrite =
+          options?.rendererOnly !== true && hasLive && !(paneKey in s.retentionSuppressedPaneKeys)
 
         return {
           agentStatusByPaneKey: nextLive,
@@ -2657,7 +2658,7 @@ export const createAgentStatusSlice: StateCreator<AppState, [], [], AgentStatusS
       }
       // Why: propagate the dismissal to the main-process hook cache so the on-disk cache doesn't re-hydrate this row on next launch. Fire-and-forget.
       // Why: the typeof window guard keeps the slice usable from the node test env, where window is undefined.
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && options?.rendererOnly !== true) {
         window.api?.agentStatus?.drop?.(paneKey)
       }
     },

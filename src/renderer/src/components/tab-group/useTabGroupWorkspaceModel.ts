@@ -79,7 +79,6 @@ export function useTabGroupWorkspaceModel({
   const setActiveTab = useAppStore((state) => state.setActiveTab)
   const setActiveFile = useAppStore((state) => state.setActiveFile)
   const setActiveTabType = useAppStore((state) => state.setActiveTabType)
-  const setActiveView = useAppStore((state) => state.setActiveView)
   const createBrowserTab = useAppStore((state) => state.createBrowserTab)
   const openNewBrowserTabInActiveWorkspace = useAppStore(
     (state) => state.openNewBrowserTabInActiveWorkspace
@@ -346,7 +345,6 @@ export function useTabGroupWorkspaceModel({
         return
       }
       focusGroup(worktreeId, groupId)
-      setActiveView('terminal')
       activateTab(item.id)
       const runtimeEnvironmentId = getRuntimeEnvironmentIdForWorktree(
         useAppStore.getState(),
@@ -372,7 +370,6 @@ export function useTabGroupWorkspaceModel({
       groupTabs,
       setActiveTab,
       setActiveTabType,
-      setActiveView,
       worktreeState.terminalLayoutsByTabId,
       worktreeId
     ]
@@ -406,7 +403,6 @@ export function useTabGroupWorkspaceModel({
         return
       }
       focusGroup(worktreeId, groupId)
-      setActiveView('terminal')
       activateTab(item.id)
       if (item.contentType === 'simulator') {
         setActiveTabType('simulator')
@@ -416,16 +412,7 @@ export function useTabGroupWorkspaceModel({
         setActiveTabType('editor')
       }
     },
-    [
-      activateTab,
-      focusGroup,
-      groupId,
-      groupTabs,
-      setActiveFile,
-      setActiveTabType,
-      setActiveView,
-      worktreeId
-    ]
+    [activateTab, focusGroup, groupId, groupTabs, setActiveFile, setActiveTabType, worktreeId]
   )
 
   const activateBrowser = useCallback(
@@ -437,7 +424,6 @@ export function useTabGroupWorkspaceModel({
         return
       }
       focusGroup(worktreeId, groupId)
-      setActiveView('terminal')
       activateTab(item.id)
       const runtimeEnvironmentId = getRuntimeEnvironmentIdForWorktree(
         useAppStore.getState(),
@@ -456,16 +442,7 @@ export function useTabGroupWorkspaceModel({
       setActiveBrowserTab(browserTabId)
       setActiveTabType('browser')
     },
-    [
-      activateTab,
-      focusGroup,
-      groupId,
-      groupTabs,
-      setActiveBrowserTab,
-      setActiveTabType,
-      setActiveView,
-      worktreeId
-    ]
+    [activateTab, focusGroup, groupId, groupTabs, setActiveBrowserTab, setActiveTabType, worktreeId]
   )
 
   const createSplitGroup = useCallback(

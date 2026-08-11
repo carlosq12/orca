@@ -11769,17 +11769,24 @@ describe('OrcaRuntimeService', () => {
     })
   })
 
-  it('resolves room-owned pane keys to their durable terminal handle', () => {
+  it('resolves room-owned panes while publishing statuses only for visible surfaces', () => {
     const runtime = new OrcaRuntimeService(store)
     // Room harnesses outlive their renderer panes; without this fallback their
     // hook statuses lose runtime attribution and vanish from the sidebar.
     runtime.setRoomService({
       close: () => {},
       participantForPane: (paneKey: string) =>
-        paneKey === 'room-tab:room-leaf' ? { terminalHandle: 'term-room' } : null
+        paneKey === 'room-tab:room-leaf'
+          ? { terminalHandle: 'term-room', terminalSurfaceVisible: false }
+          : paneKey === 'visible-tab:visible-leaf'
+            ? { terminalHandle: 'term-visible', terminalSurfaceVisible: true }
+            : null
     } as never)
     expect(runtime.getAgentStatusTerminalHandleForPaneKey('room-tab:room-leaf')).toBe('term-room')
     expect(runtime.getAgentStatusTerminalHandleForPaneKey('other-tab:leaf')).toBeUndefined()
+    expect(runtime.shouldPublishAgentStatusToRenderer('room-tab:room-leaf')).toBe(false)
+    expect(runtime.shouldPublishAgentStatusToRenderer('visible-tab:visible-leaf')).toBe(true)
+    expect(runtime.shouldPublishAgentStatusToRenderer('other-tab:leaf')).toBe(true)
   })
 
   it('treats an opaque non-shell foreground as a live agent for room checks', async () => {
@@ -13642,6 +13649,64 @@ describe('OrcaRuntimeService', () => {
     )
   })
 
+  it('lets a structured resume replace a stale persisted pane binding', async () => {
+    const adoptStablePane = vi.fn().mockResolvedValue({
+      result: { id: 'pty-stale', isReattach: true },
+      owner: {
+        handle: 'term_stale',
+        tabId: 'room-agent',
+        leafId: HEADLESS_LEAF_ID,
+        ptyId: 'pty-stale'
+      }
+    })
+    const spawn = vi.fn(async (options) => ({
+      id: 'pty-restored-room-agent',
+      agentSessionEnsure: {
+        disposition: 'created' as const,
+        owner: {
+          claim: options.agentSessionEnsure!.claim,
+          generation: 'generation-room-agent',
+          phase: 'live' as const,
+          ptyId: 'pty-restored-room-agent',
+          surface: options.agentSessionEnsure!.surface
+        }
+      }
+    }))
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      adoptStablePane,
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+
+    const result = await runtime.ensureAgentSession({
+      kind: 'explicit',
+      worktree: `id:${TEST_WORKTREE_ID}`,
+      agent: 'codex',
+      providerSession: { key: 'session_id', id: 'room-session' },
+      placement: { tabId: 'room-agent', leafId: HEADLESS_LEAF_ID },
+      persistHostSessionBinding: true,
+      surfaceOwner: false
+    })
+
+    expect(adoptStablePane).not.toHaveBeenCalled()
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tabId: 'room-agent',
+        leafId: HEADLESS_LEAF_ID,
+        persistHostSessionBinding: true,
+        agentSessionEnsure: expect.anything()
+      })
+    )
+    expect(result.terminal).toMatchObject({
+      tabId: 'room-agent',
+      paneKey: makePaneKey('room-agent', HEADLESS_LEAF_ID),
+      ptyId: 'pty-restored-room-agent'
+    })
+  })
+
   it('appends extraAgentArgs after resolved launch defaults for ensured sessions', async () => {
     const spawn = vi.fn(async (options) => {
       const ensure = options.agentSessionEnsure
@@ -13714,7 +13779,7 @@ describe('OrcaRuntimeService', () => {
     })
     const providerSession = { key: 'session_id' as const, id: 'thread-ai-vault' }
 
-    await runtime.ensureAgentSession({
+    const result = await runtime.ensureAgentSession({
       kind: 'explicit',
       worktree: `id:${TEST_WORKTREE_ID}`,
       agent: 'codex',
@@ -13747,6 +13812,10 @@ describe('OrcaRuntimeService', () => {
         })
       })
     )
+
+    statusEvents.length = 0
+    runtime.publishRoomAgentProviderSession(result.terminal.handle, 'codex', providerSession)
+    expect(statusEvents).toContainEqual(expect.objectContaining({ force: true, providerSession }))
   })
 
   it('builds structured fresh drafts with supported launch preferences on the host', async () => {
@@ -14916,6 +14985,55 @@ describe('OrcaRuntimeService', () => {
       | { persistHostSessionBinding?: boolean }
       | undefined
     expect(spawnOptions?.persistHostSessionBinding).toBeUndefined()
+  })
+
+  it('keeps internal background terminals out of persisted user surfaces', async () => {
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-room' })
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+
+    await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`, {
+      surfaceOwner: false,
+      persistHostSessionBinding: false
+    })
+
+    expect(spawn).toHaveBeenCalledWith(
+      expect.not.objectContaining({ persistHostSessionBinding: true })
+    )
+    await expect(runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)).resolves.toMatchObject({
+      tabs: []
+    })
+  })
+
+  it('recognizes only the exact persisted terminal surface', () => {
+    const { runtimeStore } = makeRuntimeStoreWithWorkspaceSession(
+      makeWorkspaceSessionWithHeadlessTerminal()
+    )
+    const runtime = new OrcaRuntimeService(runtimeStore as never)
+
+    expect(
+      runtime.hasPersistedTerminalSurface(
+        TEST_WORKTREE_ID,
+        makePaneKey('host-tab', HEADLESS_LEAF_ID)
+      )
+    ).toBe(true)
+    expect(
+      runtime.hasPersistedTerminalSurface(
+        TEST_WORKTREE_ID,
+        makePaneKey('host-tab', HEADLESS_SECOND_LEAF_ID)
+      )
+    ).toBe(false)
+    expect(
+      runtime.hasPersistedTerminalSurface(
+        TEST_WORKTREE_ID,
+        makePaneKey('missing-tab', HEADLESS_LEAF_ID)
+      )
+    ).toBe(false)
   })
 
   it('falls back to background terminal creation for renderer-backed requests without a renderer window', async () => {
@@ -17339,7 +17457,13 @@ describe('OrcaRuntimeService', () => {
     runtime.attachWindow(1)
     runtime.syncWindowGraph(1, { tabs: [], leaves: [] })
     const { handle } = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`, {
-      title: 'worker'
+      title: 'worker',
+      surfaceOwner: false,
+      persistHostSessionBinding: false
+    })
+
+    await expect(runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)).resolves.toMatchObject({
+      tabs: []
     })
 
     await expect(runtime.focusTerminal(handle, { viewMode: 'chat' })).resolves.toMatchObject({
@@ -17354,6 +17478,59 @@ describe('OrcaRuntimeService', () => {
       tabId: expect.stringMatching(UUID_RE),
       leafId: expect.stringMatching(UUID_RE),
       viewMode: 'chat'
+    })
+    await expect(runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)).resolves.toMatchObject({
+      tabs: [expect.objectContaining({ type: 'terminal' })]
+    })
+  })
+
+  it('hides a revealed room surface without closing its terminal session', async () => {
+    const { runtimeStore } = makeRuntimeStoreWithWorkspaceSession(getDefaultWorkspaceSession())
+    const revealTerminalSession = vi.fn().mockResolvedValue({ tabId: 'room-tab' })
+    const closeTerminal = vi.fn()
+    const kill = vi.fn(() => true)
+    const hideParticipantTerminal = vi.fn()
+    const runtime = new OrcaRuntimeService(runtimeStore as never)
+    runtime.setPtyController({
+      spawn: vi.fn().mockResolvedValue({ id: 'pty-room' }),
+      write: () => true,
+      kill,
+      getForegroundProcess: async () => null
+    })
+    runtime.setNotifier({ revealTerminalSession, closeTerminal } as never)
+    runtime.attachWindow(1)
+    runtime.syncWindowGraph(1, { tabs: [], leaves: [] })
+    const terminal = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`, {
+      surfaceOwner: false,
+      persistHostSessionBinding: false
+    })
+    const participant = {
+      terminalHandle: terminal.handle,
+      paneKey: terminal.paneKey,
+      worktreeId: TEST_WORKTREE_ID,
+      terminalSurfaceVisible: true
+    }
+    runtime.setRoomService({
+      close: () => {},
+      participantForTerminal: (handle: string) => (handle === terminal.handle ? participant : null),
+      participantForPane: (paneKey: string) => (paneKey === terminal.paneKey ? participant : null),
+      hideParticipantTerminal
+    } as never)
+
+    await runtime.focusTerminal(terminal.handle)
+    expect(revealTerminalSession).toHaveBeenLastCalledWith(
+      TEST_WORKTREE_ID,
+      expect.objectContaining({ preserveSessionOnClose: true })
+    )
+
+    const tabId = terminal.paneKey!.split(':')[0]!
+    await runtime.hideRoomTerminalSurfaceFromRenderer(tabId)
+
+    expect(hideParticipantTerminal).toHaveBeenCalledWith(terminal.handle)
+    expect(kill).not.toHaveBeenCalled()
+    expect(closeTerminal).not.toHaveBeenCalled()
+    await expect(runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)).resolves.toMatchObject({
+      tabs: []
     })
   })
 

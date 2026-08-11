@@ -490,7 +490,7 @@ describe('closeTerminalTab', () => {
     closeTerminalTab('terminal-entity-1')
 
     expect(activateTab).toHaveBeenCalledWith('room-tab-1', { worktreeId: 'wt-1' })
-    expect(setActiveView).toHaveBeenCalledWith('rooms')
+    expect(setActiveView).not.toHaveBeenCalled()
     expect(setActiveWorktree).not.toHaveBeenCalled()
   })
 

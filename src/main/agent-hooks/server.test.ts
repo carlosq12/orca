@@ -9153,6 +9153,20 @@ describe('AgentHookServer ingestTerminalStatus', () => {
           prompt: 'same turn'
         })
       ])
+
+      vi.setSystemTime(1_500)
+      server.ingestTerminalStatus(event, { force: true })
+
+      expect(listener).toHaveBeenCalledTimes(2)
+      expect(server.getStatusSnapshot()).toEqual([
+        expect.objectContaining({
+          paneKey: PANE,
+          receivedAt: 1_500,
+          stateStartedAt: 1_000,
+          state: 'working',
+          prompt: 'same turn'
+        })
+      ])
     } finally {
       vi.useRealTimers()
     }

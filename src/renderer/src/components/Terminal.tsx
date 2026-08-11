@@ -288,9 +288,11 @@ function getKeybindingContext(target: EventTarget | null): KeybindingContext {
 }
 
 function Terminal({
-  titlebarTabsTarget
+  titlebarTabsTarget,
+  roomInspectorTarget
 }: {
   titlebarTabsTarget: HTMLDivElement | null
+  roomInspectorTarget: HTMLElement | null
 }): React.JSX.Element | null {
   const mountedWorktreeIdsRef = useRef(new Set<string>())
   // Why an array: browser-guest eviction needs activation order (LRU), not just membership.
@@ -2528,6 +2530,7 @@ function Terminal({
                   activationDeferredMountTabIds={
                     activationDeferredMountTabIdsByWorktreeRef.current.get(workspace.id) ?? null
                   }
+                  roomInspectorTarget={roomInspectorTarget}
                 />
               )
             })}
@@ -2788,7 +2791,8 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   isForceParked,
   activityTerminalPortals,
   backgroundMountTabIds,
-  activationDeferredMountTabIds
+  activationDeferredMountTabIds,
+  roomInspectorTarget
 }: {
   worktreeId: string
   worktreePath: string
@@ -2801,6 +2805,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   activityTerminalPortals: ActivityTerminalPortalTarget[]
   backgroundMountTabIds: ReadonlySet<string> | null
   activationDeferredMountTabIds: ReadonlySet<string> | null
+  roomInspectorTarget: HTMLElement | null
 }): React.JSX.Element {
   const browserPageIds = useAppStore(
     useShallow((state) =>
@@ -2832,6 +2837,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
         worktreeId={worktreeId}
         focusedGroupId={focusedGroupId}
         isWorktreeActive={isVisible}
+        roomInspectorTarget={roomInspectorTarget}
       />
       <TerminalPaneOverlayLayer
         worktreeId={worktreeId}

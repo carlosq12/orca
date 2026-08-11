@@ -3900,6 +3900,7 @@ const api = {
         focus?: boolean
         presentation?: RuntimeTerminalPresentation
         surfaceOwner?: false
+        preserveSessionOnClose?: boolean
         tabId?: string
         leafId?: string
         splitFromLeafId?: string
@@ -3926,6 +3927,7 @@ const api = {
           focus?: boolean
           presentation?: RuntimeTerminalPresentation
           surfaceOwner?: false
+          preserveSessionOnClose?: boolean
           tabId?: string
           leafId?: string
           splitFromLeafId?: string
@@ -4099,14 +4101,21 @@ const api = {
       ipcRenderer.send('ui:mobileMarkdownResponse', response)
     },
     onCloseTerminal: (
-      callback: (data: { tabId: string; paneRuntimeId?: number }) => void
+      callback: (data: {
+        tabId: string
+        paneRuntimeId?: number
+        preserveSessionOnClose?: boolean
+      }) => void
     ): (() => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
-        data: { tabId: string; paneRuntimeId?: number }
+        data: { tabId: string; paneRuntimeId?: number; preserveSessionOnClose?: boolean }
       ) => callback(data)
       ipcRenderer.on('ui:closeTerminal', listener)
       return () => ipcRenderer.removeListener('ui:closeTerminal', listener)
+    },
+    notifyTerminalSurfaceClosed: (tabId: string): void => {
+      ipcRenderer.send('ui:terminalSurfaceClosed', { tabId })
     },
     onTerminalTabCloseRequest: (callback) => {
       const listener = (

@@ -132,6 +132,7 @@ import {
   type RoomAttachment,
   type RoomEvent,
   type RoomHarnessAgent,
+  type RoomParticipant,
   type RoomProviderSession
 } from '../../shared/rooms'
 import { reconcileRequestedWorkerTerminalReleases } from './orchestration/worker-terminal-release-reconciliation'
@@ -1590,6 +1591,7 @@ export type RuntimeTerminalAgentStatusEvent = {
   connectionId?: string | null
   /** Runtime-known session identity for the pane (e.g. a room-owned harness). */
   providerSession?: AgentProviderSessionMetadata
+  force?: boolean
   payload: ParsedAgentStatusPayload
 }
 
@@ -1969,6 +1971,7 @@ type RuntimeNotifier = {
       activate?: boolean
       presentation?: RuntimeTerminalPresentation
       surfaceOwner?: false
+      preserveSessionOnClose?: boolean
       tabId?: string
       leafId?: string
       splitFromLeafId?: string
@@ -1984,6 +1987,7 @@ type RuntimeNotifier = {
     | Promise<{ tabId: string; title?: string | null; identity?: TerminalRevealIdentity }>
     | { tabId: string; title?: string | null; identity?: TerminalRevealIdentity }
     | void
+  hideRoomAgentStatusFromRenderer?(paneKey: string): void
   resolveLegacyWorkerTerminalRecovery?(
     paneKey: string,
     resolution: 'adopted' | 'exited' | 'rolled_back',
@@ -2023,7 +2027,11 @@ type RuntimeNotifier = {
     baseVersion: string,
     content: string
   ): Promise<RuntimeMarkdownSaveTabResult>
-  closeTerminal(tabId: string, paneRuntimeId?: number): void
+  closeTerminal(
+    tabId: string,
+    paneRuntimeId?: number,
+    options?: { preserveSessionOnClose?: boolean }
+  ): void
   closeTerminalTab?(tabId: string): Promise<void>
   sleepWorktree(worktreeId: string): void
   // Why: a phone opening a worktree wakes its slept agents by asking the host
@@ -4184,6 +4192,7 @@ export class OrcaRuntimeService {
       worktreeId: pty.worktreeId,
       connectionId: pty.connectionId,
       providerSession,
+      ...(force ? { force: true } : {}),
       payload: {
         state,
         prompt: '',
@@ -5188,6 +5197,21 @@ export class OrcaRuntimeService {
   private getWorkspaceSessionForWorktree(worktreeId: string): WorkspaceSessionState | null {
     const hostId = this.tryGetWorkspaceSessionHostIdForWorktree(worktreeId)
     return hostId ? (this.store?.getWorkspaceSession?.(hostId) ?? null) : null
+  }
+
+  hasPersistedTerminalSurface(worktreeId: string, paneKey: string): boolean {
+    const pane = parsePaneKey(paneKey)
+    const session = this.getWorkspaceSessionForWorktree(worktreeId)
+    const sessionWorktreeId = session ? resolveTerminalSessionWorktreeId(session, worktreeId) : null
+    if (!pane || !session || !sessionWorktreeId) {
+      return false
+    }
+    const tab = session.tabsByWorktree[sessionWorktreeId]?.find(
+      (candidate) =>
+        candidate.id === pane.tabId && runtimeWorktreeIdsEqual(candidate.worktreeId, worktreeId)
+    )
+    const layout = session.terminalLayoutsByTabId?.[pane.tabId]
+    return Boolean(tab && layout && terminalLayoutContainsLeaf(layout.root, pane.leafId))
   }
 
   private setWorkspaceSessionForWorktree(worktreeId: string, session: WorkspaceSessionState): void {
@@ -7755,7 +7779,7 @@ export class OrcaRuntimeService {
     worktreeId: string,
     parentTabId: string,
     options: { allowMissing?: boolean } = {}
-  ): string[] {
+  ): { closed: boolean; ptyIdsToKill: string[] } {
     const session = this.getWorkspaceSessionForWorktree(worktreeId)
     if (!session || !this.store?.setWorkspaceSession) {
       throw new Error('workspace_session_unavailable')
@@ -7766,7 +7790,7 @@ export class OrcaRuntimeService {
     }
     if (!result.closed) {
       if (options.allowMissing) {
-        return []
+        return { closed: false, ptyIdsToKill: [] }
       }
       throw new Error('tab_not_found')
     }
@@ -7774,7 +7798,7 @@ export class OrcaRuntimeService {
       worktreeId,
       advanceTerminalTopologyRevision(result.session, worktreeId)
     )
-    return result.ptyIdsToKill
+    return { closed: true, ptyIdsToKill: result.ptyIdsToKill }
   }
 
   private persistHeadlessTerminalTabOrder(worktreeId: string, tabOrder: readonly string[]): void {
@@ -8466,11 +8490,18 @@ export class OrcaRuntimeService {
     return this.handleByPtyId.get(pty.ptyId) ?? this.findHandleForPtyRecord(pty.ptyId)
   }
 
-  private notifyRendererOfHeadlessTerminalClose(parentTabId: string): void {
+  private notifyRendererOfHeadlessTerminalClose(
+    parentTabId: string,
+    options?: { preserveSessionOnClose?: boolean }
+  ): void {
     // Why: this relay is advisory after main owns teardown; renderer failure must
     // not prevent the authoritative session flush or turn the close into failure.
     try {
-      this.notifier?.closeTerminal(parentTabId)
+      if (options) {
+        this.notifier?.closeTerminal(parentTabId, undefined, options)
+      } else {
+        this.notifier?.closeTerminal(parentTabId)
+      }
     } catch (error) {
       console.warn('[runtime] failed to notify renderer after headless terminal close', {
         parentTabId,
@@ -8574,9 +8605,11 @@ export class OrcaRuntimeService {
   ): void {
     const closedParentTabId = tab.parentTabId
     this.clearRuntimeSessionOwnershipForMobileTab(worktreeId, snapshot, closedParentTabId)
-    const projectedPtyIds = this.removePersistedHeadlessTerminalTab(worktreeId, closedParentTabId, {
-      allowMissing: options.allowMissingPersistedTab
-    })
+    const { ptyIdsToKill: projectedPtyIds } = this.removePersistedHeadlessTerminalTab(
+      worktreeId,
+      closedParentTabId,
+      { allowMissing: options.allowMissingPersistedTab }
+    )
     // Why: local provider ids can be reused after restart, so a dormant
     // persisted id is not kill authority. SSH relay ids remain durable exact
     // identities even before pane metadata reconnects.
@@ -17336,16 +17369,15 @@ export class OrcaRuntimeService {
           isRunningAgent,
           status: isRunningAgent ? terminal.titleStatus : null
         }
-      } else {
-        // The title also survives the agent's death; the same opt-in foreground
-        // proof keeps rooms from pasting prompts into a bare shell.
-        if (
-          options?.confirmForeground &&
-          (await this.terminalHasShellForegroundProcess(handle, ptyId))
-        ) {
-          this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
-          return { handle, isRunningAgent: false, status: null }
-        }
+      }
+      // The title also survives the agent's death; the same opt-in foreground
+      // proof keeps rooms from pasting prompts into a bare shell.
+      if (
+        options?.confirmForeground &&
+        (await this.terminalHasShellForegroundProcess(handle, ptyId))
+      ) {
+        this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+        return { handle, isRunningAgent: false, status: null }
       }
       return { handle, isRunningAgent: true, status: terminal.titleStatus }
     }
@@ -25971,7 +26003,8 @@ export class OrcaRuntimeService {
       presentation: request.presentation ?? 'background',
       tabId: request.placement?.tabId,
       leafId: request.placement?.leafId,
-      persistHostSessionBinding: true,
+      persistHostSessionBinding: request.persistHostSessionBinding ?? true,
+      ...(request.surfaceOwner === false ? { surfaceOwner: false } : {}),
       agentSessionClaim: claim,
       signal: _caller.signal
     })
@@ -26015,7 +26048,9 @@ export class OrcaRuntimeService {
           request.presentation ?? null,
           request.placement?.tabId ?? null,
           request.placement?.leafId ?? null,
-          request.viewMode ?? null
+          request.viewMode ?? null,
+          request.surfaceOwner ?? null,
+          request.persistHostSessionBinding ?? null
         ])
       )
       .digest('base64url')
@@ -26082,7 +26117,9 @@ export class OrcaRuntimeService {
             request.presentation ?? null,
             request.placement?.tabId ?? null,
             request.placement?.leafId ?? null,
-            request.viewMode ?? null
+            request.viewMode ?? null,
+            request.surfaceOwner ?? null,
+            request.persistHostSessionBinding ?? null
           ])
         )
         .digest('base64url')
@@ -26163,7 +26200,8 @@ export class OrcaRuntimeService {
           leafId: operationLeafId,
           preAllocatedHandle: operationHandle,
           viewMode: request.viewMode,
-          persistHostSessionBinding: true,
+          persistHostSessionBinding: request.persistHostSessionBinding ?? true,
+          ...(request.surfaceOwner === false ? { surfaceOwner: false } : {}),
           agentSessionCreateOperationId: executionOperationId,
           signal: caller.signal,
           onPtySpawnCommitted: () => {
@@ -26290,16 +26328,19 @@ export class OrcaRuntimeService {
         if (launchOpts.signal?.aborted) {
           throw new Error('client_disconnected')
         }
-        const adoptedBeforeLaunch = await this.ptyController.adoptStablePane?.({
-          cols: 120,
-          rows: 40,
-          cwd,
-          connectionId: workspace.connectionId,
-          worktreeId: workspace.id,
-          preAllocatedHandle,
-          tabId,
-          leafId
-        })
+        const adoptedBeforeLaunch =
+          launchOpts.agentSessionClaim || launchOpts.agentSessionCreateOperationId
+            ? null
+            : await this.ptyController.adoptStablePane?.({
+                cols: 120,
+                rows: 40,
+                cwd,
+                connectionId: workspace.connectionId,
+                worktreeId: workspace.id,
+                preAllocatedHandle,
+                tabId,
+                leafId
+              })
         const launchToken = launchOpts.launchConfig
           ? (launchOpts.launchToken ?? randomUUID())
           : undefined
@@ -26386,9 +26427,10 @@ export class OrcaRuntimeService {
           throw new Error('client_disconnected')
         }
         const persistHostSessionBinding =
-          launchOpts.persistHostSessionBinding ||
-          launchOpts.surfaceOwner === false ||
-          this.getAvailableAuthoritativeWindow() === null
+          launchOpts.persistHostSessionBinding !== false &&
+          (launchOpts.persistHostSessionBinding === true ||
+            launchOpts.surfaceOwner === false ||
+            this.getAvailableAuthoritativeWindow() === null)
         let result: Awaited<ReturnType<NonNullable<RuntimePtyController['spawn']>>>
         try {
           result = await this.ptyController.spawn({
@@ -26510,7 +26552,12 @@ export class OrcaRuntimeService {
           }
         }
         const handle = pty ? this.issuePtyHandle(pty) : preAllocatedHandle
-        if (pty && !adoptedStablePane && launchOpts.deferMobileSessionPublish !== true) {
+        if (
+          pty &&
+          !adoptedStablePane &&
+          launchOpts.deferMobileSessionPublish !== true &&
+          launchOpts.persistHostSessionBinding !== false
+        ) {
           this.publishPtyBackedMobileSessionTerminal(workspace.id, pty, {
             tabId,
             leafId,
@@ -27778,6 +27825,58 @@ export class OrcaRuntimeService {
     return null
   }
 
+  async hideRoomTerminalSurfaceFromRenderer(tabId: string): Promise<void> {
+    const pty = [...this.ptysById.values()].find((candidate) => candidate.tabId === tabId)
+    const participant = pty?.paneKey ? this._roomService?.participantForPane(pty.paneKey) : null
+    if (!participant?.terminalHandle) {
+      return
+    }
+    this._roomService?.hideParticipantTerminal(participant.terminalHandle)
+    await this.removeRoomTerminalSurface({ ...participant, terminalSurfaceVisible: false }, false)
+  }
+
+  private async removeRoomTerminalSurface(
+    participant: RoomParticipant,
+    notifyRenderer: boolean
+  ): Promise<void> {
+    if (!participant.worktreeId || !participant.paneKey) {
+      return
+    }
+    const pane = parsePaneKey(participant.paneKey)
+    if (!pane) {
+      return
+    }
+    const snapshot = this.mobileSessionTabsByWorktree.get(participant.worktreeId)
+    const tab = snapshot?.tabs.find(
+      (candidate): candidate is RuntimeMobileSessionTerminalTab =>
+        candidate.type === 'terminal' && candidate.parentTabId === pane.tabId
+    )
+    try {
+      let removedSurface = false
+      if (snapshot && tab) {
+        this.closeHeadlessMobileTerminalTab(participant.worktreeId, snapshot, tab, {
+          allowMissingPersistedTab: true,
+          killPtys: false
+        })
+        removedSurface = true
+      } else {
+        removedSurface = this.removePersistedHeadlessTerminalTab(
+          participant.worktreeId,
+          pane.tabId,
+          { allowMissing: true }
+        ).closed
+      }
+      if (notifyRenderer && removedSurface) {
+        this.notifyRendererOfHeadlessTerminalClose(pane.tabId, {
+          preserveSessionOnClose: true
+        })
+      }
+      this.store?.flushOrThrow?.()
+    } catch (error) {
+      console.warn('[rooms] failed to hide background participant terminal surface', error)
+    }
+  }
+
   async focusTerminal(
     handle: string,
     options: { navigateHost?: boolean; viewMode?: 'terminal' | 'chat' } = {}
@@ -27818,6 +27917,34 @@ export class OrcaRuntimeService {
           worktreeId: pty.pty.worktreeId,
           navigated: false
         }
+      }
+      const roomParticipant = this._roomService?.participantForTerminal(handle)
+      if (roomParticipant && !roomParticipant.terminalSurfaceVisible) {
+        const participantPaneKey = roomParticipant.paneKey
+        const pane = parsePaneKey(participantPaneKey ?? '')
+        if (!pane) {
+          throw new Error('room_participant_not_ready')
+        }
+        pty.pty.tabId = pane.tabId
+        pty.pty.paneKey = participantPaneKey
+      }
+      const pane = parsePaneKey(pty.pty.paneKey ?? '')
+      const hasPublishedSurface = this.mobileSessionTabsByWorktree
+        .get(pty.pty.worktreeId)
+        ?.tabs.some(
+          (candidate) =>
+            candidate.type === 'terminal' &&
+            candidate.parentTabId === pty.pty.tabId &&
+            candidate.leafId === pane?.leafId
+        )
+      if (pty.pty.tabId && pane && !hasPublishedSurface) {
+        this.publishPtyBackedMobileSessionTerminal(pty.pty.worktreeId, pty.pty, {
+          tabId: pty.pty.tabId,
+          leafId: pane.leafId,
+          title: null,
+          activate: true,
+          ...(options.viewMode ? { viewMode: options.viewMode } : {})
+        })
       }
       // Coalesce concurrent host navigations: only the latest full reveal claims navigated.
       return this.terminalFocusNavigationCoalescer.run({
@@ -27861,6 +27988,7 @@ export class OrcaRuntimeService {
               : {}),
             ...(live.pty.launchToken ? { launchToken: live.pty.launchToken } : {}),
             ...(live.pty.launchAgent ? { launchAgent: live.pty.launchAgent } : {}),
+            ...(roomParticipant ? { preserveSessionOnClose: true } : {}),
             ...(live.pty.tabId !== null ? { tabId: live.pty.tabId } : {}),
             ...(parsedPaneKey ? { leafId: parsedPaneKey.leafId } : {})
           })
@@ -27953,6 +28081,7 @@ export class OrcaRuntimeService {
       ? null
       : this._roomService?.participantForTerminal(handle)
     if (roomParticipant && pty) {
+      this._roomService?.hideParticipantTerminal(handle)
       return {
         handle,
         tabId: pty.pty.tabId ?? pty.record.tabId,
@@ -32250,6 +32379,15 @@ export class OrcaRuntimeService {
     return this._roomService?.participantForPane(paneKey)?.terminalHandle ?? undefined
   }
 
+  shouldPublishAgentStatusToRenderer(paneKey: string): boolean {
+    const participant = this._roomService?.participantForPane(paneKey)
+    return participant?.terminalSurfaceVisible !== false
+  }
+
+  hideRoomAgentStatusFromRenderer(paneKey: string): void {
+    this.notifier?.hideRoomAgentStatusFromRenderer?.(paneKey)
+  }
+
   getAgentStatusLaunchConfigForPaneKey(
     paneKey: string,
     args?: { launchToken?: string }
@@ -32488,7 +32626,7 @@ export class OrcaRuntimeService {
     }
     const record = this.handles.get(handle)
     if (!record || record.runtimeId !== this.runtimeId) {
-      return null
+      return this._roomService?.participantForTerminal(handle)?.paneKey ?? null
     }
     if (!isTerminalLeafId(record.leafId)) {
       return null

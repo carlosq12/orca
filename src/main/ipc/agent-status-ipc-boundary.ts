@@ -5,7 +5,8 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 export type AgentStatusRuntimeEnrichment = Pick<
   OrcaRuntimeService,
   'getAgentStatusTerminalHandleForPaneKey' | 'getAgentStatusOrchestrationContextForPaneKey'
->
+> &
+  Partial<Pick<OrcaRuntimeService, 'shouldPublishAgentStatusToRenderer'>>
 
 const MAX_AGENT_STATUS_DROP_TAB_ID_LENGTH = 160
 

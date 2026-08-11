@@ -4937,7 +4937,7 @@ export function registerPtyHandlers(
           }
           const stablePaneOwnerCandidate = preAdoptedStablePane
             ? preAdoptedStablePane.owner
-            : args.agentSessionEnsure
+            : args.agentSessionEnsure || args.agentSessionCreateOperationId
               ? null
               : resolveStablePaneOwner(
                   runtime,

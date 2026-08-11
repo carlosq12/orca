@@ -34,6 +34,7 @@ export default function TabGroupPanel({
   suppressBottomBorder = false,
   reserveClosedExplorerToggleSpace,
   reserveCollapsedSidebarHeaderSpace,
+  roomInspectorTarget,
   isTabDragActive = false,
   hoveredTabInsertion = null
 }: {
@@ -50,6 +51,7 @@ export default function TabGroupPanel({
   suppressBottomBorder?: boolean
   reserveClosedExplorerToggleSpace: boolean
   reserveCollapsedSidebarHeaderSpace: boolean
+  roomInspectorTarget: HTMLElement | null
   isTabDragActive?: boolean
   hoveredTabInsertion?: HoveredTabInsertion | null
 }): React.JSX.Element {
@@ -214,6 +216,16 @@ export default function TabGroupPanel({
             data-contextual-tour-target="workspace-agent-terminal-tip"
           />
         ) : null}
+        {isVisible && activeTab?.contentType === 'room' ? (
+          <div className="absolute inset-0 flex min-h-0 min-w-0">
+            <Suspense fallback={null}>
+              <RoomsPage
+                roomId={activeTab.entityId}
+                inspectorTarget={isFocused ? roomInspectorTarget : null}
+              />
+            </Suspense>
+          </div>
+        ) : null}
         {activeTab &&
           activeTab.contentType !== 'terminal' &&
           activeTab.contentType !== 'browser' &&
@@ -240,14 +252,6 @@ export default function TabGroupPanel({
               </Suspense>
             </div>
           )}
-
-        {isVisible && activeTab?.contentType === 'room' ? (
-          <div className="absolute inset-0 flex min-h-0 min-w-0">
-            <Suspense fallback={null}>
-              <RoomsPage />
-            </Suspense>
-          </div>
-        ) : null}
 
         {/* Why: terminal/browser/simulator panes render at the worktree level (overlay layers); per-group rendering remounted xterm/webview/simulator on split moves. */}
       </div>

@@ -29,8 +29,10 @@ import {
 const EMPTY_SUBAGENTS = [] as const
 
 export default function RoomsPage({
+  roomId,
   inspectorTarget
 }: {
+  roomId: string
   inspectorTarget?: HTMLElement | null
 }): React.JSX.Element {
   useTranslation()
@@ -71,7 +73,7 @@ export default function RoomsPage({
       ),
     [settings, worktreeOwner?.runtimeOwnerEnvironmentId]
   )
-  const data = useRoomData(target, projectId)
+  const data = useRoomData(target, projectId, roomId)
   const participants = useMemo(
     () => data.snapshot?.participants ?? [],
     [data.snapshot?.participants]

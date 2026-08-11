@@ -1538,6 +1538,9 @@ function openMainWindow(options: { revealOnDidFinishLoad?: boolean } = {}): Brow
       if (mainWindow?.isDestroyed()) {
         return
       }
+      if (runtime?.shouldPublishAgentStatusToRenderer(paneKey) === false) {
+        return
+      }
       if (providerSessionOnly) {
         // Why: session_start just refreshes durable resume identity while Pi is idle; forward it without titles, telemetry, or status UI.
         mainWindow?.webContents.send('agentStatus:set', {
@@ -2531,7 +2534,7 @@ void app.whenReady().then(async () => {
     getSshProvider: (connectionId) => getSshPtyProvider(connectionId),
     onPtyStopped: clearProviderPtyState,
     onTerminalAgentStatus: (event) => {
-      agentHookServer.ingestTerminalStatus(event)
+      agentHookServer.ingestTerminalStatus(event, { force: event.force })
     },
     // Why: serve can be promoted in place, so wire the listener from startup; runtime enables desktop-only scanners only for a ready renderer.
     onTerminalSideEffects: (batch: TerminalSideEffectBatch) => {
@@ -2542,7 +2545,13 @@ void app.whenReady().then(async () => {
     getDesktopWindowStatus: getDesktopWindowStatus,
     // Why: worktree.ps pulls hook-reported agent status (same source as the desktop sidebar) at query time so mobile shows the same agents.
     getAgentStatusSnapshot: () =>
-      agentHookServer.getStatusSnapshot().filter((entry) => entry.providerSessionOnly !== true),
+      agentHookServer
+        .getStatusSnapshot()
+        .filter(
+          (entry) =>
+            entry.providerSessionOnly !== true &&
+            runtime?.shouldPublishAgentStatusToRenderer(entry.paneKey) !== false
+        ),
     // Why: the filter above hides resume-identity rows from the live-agent views, but
     // those rows carry the provider session mobile native chat addresses transcripts
     // by — Pi publishes identity that way and would otherwise be unreachable.
