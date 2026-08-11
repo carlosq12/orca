@@ -1836,7 +1836,7 @@ export class RateLimitService {
       try {
         const apiKey = await this.consoleCredentialResolver?.()
         if (apiKey && !signal.aborted) {
-          const balance = await fetchConsoleBalance(apiKey)
+          const balance = await fetchConsoleBalance(apiKey, undefined, signal)
           claudeWithBalance = {
             ...claude,
             consoleBalance: balance
@@ -2063,7 +2063,7 @@ export class RateLimitService {
     try {
       const apiKey = await this.consoleCredentialResolver?.()
       if (apiKey && !signal.aborted) {
-        const balance = await fetchConsoleBalance(apiKey)
+        const balance = await fetchConsoleBalance(apiKey, undefined, signal)
         claudeWithBalance = {
           ...claude,
           consoleBalance: balance

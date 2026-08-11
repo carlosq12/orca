@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- Why: keeps file/Keychain/snapshot/env-patch auth semantics together so PTY launch and quota-fetch paths can't drift. */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app, safeStorage } from 'electron'
 import type { ClaudeManagedAccount } from '../../shared/managed-account-types'
@@ -1850,7 +1850,9 @@ export class ClaudeRuntimeAuthService {
       const encrypted = safeStorage.encryptString(apiKey)
       const credentialPath = this.getConsoleCredentialPath()
       mkdirSync(dirname(credentialPath), { recursive: true })
-      writeFileSync(credentialPath, encrypted.toString('hex'), { mode: 0o600 })
+      // Why: writeFileSync's mode only applies when creating, so an existing 0o644
+      // credential would keep it; the atomic rename always lands a fresh 0o600 file.
+      writeFileAtomically(credentialPath, encrypted.toString('hex'), { mode: 0o600 })
     } catch (error) {
       throw new Error(`Failed to store console credential: ${(error as Error).message}`)
     }

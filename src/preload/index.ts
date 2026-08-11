@@ -4666,7 +4666,7 @@ const api = {
   console: {
     setCredential: (apiKey: string): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('consoleCredentials:setCredential', apiKey),
-    getCredential: (): Promise<{ apiKey?: string; error?: string }> =>
+    getCredential: (): Promise<{ apiKey?: string | null; error?: string }> =>
       ipcRenderer.invoke('consoleCredentials:getCredential'),
     clearCredential: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('consoleCredentials:clearCredential')

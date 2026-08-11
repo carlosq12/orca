@@ -612,7 +612,11 @@ describe('RateLimitService', () => {
 
       await service.refresh()
 
-      expect(fetchConsoleBalance).toHaveBeenCalledWith('sk-test-key')
+      expect(fetchConsoleBalance).toHaveBeenCalledWith(
+        'sk-test-key',
+        undefined,
+        expect.any(AbortSignal)
+      )
       expect(service.getState().claude?.consoleBalance).toEqual(mockBalance)
       expect(service.getState().claude?.consoleBalanceError).toBeUndefined()
     })

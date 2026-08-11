@@ -98,7 +98,7 @@ Location: `src/main/claude-accounts/runtime-auth-service.test.ts` (lines 3933-41
 ## Verification Results
 
 ### Test Execution
-```
+```text
 Test Files  1 passed (1)
 Tests  10 passed | 96 skipped (106)
 ```

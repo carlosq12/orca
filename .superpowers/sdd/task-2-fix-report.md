@@ -102,7 +102,7 @@ This ensures TypeScript types are enforced for all renderer code calling the con
 
 ### Test Suite
 ✅ PASSED: `npm test -- src/main/ipc/console-credentials.test.ts`
-```
+```text
  Test Files  1 passed (1)
       Tests  8 passed (8)
 ```

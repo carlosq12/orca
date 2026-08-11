@@ -753,9 +753,10 @@ const consoleBalanceFetcher = new ConsoleBalanceFetcher()
 
 export async function fetchConsoleBalance(
   apiKey: string,
-  endpoint?: string
+  endpoint?: string,
+  signal?: AbortSignal
 ): Promise<ConsoleBalance> {
-  return consoleBalanceFetcher.fetch(apiKey, endpoint)
+  return consoleBalanceFetcher.fetch(apiKey, endpoint, signal)
 }
 
 export async function fetchClaudeRateLimits(

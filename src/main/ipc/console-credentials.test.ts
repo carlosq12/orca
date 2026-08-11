@@ -94,7 +94,7 @@ describe('registerConsoleCredentialHandlers', () => {
     getConsoleCredentialMock.mockResolvedValue('stored-api-key')
     registerConsoleCredentialHandlers(mockClaudeAccounts as ClaudeAccountService)
 
-    const result = await invoke<{ apiKey?: string; error?: string }>(
+    const result = await invoke<{ apiKey?: string | null; error?: string }>(
       'consoleCredentials:getCredential'
     )
 
@@ -106,7 +106,7 @@ describe('registerConsoleCredentialHandlers', () => {
     getConsoleCredentialMock.mockResolvedValue(null)
     registerConsoleCredentialHandlers(mockClaudeAccounts as ClaudeAccountService)
 
-    const result = await invoke<{ apiKey?: string; error?: string }>(
+    const result = await invoke<{ apiKey?: string | null; error?: string }>(
       'consoleCredentials:getCredential'
     )
 
@@ -118,7 +118,7 @@ describe('registerConsoleCredentialHandlers', () => {
     getConsoleCredentialMock.mockRejectedValue(error)
     registerConsoleCredentialHandlers(mockClaudeAccounts as ClaudeAccountService)
 
-    const result = await invoke<{ apiKey?: string; error?: string }>(
+    const result = await invoke<{ apiKey?: string | null; error?: string }>(
       'consoleCredentials:getCredential'
     )
 

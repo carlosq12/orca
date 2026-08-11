@@ -61,6 +61,6 @@ export type RateLimitsApi = {
 /** Anthropic Console credential storage backing the org-balance fetcher. */
 export type ConsoleApi = {
   setCredential: (apiKey: string) => Promise<{ success: boolean; error?: string }>
-  getCredential: () => Promise<{ apiKey?: string; error?: string }>
+  getCredential: () => Promise<{ apiKey?: string | null; error?: string }>
   clearCredential: () => Promise<{ success: boolean; error?: string }>
 }

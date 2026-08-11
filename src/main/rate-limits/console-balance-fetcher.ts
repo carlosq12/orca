@@ -4,9 +4,10 @@ import type { ConsoleBalance } from '../../types/console-api'
 export class ConsoleBalanceFetcher {
   private defaultEndpoint = 'https://console.claude.ai/api'
 
-  async fetch(apiKey: string, endpoint?: string): Promise<ConsoleBalance> {
+  async fetch(apiKey: string, endpoint?: string, signal?: AbortSignal): Promise<ConsoleBalance> {
     const base = (endpoint || this.defaultEndpoint).replace(/\/?$/, '/')
     const url = new URL('organizations/balance', base)
+    const timeoutSignal = AbortSignal.timeout(10_000)
 
     try {
       const response = await net.fetch(url.toString(), {
@@ -15,7 +16,7 @@ export class ConsoleBalanceFetcher {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json'
         },
-        signal: AbortSignal.timeout(10_000)
+        signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
       })
 
       if (!response.ok) {

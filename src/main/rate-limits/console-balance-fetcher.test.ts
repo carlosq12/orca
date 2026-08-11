@@ -74,7 +74,7 @@ describe('ConsoleBalanceFetcher', () => {
       )
     )
 
-    await fetcher.fetch('test-key', 'https://custom.example.com/api')
+    await fetcher.fetch('test-key', 'https://custom.example.com/api/')
 
     const [url] = netFetchMock.mock.calls[0]
     expect(url).toBe('https://custom.example.com/api/organizations/balance')
@@ -95,6 +95,20 @@ describe('ConsoleBalanceFetcher', () => {
 
     const [url] = netFetchMock.mock.calls[0]
     expect(url).toMatch(/^https:\/\/custom\.example\.com\/api\/organizations\/balance$/)
+  })
+
+  it('aborts the request when the caller signal aborts', async () => {
+    netFetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 'org-123', balance_in_cents: 100_000 }), { status: 200 })
+    )
+    const controller = new AbortController()
+
+    await fetcher.fetch('test-key', undefined, controller.signal)
+
+    const [, init] = netFetchMock.mock.calls[0]
+    expect(init.signal.aborted).toBe(false)
+    controller.abort()
+    expect(init.signal.aborted).toBe(true)
   })
 
   it('sends Authorization header with Bearer token', async () => {
