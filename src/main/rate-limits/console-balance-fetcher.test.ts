@@ -97,6 +97,45 @@ describe('ConsoleBalanceFetcher', () => {
     expect(url).toMatch(/^https:\/\/custom\.example\.com\/api\/organizations\/balance$/)
   })
 
+  it('wraps a malformed endpoint instead of leaking a raw TypeError', async () => {
+    await expect(fetcher.fetch('test-key', 'not-a-url')).rejects.toThrow(
+      /Failed to fetch console balance:/
+    )
+    expect(netFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a non-object JSON body', async () => {
+    for (const body of ['null', '[]', '"text"']) {
+      netFetchMock.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      await expect(fetcher.fetch('test-key')).rejects.toThrow(/must be an object/)
+    }
+  })
+
+  it('rejects a non-finite balance', async () => {
+    netFetchMock.mockResolvedValueOnce(
+      new Response('{"id":"org-123","balance_in_cents":1e999}', { status: 200 })
+    )
+    await expect(fetcher.fetch('test-key')).rejects.toThrow(/balance_in_cents/)
+  })
+
+  it('drops a non-finite spend rate rather than propagating it', async () => {
+    netFetchMock.mockResolvedValueOnce(
+      new Response(
+        '{"id":"org-123","balance_in_cents":100,"spending_metrics":{"spend_rate_cents_per_hour":1e999}}',
+        { status: 200 }
+      )
+    )
+    const balance = await fetcher.fetch('test-key')
+    expect(balance.spend_rate_cents_per_hour).toBeUndefined()
+  })
+
+  it('normalizes a non-Error rejection', async () => {
+    netFetchMock.mockRejectedValueOnce('socket closed')
+    await expect(fetcher.fetch('test-key')).rejects.toThrow(
+      'Failed to fetch console balance: socket closed'
+    )
+  })
+
   it('aborts the request when the caller signal aborts', async () => {
     netFetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ id: 'org-123', balance_in_cents: 100_000 }), { status: 200 })

@@ -5,11 +5,13 @@ export class ConsoleBalanceFetcher {
   private defaultEndpoint = 'https://console.claude.ai/api'
 
   async fetch(apiKey: string, endpoint?: string, signal?: AbortSignal): Promise<ConsoleBalance> {
-    const base = (endpoint || this.defaultEndpoint).replace(/\/?$/, '/')
-    const url = new URL('organizations/balance', base)
-    const timeoutSignal = AbortSignal.timeout(10_000)
-
     try {
+      // Inside the try: a malformed custom endpoint should surface as a fetch
+      // failure, not a bare TypeError from the URL constructor.
+      const base = (endpoint || this.defaultEndpoint).replace(/\/?$/, '/')
+      const url = new URL('organizations/balance', base)
+      const timeoutSignal = AbortSignal.timeout(10_000)
+
       const response = await net.fetch(url.toString(), {
         method: 'GET',
         headers: {
@@ -24,19 +26,29 @@ export class ConsoleBalanceFetcher {
       }
 
       const data = (await response.json()) as unknown
+      if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+        throw new Error('Console API response must be an object')
+      }
       const typedData = data as Record<string, unknown>
 
       if (typeof typedData.id !== 'string') {
         throw new Error('Console API response missing or invalid id field')
       }
-      if (typeof typedData.balance_in_cents !== 'number') {
+      // isFinite as well as typeof: Infinity/NaN would propagate as a cents total.
+      if (
+        typeof typedData.balance_in_cents !== 'number' ||
+        !Number.isFinite(typedData.balance_in_cents)
+      ) {
         throw new Error('Console API response missing or invalid balance_in_cents field')
       }
 
       let spendRate: number | undefined
       if (typedData.spending_metrics && typeof typedData.spending_metrics === 'object') {
         const metrics = typedData.spending_metrics as Record<string, unknown>
-        if (typeof metrics.spend_rate_cents_per_hour === 'number') {
+        if (
+          typeof metrics.spend_rate_cents_per_hour === 'number' &&
+          Number.isFinite(metrics.spend_rate_cents_per_hour)
+        ) {
           spendRate = metrics.spend_rate_cents_per_hour
         }
       }
@@ -48,7 +60,8 @@ export class ConsoleBalanceFetcher {
         last_fetched_at: Date.now()
       }
     } catch (error) {
-      throw new Error(`Failed to fetch console balance: ${(error as Error).message}`)
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`Failed to fetch console balance: ${message}`)
     }
   }
 }
