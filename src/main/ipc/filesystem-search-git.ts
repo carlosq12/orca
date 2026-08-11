@@ -4,9 +4,11 @@ import {
   buildSubmatchRegex,
   createAccumulator,
   finalize,
+  GIT_GREP_MAX_RECORD_BYTES,
   ingestGitGrepLine,
   SEARCH_TIMEOUT_MS
 } from '../../shared/text-search'
+import { SearchSubprocessLineAccumulator } from '../../shared/search-subprocess-lines'
 import { gitSpawn } from '../git/runner'
 import {
   isWslLinkedWorktreeGitRoutingCandidate,
@@ -33,7 +35,7 @@ export async function searchWithGitGrep(
     const gitArgs = buildGitGrepArgs(args.query, args)
     const matchRegex = buildSubmatchRegex(args.query, args)
     const acc = createAccumulator()
-    let stdoutBuffer = ''
+    const stdoutLines = new SearchSubprocessLineAccumulator(GIT_GREP_MAX_RECORD_BYTES)
     let done = false
 
     const child = gitSpawn(gitArgs, {
@@ -65,12 +67,11 @@ export async function searchWithGitGrep(
       }
     }
 
-    function handleStdoutData(chunk: string): void {
-      stdoutBuffer += chunk
-      const lines = stdoutBuffer.split('\n')
-      stdoutBuffer = lines.pop() ?? ''
-      for (const l of lines) {
-        processLine(l)
+    function handleStdoutData(chunk: Buffer): void {
+      if (!stdoutLines.push(chunk, processLine)) {
+        acc.truncated = true
+        child.kill()
+        resolveOnce()
       }
     }
 
@@ -83,13 +84,13 @@ export async function searchWithGitGrep(
     }
 
     function handleClose(): void {
-      if (stdoutBuffer) {
-        processLine(stdoutBuffer)
+      const trailingLine = stdoutLines.finish()
+      if (trailingLine !== null) {
+        processLine(trailingLine)
       }
       resolveOnce()
     }
 
-    child.stdout!.setEncoding('utf-8')
     child.stdout!.on('data', handleStdoutData)
     child.stderr!.on('data', handleStderrData)
     child.once('error', handleError)

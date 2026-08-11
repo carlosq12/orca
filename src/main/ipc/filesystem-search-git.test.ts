@@ -15,6 +15,8 @@ vi.mock('child_process', () => ({
 import { searchWithGitGrep } from './filesystem-search-git'
 import { EventEmitter } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import { GIT_GREP_MAX_RECORD_BYTES } from '../../shared/text-search'
 
 function createMockProcess(): ChildProcess {
   const p = new EventEmitter() as unknown as ChildProcess
@@ -200,6 +202,55 @@ describe('filesystem-search-git', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('bounds a WSL folder-workspace git grep record', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    try {
+      const proc = createMockProcess()
+      spawnMock.mockReturnValue(proc)
+
+      const rootPath = 'C:\\folder-workspace'
+      const promise = searchWithGitGrep(rootPath, { query: 'ok', rootPath }, 100, {
+        wslDistro: 'Ubuntu'
+      })
+      const stdout = proc.stdout as unknown as EventEmitter
+      const chunk = Buffer.alloc(1024 * 1024, 0x78)
+      for (let bytes = 0; bytes < GIT_GREP_MAX_RECORD_BYTES; bytes += chunk.length) {
+        stdout.emit('data', chunk)
+      }
+
+      expect(proc.kill).not.toHaveBeenCalled()
+      stdout.emit('data', Buffer.from('x'))
+      expect(proc.kill).toHaveBeenCalledTimes(1)
+      expect(proc.stdout!.setEncoding).not.toHaveBeenCalled()
+      await expect(promise).resolves.toMatchObject({ truncated: true })
+      const [binary, wslArgs] = spawnMock.mock.calls[0]
+      expect(binary).toBe('wsl.exe')
+      expect(wslArgs.slice(0, 4)).toEqual(['-d', 'Ubuntu', '--', 'sh'])
+      expect(wslArgs.at(-1)).toContain('/mnt/c/folder-workspace')
+    } finally {
+      Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform })
+    }
+  })
+
+  it('counts raw subprocess bytes before UTF-8 replacement decoding', async () => {
+    const proc = createMockProcess()
+    const stdout = new PassThrough()
+    ;(proc as unknown as Record<string, unknown>).stdout = stdout
+    spawnMock.mockReturnValue(proc)
+
+    const promise = searchWithGitGrep('/mock/root', { query: 'ok', rootPath: '/mock/root' }, 100)
+    stdout.write(Buffer.alloc(Math.floor(GIT_GREP_MAX_RECORD_BYTES / 3) + 1, 0xff))
+    stdout.write(Buffer.from('\nvalid.ts\x001\x00ok\n'))
+    proc.emit('close')
+
+    await expect(promise).resolves.toMatchObject({
+      files: [{ relativePath: 'valid.ts', matchCount: 1 }],
+      totalMatches: 1,
+      truncated: false
+    })
   })
 
   it('skips lines without null separator', async () => {
