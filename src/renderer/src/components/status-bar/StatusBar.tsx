@@ -1161,7 +1161,7 @@ export function getProviderLetter(provider: ProviderRateLimits['provider']): str
     case 'grok':
       return 'R'
     case 'kiro':
-      return 'KI'
+      return 'Q'
     case 'codex':
       return 'X'
   }
