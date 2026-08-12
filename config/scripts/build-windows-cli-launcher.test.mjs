@@ -54,6 +54,42 @@ describe('Windows CLI launcher', () => {
     }
   })
 
+  itWindows('builds the tmux shim to the requested output', () => {
+    const outputRoot = mkdtempSync(join(tmpdir(), 'orca tmux shim build '))
+    try {
+      const tmuxOutputPath = join(outputRoot, 'tmux.exe')
+      const build = spawnSync(
+        process.execPath,
+        [
+          'config/scripts/build-windows-cli-launcher.mjs',
+          '--target',
+          'tmux',
+          '--output',
+          tmuxOutputPath
+        ],
+        { cwd: projectRoot, encoding: 'utf8' }
+      )
+      expect(build.status, `${build.stdout}\n${build.stderr}`).toBe(0)
+      expect(existsSync(tmuxOutputPath), 'tmux.exe should exist at the output path').toBe(true)
+      const content = readFileSync(tmuxOutputPath)
+      expect(content.length, 'tmux.exe must be a non-empty PE file').toBeGreaterThan(0)
+      expect(content.subarray(0, 2).toString('latin1'), 'must have MZ PE header').toBe('MZ')
+      // Why: the shim's only job is forwarding to this subcommand, so its presence in the
+      // .NET string metadata is what identifies the binary as the tmux target. It must not
+      // embed a version string — `tmux -V` is answered by Orca's dispatcher, not the shim.
+      expect(
+        content.indexOf(Buffer.from('agent-teams-tmux', 'utf16le')),
+        'tmux.exe must embed the agent-teams-tmux subcommand'
+      ).toBeGreaterThan(-1)
+      expect(
+        content.indexOf(Buffer.from('tmux 3.4', 'utf16le')),
+        'tmux.exe must not fabricate a version sentinel'
+      ).toBe(-1)
+    } finally {
+      rmSync(outputRoot, { recursive: true, force: true })
+    }
+  })
+
   itCrossHost('never materializes the child environment block from ProcessStartInfo', () => {
     // Why: both ProcessStartInfo env properties copy the process block into a case-insensitive
     // dictionary that throws when the inherited block holds PATH and Path (stablyai/orca#12046).

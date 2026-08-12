@@ -13454,7 +13454,9 @@ describe('OrcaRuntimeService', () => {
   // platform (launchCmdByPlatform), so it is what proves resolution is
   // platform-aware rather than a fixed string.
   it.each([
-    { platform: 'win32' as const, expected: 'orca.cmd claude-teams' },
+    // Why: win32 launches Claude directly rather than through the Orca CLI wrapper —
+    // Electron-as-node exposes no TTY stdin, so the wrapper path cannot run the TUI.
+    { platform: 'win32' as const, expected: 'claude --teammate-mode auto' },
     { platform: 'linux' as const, expected: 'orca-ide claude-teams' },
     { platform: 'darwin' as const, expected: 'orca claude-teams' }
   ])(
@@ -14300,6 +14302,38 @@ describe('OrcaRuntimeService', () => {
     const revealedLaunchConfig = revealTerminalSession.mock.calls[0]?.[1]?.launchConfig
     expect(revealedLaunchConfig?.agentEnv.ORCA_AGENT_TEAMS_TEAM_ID).not.toBe('stale-team')
     expect(revealedLaunchConfig?.agentEnv.ORCA_AGENT_TEAMS_TOKEN).not.toBe('stale-token')
+  })
+
+  it('applies native-panes-shim mode on Windows for direct Claude launches', async () => {
+    setPlatform('win32')
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-bg' })
+    const runtimeStore = {
+      ...store,
+      getSettings: () => ({
+        ...store.getSettings(),
+        claudeAgentTeamsMode: 'native-panes-shim' as const
+      })
+    }
+    const runtime = new OrcaRuntimeService(runtimeStore)
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+
+    await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`, {
+      command: "claude 'hello'"
+    })
+
+    const directClaude = spawn.mock.calls[0]?.[0] as {
+      command?: string
+      env?: Record<string, string>
+    }
+
+    expect(directClaude.command).toBe("claude --teammate-mode auto 'hello'")
+    expect(directClaude.env?.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS).toBe('1')
+    expect(directClaude.env?.TMUX_PANE).toBeDefined()
   })
 
   it('does not apply current Agent Teams mode to captured plain Claude resumes', async () => {

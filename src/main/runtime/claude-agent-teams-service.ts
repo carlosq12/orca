@@ -39,6 +39,7 @@ export class ClaudeAgentTeamsService {
     const tmuxValue = `/tmp/orca-claude-agent-teams/${teamId},0,1`
     const env: Record<string, string> = {
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
+
       [pathKey]: pathValue,
       TMUX: tmuxValue,
       TMUX_PANE: leaderPane,
