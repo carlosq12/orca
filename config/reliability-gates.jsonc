@@ -11,6 +11,123 @@
   },
   "gates": [
     {
+      "id": "folder-workspace.manual-group-restart-survival",
+      "title": "Manual-group folder workspaces survive restart and remain reachable",
+      "maturity": "experimental",
+      "protection": "partial",
+      "owner": "startup-persistence",
+      "layer": "main-store-renderer-runtime-mobile-restart",
+      "surfaces": [
+        "folder workspace persistence load",
+        "workspace session terminal ownership",
+        "project-group sidebar rows",
+        "runtime/mobile workspace inventory"
+      ],
+      "platforms": ["macos", "linux", "windows"],
+      "providers": ["local", "ssh", "paired-runtime"],
+      "coveredPlatforms": ["macos"],
+      "coveredProviders": ["local", "ssh"],
+      "coverageNotes": "Production Store restart tests cover runtime-created local workspaces, seeded local and SSH legacy shapes, explicit null provenance, POSIX and Windows-style paths, malformed entries, folder-scan fallback, terminal wiring, durable rewrite, and group-delete cleanup. Deterministic runtime coverage proves worktree.ps includes an explicit-path workspace whose existing manual group has null parentPath. A headed macOS Electron test proves the desktop row is visible before and after restart; live SSH, paired-runtime, Linux, and Windows launches remain gaps.",
+      "motivatingLinks": ["https://github.com/stablyai/orca/pull/13344"],
+      "invariant": "A folder workspace with an existing project group and its own non-empty folderPath must survive persistence load regardless of whether the group has parentPath, preserve host provenance and session ownership, and remain reachable in the sidebar; only missing groups or unresolvable paths may be dropped.",
+      "oracle": "Create a real folder workspace in a manual group through the production Store, attach a terminal tab, flush, restart, flush again, and require the workspace plus tab wiring to remain durable before proving explicit group deletion cleans both. Seed local, SSH, Windows-path, folder-scan fallback, duplicate, orphaned, and malformed legacy records and require exact salvage. Request worktree.ps and require the manual-group workspace in runtime/mobile inventory. Launch headed Orca twice against the same seeded profile and require the desktop row on both launches.",
+      "commands": [
+        "pnpm exec vitest run --config config/vitest.config.ts src/main/folder-workspace-persistence-load.test.ts src/shared/folder-workspaces.test.ts src/renderer/src/components/sidebar/worktree-list-groups.test.ts --reporter=dot",
+        "pnpm exec vitest run --config config/vitest.config.ts src/main/runtime/orca-runtime.test.ts --reporter=dot",
+        "pnpm exec electron-vite build --mode e2e && SKIP_BUILD=1 pnpm exec playwright test tests/e2e/folder-workspace-manual-group-restart.spec.ts --config tests/playwright.config.ts --project electron-headful --workers=1"
+      ],
+      "testFiles": [
+        "src/main/folder-workspace-persistence-load.test.ts",
+        "src/main/runtime/orca-runtime.test.ts",
+        "src/shared/folder-workspaces.test.ts",
+        "src/renderer/src/components/sidebar/worktree-list-groups.test.ts",
+        "tests/e2e/folder-workspace-manual-group-restart.spec.ts"
+      ],
+      "assertionRefs": [
+        {
+          "file": "src/main/folder-workspace-persistence-load.test.ts",
+          "assertions": [
+            "runtime-created manual-group workspace and terminal wiring survive restart and the following durable save",
+            "local, SSH, Windows-path, and folder-scan fallback records survive while duplicates, orphans, missing paths, and malformed values drop",
+            "explicit project-group deletion removes the retained workspace and its scoped terminal state"
+          ]
+        },
+        {
+          "file": "src/main/runtime/orca-runtime.test.ts",
+          "assertions": [
+            "worktree.ps includes an explicit-path folder workspace when its existing manual project group has null parentPath and excludes one whose group is missing"
+          ]
+        },
+        {
+          "file": "src/renderer/src/components/sidebar/worktree-list-groups.test.ts",
+          "assertions": [
+            "manual groups render their owned folder-workspace rows",
+            "folder workspaces with missing project groups stay hidden"
+          ]
+        },
+        {
+          "file": "tests/e2e/folder-workspace-manual-group-restart.spec.ts",
+          "assertions": ["headed Orca renders the exact folder-workspace row on both launches"]
+        }
+      ],
+      "evidenceRuns": [
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "pnpm exec vitest run --config config/vitest.config.ts src/main/folder-workspace-persistence-load.test.ts src/shared/folder-workspaces.test.ts src/renderer/src/components/sidebar/worktree-list-groups.test.ts --reporter=dot",
+          "result": "passed",
+          "durationSeconds": 2,
+          "summary": "Three deterministic files passed production Store restart, normalization, cleanup, scale, and sidebar-row contracts."
+        },
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "pnpm exec vitest run --config config/vitest.config.ts src/main/runtime/orca-runtime.test.ts --reporter=dot",
+          "result": "passed",
+          "durationSeconds": 18,
+          "summary": "The full runtime file passed 1,077 tests with one existing skip, including manual-group mobile inventory, host routing, authorization, and deletion paths."
+        },
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "pnpm exec electron-vite build --mode e2e && SKIP_BUILD=1 pnpm exec playwright test tests/e2e/folder-workspace-manual-group-restart.spec.ts --config tests/playwright.config.ts --project electron-headful --workers=1",
+          "result": "passed",
+          "durationSeconds": 8,
+          "summary": "Corrected oracle 8fa16033cf6a278f92a9e59d0ffc535e14e43644 passed two isolated-profile headed Electron launches and rendered the exact manual-group folder-workspace row both times."
+        }
+      ],
+      "runtimeBudget": {
+        "p95Seconds": 30,
+        "scope": "focused Store, normalizer, sidebar-row and headed restart contracts plus the full OrcaRuntimeService test file on a local development runner"
+      },
+      "flakeHistory": {
+        "status": "unknown",
+        "evidence": "One deterministic and one headed local run are recorded; CI and soak history have not started."
+      },
+      "redGreenEvidence": {
+        "status": "complete",
+        "evidence": "Five test blobs are byte-identical across all four roles. Review base bbcf89e221ad5e759b1933bbd4b04b07f770f379 via oracle 791f5ef1f9c23ae3627a80e2c9dc6127ca9c5306 failed 5/120 persistence/renderer assertions, the runtime/mobile assertion, and the headed row. Public head 9911ba78729c7a81188dc628ce5985d6ca437b67 rebased as 4e6d6ae1fd88dc204f525ea394999037d9107dd5 via oracle 09bf9de2dce179807379dcf3141bcf26c471eeeb failed 1/120 renderer assertions, the runtime/mobile assertion, and the headed row. Corrected 8fa16033cf6a278f92a9e59d0ffc535e14e43644 passed 120/120 focused assertions, the runtime/mobile assertion, and both headed launches. Disabled 1102339d0767c5f069421f46a2d759b3aba2bb88 restores exactly the three production predicates and failed the same six deterministic assertions plus the headed row."
+      },
+      "performanceBudget": {
+        "required": true,
+        "evidence": "Normalization performs one project-group index build, one workspace pass, and the existing result sort: O(groups + workspaces log workspaces), with no filesystem, provider, RPC, retry, polling, subprocess, or listener work. The 20,000-group/20,000-workspace contract covers only normalization's indexed lookup; renderer grouping and runtime/mobile inventory have focused functional coverage but no scale oracle."
+      },
+      "promotionCriteria": [
+        "Collect stable CI and headed macOS soak history.",
+        "Run the restart oracle against a real direct-SSH folder workspace.",
+        "Collect Linux or Windows headed coverage and paired-runtime inventory parity."
+      ],
+      "knownGaps": [
+        "The headed profile is seeded rather than created through a live runtime RPC.",
+        "No live SSH, paired-runtime, Linux, Windows, WSL, or headless serve restart was run.",
+        "The provider-independent path strings are covered, but remote filesystem availability is owned by the existing activation path-status gate."
+      ],
+      "demotionRule": "Demote or quarantine if restart can drop a resolvable workspace, retain an orphan, lose session wiring, hide the retained row, leak cleanup state, or make catalog normalization superlinear before its existing sort."
+    },
+    {
       "id": "editor.restored-sibling-owner-reparent",
       "title": "Restored sibling tabs migrate filesystem authority before becoming editable",
       "maturity": "experimental",
