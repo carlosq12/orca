@@ -67,6 +67,10 @@ import {
   setWorktreeBaseDirectoryWatcherSyncContext
 } from '../ipc/worktree-base-directory-watcher'
 import { logStartupMilestone } from '../startup/startup-diagnostics'
+import {
+  requestTerminalGridAppendRollback,
+  rollbackMismatchedTerminalGridAppend
+} from './terminal-grid-append-rollback-relay'
 
 const UPDATER_SETUP_FALLBACK_MS = 15_000
 
@@ -321,10 +325,12 @@ function registerRuntimeWindowLifecycle(
   const notifierToken = ++runtimeNotifierTokenCounter
   activeRuntimeNotifierToken = notifierToken
   runtime.attachWindow(mainWindow.id)
-  const send = (channel: string, ...args: unknown[]): void => {
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(channel, ...args)
+  const send = (channel: string, ...args: unknown[]): boolean => {
+    if (mainWindow.isDestroyed()) {
+      return false
     }
+    mainWindow.webContents.send(channel, ...args)
+    return true
   }
   runtime.setNotifier({
     worktreesChanged: (repoId, renamed) => {
@@ -361,6 +367,10 @@ function registerRuntimeWindowLifecycle(
       }),
     revealTerminalSession: (worktreeId, opts) =>
       new Promise((resolve, reject) => {
+        if (mainWindow.isDestroyed()) {
+          reject(new Error('Terminal reveal window is no longer available'))
+          return
+        }
         const requestId = randomUUID()
         const expectedIdentity = opts.expectedProcessIdentity
           ? opts.tabId && opts.leafId
@@ -386,53 +396,94 @@ function registerRuntimeWindowLifecycle(
             reject(new Error(reply.error))
             return
           }
+          if (!reply.tabId) {
+            reject(new Error('Terminal reveal reply did not include a tab id'))
+            return
+          }
+          const rollbackIdentity =
+            opts.placement === 'orchestration-grid' &&
+            opts.splitFromLeafId !== undefined &&
+            opts.tabId !== undefined &&
+            opts.leafId !== undefined
+              ? {
+                  transactionId: requestId,
+                  tabId: opts.tabId,
+                  leafId: opts.leafId
+                }
+              : null
           if (
-            expectedIdentity &&
-            (!reply.identity ||
-              reply.identity.worktreeId !== expectedIdentity.worktreeId ||
-              reply.identity.tabId !== expectedIdentity.tabId ||
-              reply.identity.leafId !== expectedIdentity.leafId ||
-              reply.identity.ptyId !== expectedIdentity.ptyId)
+            rollbackIdentity &&
+            (reply.tabId !== rollbackIdentity.tabId || reply.leafId !== rollbackIdentity.leafId)
           ) {
-            reject(new Error('terminal_reveal_identity_mismatch'))
+            if (reply.leafId) {
+              void rollbackMismatchedTerminalGridAppend(mainWindow, {
+                transactionId: requestId,
+                tabId: reply.tabId,
+                leafId: reply.leafId
+              }).catch(reject)
+            } else {
+              reject(new Error('Terminal grid reply did not match its staged identity'))
+            }
             return
           }
           resolve({
-            tabId: reply.tabId!,
+            tabId: reply.tabId,
+            leafId: reply.leafId,
+            layout: reply.layout,
             title: reply.title,
-            ...(reply.identity ? { identity: reply.identity } : {})
+            ...(rollbackIdentity
+              ? {
+                  rollback: () => requestTerminalGridAppendRollback(mainWindow, rollbackIdentity),
+                  complete: () => {
+                    send('ui:commitTerminalGridAppend', rollbackIdentity)
+                  }
+                }
+              : {})
           })
         }
         ipcMain.on('terminal:tabCreateReply', handler)
-        send('ui:createTerminal', {
-          requestId,
-          worktreeId,
-          ptyId: opts.ptyId,
-          title: opts.title ?? undefined,
-          ...(opts.cwd ? { cwd: opts.cwd } : {}),
-          ...(opts.launchConfig ? { launchConfig: opts.launchConfig } : {}),
-          ...(opts.launchToken ? { launchToken: opts.launchToken } : {}),
-          ...(opts.launchAgent ? { launchAgent: opts.launchAgent } : {}),
-          ...(opts.viewMode ? { viewMode: opts.viewMode } : {}),
-          activate: opts.activate !== false,
-          ...(opts.presentation ? { presentation: opts.presentation } : {}),
-          ...(opts.surfaceOwner === false ? { surfaceOwner: false } : {}),
-          // Why: pre-minted tabId aligns the renderer tab id with the paneKey baked into the PTY env, so hook events route right.
-          ...(opts.tabId !== undefined ? { tabId: opts.tabId } : {}),
-          ...(opts.leafId !== undefined ? { leafId: opts.leafId } : {}),
-          ...(opts.splitFromLeafId !== undefined ? { splitFromLeafId: opts.splitFromLeafId } : {}),
-          ...(opts.splitDirection !== undefined ? { splitDirection: opts.splitDirection } : {}),
-          ...(opts.splitTelemetrySource !== undefined
-            ? { splitTelemetrySource: opts.splitTelemetrySource }
-            : {}),
-          ...(opts.focus !== undefined ? { focus: opts.focus } : {})
-        })
-      }),
-    resolveLegacyWorkerTerminalRecovery: (paneKey, resolution, ptyId) =>
-      send('agentStatus:legacyWorkerTerminalRecovery', {
-        paneKey,
-        resolution,
-        ...(ptyId ? { ptyId } : {})
+        try {
+          const sent = send('ui:createTerminal', {
+            requestId,
+            worktreeId,
+            ptyId: opts.ptyId,
+            ...(opts.command !== undefined ? { command: opts.command } : {}),
+            title: opts.title ?? undefined,
+            ...(opts.cwd ? { cwd: opts.cwd } : {}),
+            ...(opts.launchConfig ? { launchConfig: opts.launchConfig } : {}),
+            ...(opts.launchToken ? { launchToken: opts.launchToken } : {}),
+            ...(opts.launchAgent ? { launchAgent: opts.launchAgent } : {}),
+            ...(opts.viewMode ? { viewMode: opts.viewMode } : {}),
+            activate: opts.activate !== false,
+            ...(opts.presentation ? { presentation: opts.presentation } : {}),
+            // Why: pre-minted tabId aligns the renderer tab id with the paneKey baked into the PTY env, so hook events route right.
+            ...(opts.tabId !== undefined ? { tabId: opts.tabId } : {}),
+            ...(opts.leafId !== undefined ? { leafId: opts.leafId } : {}),
+            ...(opts.splitFromLeafId !== undefined
+              ? { splitFromLeafId: opts.splitFromLeafId }
+              : {}),
+            ...(opts.splitSourceLeafIds !== undefined
+              ? { splitSourceLeafIds: opts.splitSourceLeafIds }
+              : {}),
+            ...(opts.splitDirection !== undefined ? { splitDirection: opts.splitDirection } : {}),
+            ...(opts.splitTelemetrySource !== undefined
+              ? { splitTelemetrySource: opts.splitTelemetrySource }
+              : {}),
+            ...(opts.placement !== undefined ? { placement: opts.placement } : {})
+          })
+          if (!sent) {
+            clearTimeout(timer)
+            ipcMain.removeListener('terminal:tabCreateReply', handler)
+            reject(new Error('Terminal reveal window is no longer available'))
+          }
+        } catch (error) {
+          // Why: a synchronous renderer dispatch failure cannot ever receive a
+          // reply, so release its request-owned listener and timeout immediately.
+          clearTimeout(timer)
+          ipcMain.removeListener('terminal:tabCreateReply', handler)
+          reject(error)
+        }
+
       }),
     splitTerminal: (tabId, paneRuntimeId, opts) => {
       send('ui:splitTerminal', {

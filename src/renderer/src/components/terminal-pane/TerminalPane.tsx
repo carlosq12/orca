@@ -152,6 +152,7 @@ import {
   isHostAuthoritativeLayout,
   planTerminalLiveLayoutInsertions
 } from './terminal-live-layout-reconciliation'
+import { finalizeTerminalLiveLayoutInsertions } from './terminal-live-orchestration-grid'
 import type { TerminalQuickCommand, TerminalQuickCommandScope } from '../../../../shared/types'
 import {
   createRemotePaneLayoutPusher,
@@ -532,6 +533,7 @@ function TerminalPane(
     () => (terminalTab ? sanitizeTerminalLayoutPaneTitles(savedLayout, terminalTab) : savedLayout),
     [savedLayout, terminalTab]
   )
+  const canUserSplitPane = restoredLayout.layoutMode !== 'orchestration-grid'
   const expectedLayoutLeafIds = useMemo(
     () => collectLeafIdsInOrder(restoredLayout.root),
     [restoredLayout.root]
@@ -891,6 +893,11 @@ function TerminalPane(
       leafIdByPaneId
     )
     const existing = useAppStore.getState().terminalLayoutsByTabId[tabId]
+    if (existing?.layoutMode) {
+      // Why: DOM serialization captures the split tree, while grid ownership is
+      // durable session metadata that must survive every layout-only persist.
+      layout.layoutMode = existing.layoutMode
+    }
     const currentPanes = manager.getPanes()
     const currentLeafIds = new Set(currentPanes.map((p) => p.leafId))
     const clearedScrollbackLeafIds = clearedScrollbackLeafIdsRef.current
@@ -962,6 +969,14 @@ function TerminalPane(
     )
     if (hasRemotePane) {
       remotePaneLayoutPusherRef.current?.push({ worktreeId, tabId, layout })
+      void updateWebRuntimePaneLayout({
+        worktreeId,
+        tabId,
+        root: layout.root,
+        expandedLeafId: layout.expandedLeafId,
+        ...(layout.layoutMode ? { layoutMode: layout.layoutMode } : {}),
+        ...(layout.titlesByLeafId ? { titlesByLeafId: layout.titlesByLeafId } : {})
+      })
     }
     for (const leafId of currentLeafIds) {
       clearedScrollbackLeafIds.delete(leafId)
@@ -1350,6 +1365,7 @@ function TerminalPane(
     initialLayoutRef,
     managerRef,
     containerRef,
+    expandedPaneIdRef,
     expandedStyleSnapshotRef,
     paneFontSizesRef,
     paneTransportsRef,
@@ -1419,10 +1435,8 @@ function TerminalPane(
       restoredLayout.root,
       manager.getPanes().map((pane) => pane.leafId)
     )
-    if (insertions.length === 0) {
-      return
-    }
 
+    const isOrchestrationGridReconciliation = restoredLayout.layoutMode === 'orchestration-grid'
     let appliedInsertion = false
     for (const insertion of insertions) {
       const ptyId = restoredLayout.ptyIdsByLeafId?.[insertion.newLeafId]
@@ -1446,7 +1460,14 @@ function TerminalPane(
           ...(splitRatio !== undefined && { ratio: splitRatio }),
           leafId: insertion.newLeafId,
           ptyId,
-          placement: insertion.placement
+          placement: insertion.placement,
+          ...(isOrchestrationGridReconciliation
+            ? {
+                activate: false,
+                notifyLayoutChanged: false,
+                allowOrchestrationGridMutation: true
+              }
+            : {})
         }
       )
       if (!createdPane) {
@@ -1455,18 +1476,28 @@ function TerminalPane(
       appliedInsertion = true
     }
 
-    if (appliedInsertion) {
-      persistLayoutSnapshot()
+    const restoreActivePane = (): void => {
+      const activePaneId = restoredLayout.activeLeafId
+        ? manager.getNumericIdForLeaf(restoredLayout.activeLeafId)
+        : null
+      const fallbackActivePaneId = manager.getActivePane()?.id ?? manager.getPanes()[0]?.id ?? null
+      const nextActivePaneId = activePaneId ?? fallbackActivePaneId
+      if (nextActivePaneId !== null) {
+        // Why: the final grid notification owns persistence; publish the host's
+        // active leaf through that commit instead of an intermediate focus write.
+        manager.setActivePane(nextActivePaneId, {
+          focus: isActive,
+          notifyActiveChange: !(isOrchestrationGridReconciliation && appliedInsertion)
+        })
+      }
     }
-
-    const activePaneId = restoredLayout.activeLeafId
-      ? manager.getNumericIdForLeaf(restoredLayout.activeLeafId)
-      : null
-    const fallbackActivePaneId = manager.getActivePane()?.id ?? manager.getPanes()[0]?.id ?? null
-    const nextActivePaneId = activePaneId ?? fallbackActivePaneId
-    if (nextActivePaneId !== null) {
-      manager.setActivePane(nextActivePaneId, { focus: isActive })
-    }
+    finalizeTerminalLiveLayoutInsertions({
+      manager,
+      restoredLayout,
+      appliedInsertion,
+      restoreActivePane,
+      persistLayoutSnapshot
+    })
   }, [isActive, paneCount, persistLayoutSnapshot, restoredLayout])
 
   // Activity-only isolation: when portaled into Activity for one agent pane, hide split siblings via a separate snapshot ref (independent of expand state).
@@ -1659,6 +1690,7 @@ function TerminalPane(
     tabId,
     worktreeId,
     isActive,
+    canSplitPane: canUserSplitPane,
     keyboardScopeRef: containerRef,
     managerRef,
     paneTransportsRef,
@@ -2516,7 +2548,8 @@ function TerminalPane(
     onAgentSessionForkReady: setAgentSessionFork,
     onAgentSessionContinuationReady: setAgentSessionContinuation,
     forceBracketedMultilineTextPaste,
-    rightClickToPaste
+    rightClickToPaste,
+    canSplitPane: canUserSplitPane
   })
   const {
     executionHostId: quickCommandExecutionHostId,
@@ -3041,6 +3074,7 @@ function TerminalPane(
                 onSwitchToTerminal={switchNativeChatToTerminal}
                 readTerminalScreen={readNativeChatTerminalScreen}
                 contextMenuActions={{
+                  canSplitPane: canUserSplitPane,
                   onSplitRight: () => contextMenu.runForPane(chatPane.id, contextMenu.onSplitRight),
                   onSplitDown: () => contextMenu.runForPane(chatPane.id, contextMenu.onSplitDown),
                   canEqualizePaneSizes: managedPanes.length > 1 && expandedPaneId === null,
@@ -3088,6 +3122,7 @@ function TerminalPane(
         onCopy={() => void contextMenu.onCopy()}
         onSelectAll={contextMenu.onSelectAll}
         onPaste={() => void contextMenu.onPaste()}
+        canSplitPane={canUserSplitPane}
         onSplitRight={contextMenu.onSplitRight}
         onSplitDown={contextMenu.onSplitDown}
         keybindings={keybindings}
@@ -3156,7 +3191,7 @@ function TerminalPane(
         worktreeId={worktreeId}
         cwd={cwd ?? ''}
         showAlwaysOnHeaders={isActive && terminalContentVisible}
-        showSplitButton={showSplitButton}
+        canSplitPane={canUserSplitPane}
         paneCount={paneCount}
         activePaneId={activePane?.id}
         panes={managedPanes}

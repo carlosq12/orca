@@ -3633,6 +3633,22 @@ describe('Store', () => {
     expect(store.getRepo('nonexistent')).toBeUndefined()
   })
 
+  it('getRepoForHost selects the SSH row when repo ids overlap across hosts', async () => {
+    const store = await createStore()
+    store.addRepo(makeRepo({ id: 'shared', path: '/local/repo' }))
+    store.addRepo(
+      makeRepo({
+        id: 'shared',
+        path: '/remote/repo',
+        connectionId: 'ssh-shared',
+        executionHostId: 'ssh:ssh-shared'
+      })
+    )
+
+    expect(store.getRepoForHost('shared', 'local')?.path).toBe('/local/repo')
+    expect(store.getRepoForHost('shared', 'ssh:ssh-shared')?.path).toBe('/remote/repo')
+  })
+
   // ── 6. removeProject cleans up worktree meta ──────────────────────────
 
   it('removeProject deletes the repo and its worktree meta', async () => {
@@ -9773,8 +9789,426 @@ describe('Store', () => {
     expect(store.getWorkspaceSession('runtime:env-b').tabsByWorktree[worktreeId]?.[0]?.id).toBe(
       'remote-b-tab'
     )
+  it('persists an SSH grid parent, binding, and lease to the exact host in one flush', async () => {
+    const store = await createStore()
+    store.setWorkspaceSession({
+      ...getDefaultWorkspaceSession(),
+      activeRepoId: 'local-repo',
+      activeWorktreeId: 'shared-worktree',
+      tabsByWorktree: {
+        'shared-worktree': [
+          {
+            id: 'shared-grid',
+            ptyId: 'local-pty',
+            worktreeId: 'shared-worktree',
+            title: 'Local parent',
+            defaultTitle: 'Local parent',
+            customTitle: null,
+            color: null,
+            sortOrder: 0,
+            createdAt: 1
+          }
+        ]
+      },
+      terminalLayoutsByTabId: {
+        'shared-grid': {
+          root: { type: 'leaf', leafId: TEST_LEAF_2 },
+          activeLeafId: TEST_LEAF_2,
+          expandedLeafId: null,
+          ptyIdsByLeafId: { [TEST_LEAF_2]: 'local-pty' }
+        }
+      }
+    })
+    store.setWorkspaceSession(
+      {
+        ...getDefaultWorkspaceSession(),
+        activeRepoId: 'remote-repo',
+        activeWorktreeId: 'shared-worktree',
+        tabsByWorktree: { 'shared-worktree': [] }
+      },
+      'ssh:ssh-grid'
+    )
+    store.flush()
+    const write = vi.spyOn(
+      store as unknown as { writeToDiskSync: (opts?: { force?: boolean }) => void },
+      'writeToDiskSync'
+    )
+
+    store.persistOrchestrationGridPtyBinding({
+      hostId: 'ssh:ssh-grid',
+      sshTargetId: 'ssh-grid',
+      worktreeId: 'shared-worktree',
+      tabId: 'shared-grid',
+      leafId: TEST_LEAF_1,
+      ptyId: 'ssh:ssh-grid@@relay-pty',
+      title: 'Remote worker',
+      layout: {
+        root: { type: 'leaf', leafId: TEST_LEAF_1 },
+        activeLeafId: TEST_LEAF_1,
+        expandedLeafId: null,
+        layoutMode: 'orchestration-grid',
+        titlesByLeafId: { [TEST_LEAF_1]: 'Remote worker' }
+      }
+    })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(store.getWorkspaceSession('local').tabsByWorktree['shared-worktree']?.[0]?.ptyId).toBe(
+      'local-pty'
+    )
+    expect(
+      store.getWorkspaceSession('ssh:ssh-grid').tabsByWorktree['shared-worktree']?.[0]
+    ).toMatchObject({
+      id: 'shared-grid',
+      ptyId: 'ssh:ssh-grid@@relay-pty',
+      title: 'Remote worker'
+    })
+    expect(
+      store.getWorkspaceSession('ssh:ssh-grid').terminalLayoutsByTabId['shared-grid']
+    ).toMatchObject({
+      layoutMode: 'orchestration-grid',
+      titlesByLeafId: { [TEST_LEAF_1]: 'Remote worker' },
+      ptyIdsByLeafId: { [TEST_LEAF_1]: 'ssh:ssh-grid@@relay-pty' }
+    })
+    expect(store.getSshRemotePtyLeases('ssh-grid')).toEqual([
+      expect.objectContaining({
+        targetId: 'ssh-grid',
+        ptyId: 'relay-pty',
+        worktreeId: 'shared-worktree',
+        tabId: 'shared-grid',
+        leafId: TEST_LEAF_1,
+        state: 'attached'
+      })
+    ])
+    write.mockRestore()
+
+    const reloaded = await createStore()
+    expect(
+      reloaded.getWorkspaceSession('ssh:ssh-grid').terminalLayoutsByTabId['shared-grid']
+        .ptyIdsByLeafId
+    ).toEqual({ [TEST_LEAF_1]: 'ssh:ssh-grid@@relay-pty' })
+    expect(
+      reloaded.getWorkspaceSession('local').tabsByWorktree['shared-worktree']?.[0]?.ptyId
+    ).toBe('local-pty')
+    expect(reloaded.getSshRemotePtyLeases('ssh-grid')).toHaveLength(1)
   })
 
+  it('rolls session and lease memory back without changing disk when a grid flush fails', async () => {
+    const store = await createStore()
+    store.setWorkspaceSession(
+      {
+        ...getDefaultWorkspaceSession(),
+        activeRepoId: 'remote-repo',
+        activeWorktreeId: 'remote-worktree',
+        tabsByWorktree: { 'remote-worktree': [] }
+      },
+      'ssh:ssh-grid'
+    )
+    store.upsertSshRemotePtyLease({
+      targetId: 'ssh-grid',
+      ptyId: 'existing-pty',
+      worktreeId: 'other-worktree',
+      tabId: 'other-tab',
+      leafId: TEST_LEAF_2,
+      state: 'detached'
+    })
+    const sessionBeforeCreate = structuredClone(store.getWorkspaceSession('ssh:ssh-grid'))
+    const leasesBeforeCreate = structuredClone(store.getSshRemotePtyLeases())
+    const diskBeforeCreate = readFileSync(dataFile(), 'utf-8')
+    const write = vi
+      .spyOn(
+        store as unknown as { writeToDiskSync: (opts?: { force?: boolean }) => void },
+        'writeToDiskSync'
+      )
+      .mockImplementation(() => {
+        throw new Error('simulated disk failure')
+      })
+
+    expect(() => {
+      store.persistOrchestrationGridPtyBinding({
+        hostId: 'ssh:ssh-grid',
+        sshTargetId: 'ssh-grid',
+        worktreeId: 'remote-worktree',
+        tabId: 'grid-tab',
+        leafId: TEST_LEAF_1,
+        ptyId: 'ssh:ssh-grid@@new-pty',
+        title: 'Grid worker 1',
+        layout: {
+          root: { type: 'leaf', leafId: TEST_LEAF_1 },
+          activeLeafId: TEST_LEAF_1,
+          expandedLeafId: null,
+          layoutMode: 'orchestration-grid',
+          titlesByLeafId: { [TEST_LEAF_1]: 'Grid worker 1' }
+        }
+      })
+    }).toThrow('simulated disk failure')
+    expect(write).toHaveBeenCalledTimes(1)
+    write.mockRestore()
+
+    expect(store.getWorkspaceSession('ssh:ssh-grid')).toEqual(sessionBeforeCreate)
+    expect(store.getSshRemotePtyLeases()).toEqual(leasesBeforeCreate)
+    expect(readFileSync(dataFile(), 'utf-8')).toBe(diskBeforeCreate)
+
+    const reloaded = await createStore()
+    expect(reloaded.getWorkspaceSession('ssh:ssh-grid')).toEqual(sessionBeforeCreate)
+    expect(reloaded.getSshRemotePtyLeases()).toEqual(leasesBeforeCreate)
+  })
+
+  it('rejects grid persistence whose SSH target does not match its host partition', async () => {
+    const store = await createStore()
+    const layout = {
+      root: { type: 'leaf' as const, leafId: TEST_LEAF_1 },
+      activeLeafId: TEST_LEAF_1,
+      expandedLeafId: null,
+      layoutMode: 'orchestration-grid' as const
+    }
+    const args = {
+      worktreeId: 'remote-worktree',
+      tabId: 'grid-tab',
+      leafId: TEST_LEAF_1,
+      ptyId: 'remote-pty',
+      layout
+    }
+
+    expect(() =>
+      store.persistOrchestrationGridPtyBinding({
+        ...args,
+        hostId: 'ssh:ssh-grid',
+        sshTargetId: 'ssh-other'
+      })
+    ).toThrow('does not match its execution host')
+    expect(() =>
+      store.persistOrchestrationGridPtyBinding({
+        ...args,
+        hostId: 'ssh:ssh-grid'
+      })
+    ).toThrow('does not match its execution host')
+    expect(() =>
+      store.persistOrchestrationGridPtyBinding({
+        ...args,
+        hostId: 'local',
+        sshTargetId: 'ssh-grid'
+      })
+    ).toThrow('requires an SSH execution host')
+    expect(store.getSshRemotePtyLeases()).toEqual([])
+    expect(store.getWorkspaceSession('ssh:ssh-grid').tabsByWorktree).toEqual({})
+  })
+
+  it('rejects grid persistence into a host partition that does not own the worktree', async () => {
+    const store = await createStore()
+    const worktreeId = 'repo-grid::/remote/worktree'
+    store.setWorktreeMeta(worktreeId, {
+      displayName: 'Remote grid',
+      hostId: 'ssh:ssh-owner'
+    })
+
+    expect(() =>
+      store.persistOrchestrationGridPtyBinding({
+        hostId: 'ssh:ssh-other',
+        sshTargetId: 'ssh-other',
+        worktreeId,
+        tabId: 'grid-tab',
+        leafId: TEST_LEAF_1,
+        ptyId: 'ssh:ssh-other@@grid-pty',
+        layout: {
+          root: { type: 'leaf', leafId: TEST_LEAF_1 },
+          activeLeafId: TEST_LEAF_1,
+          expandedLeafId: null,
+          layoutMode: 'orchestration-grid'
+        }
+      })
+    ).toThrow('does not own the worktree')
+
+    expect(store.getWorkspaceSession('ssh:ssh-other').tabsByWorktree).toEqual({})
+    expect(store.getSshRemotePtyLeases()).toEqual([])
+  })
+
+  it('selects grid repo ownership by execution host when repo ids overlap', async () => {
+    const store = await createStore()
+    const worktreeId = 'shared-grid::/remote/repo/worktree'
+    store.addRepo(makeRepo({ id: 'shared-grid', path: '/local/repo' }))
+    store.addRepo(
+      makeRepo({
+        id: 'shared-grid',
+        path: '/remote/repo',
+        connectionId: 'ssh-grid',
+        executionHostId: 'ssh:ssh-grid'
+      })
+    )
+
+    store.persistOrchestrationGridPtyBinding({
+      hostId: 'ssh:ssh-grid',
+      sshTargetId: 'ssh-grid',
+      worktreeId,
+      tabId: 'grid-tab',
+      leafId: TEST_LEAF_1,
+      ptyId: 'ssh:ssh-grid@@grid-pty',
+      layout: {
+        root: { type: 'leaf', leafId: TEST_LEAF_1 },
+        activeLeafId: TEST_LEAF_1,
+        expandedLeafId: null,
+        layoutMode: 'orchestration-grid'
+      }
+    })
+
+    expect(store.getWorkspaceSession('ssh:ssh-grid').tabsByWorktree[worktreeId]?.[0]?.id).toBe(
+      'grid-tab'
+    )
+    expect(store.getWorkspaceSession().tabsByWorktree[worktreeId]).toBeUndefined()
+  })
+
+  it('persists a grid in the owning SSH folder workspace partition', async () => {
+    const store = await createStore()
+    const group = store.createProjectGroup({
+      name: 'Remote platform',
+      parentPath: '/remote/platform',
+      createdFrom: 'folder-scan'
+    })
+    const workspace = store.createFolderWorkspace({
+      projectGroupId: group.id,
+      name: 'Remote workers'
+    })
+    store.addRepo(
+      makeRepo({
+        id: 'remote-folder-child',
+        path: '/remote/platform/api',
+        projectGroupId: group.id,
+        connectionId: 'ssh-folder'
+      })
+    )
+    expect(workspace.connectionId).toBeNull()
+    const worktreeId = folderWorkspaceKey(workspace.id)
+
+    store.persistOrchestrationGridPtyBinding({
+      hostId: 'ssh:ssh-folder',
+      sshTargetId: 'ssh-folder',
+      worktreeId,
+      tabId: 'folder-grid-tab',
+      leafId: TEST_LEAF_1,
+      ptyId: 'ssh:ssh-folder@@folder-grid-pty',
+      layout: {
+        root: { type: 'leaf', leafId: TEST_LEAF_1 },
+        activeLeafId: TEST_LEAF_1,
+        expandedLeafId: null,
+        layoutMode: 'orchestration-grid'
+      }
+    })
+
+    const remoteSession = store.getWorkspaceSession('ssh:ssh-folder')
+    expect(remoteSession.tabsByWorktree[worktreeId]?.[0]).toMatchObject({
+      id: 'folder-grid-tab',
+      ptyId: 'ssh:ssh-folder@@folder-grid-pty'
+    })
+    expect(remoteSession.terminalLayoutsByTabId['folder-grid-tab']).toMatchObject({
+      layoutMode: 'orchestration-grid',
+      ptyIdsByLeafId: { [TEST_LEAF_1]: 'ssh:ssh-folder@@folder-grid-pty' }
+    })
+    expect(store.getWorkspaceSession().tabsByWorktree[worktreeId]).toBeUndefined()
+    expect(store.getSshRemotePtyLeases()).toEqual([
+      expect.objectContaining({
+        targetId: 'ssh-folder',
+        worktreeId,
+        tabId: 'folder-grid-tab',
+        leafId: TEST_LEAF_1,
+        state: 'attached'
+      })
+    ])
+  })
+
+  it('persists grid incarnation identity and advances the initial topology revision', async () => {
+    const store = await createStore()
+    const paneKey = `grid-tab:${TEST_LEAF_2}`
+    store.setWorkspaceSession({
+      ...getDefaultWorkspaceSession(),
+      tabsByWorktree: {
+        wt1: [makeTerminalTab({ id: 'grid-tab', worktreeId: 'wt1', ptyId: 'pty-1' })]
+      },
+      terminalLayoutsByTabId: {
+        'grid-tab': {
+          root: { type: 'leaf', leafId: TEST_LEAF_1 },
+          activeLeafId: TEST_LEAF_1,
+          expandedLeafId: null,
+          layoutMode: 'orchestration-grid',
+          ptyIdsByLeafId: { [TEST_LEAF_1]: 'pty-1' }
+        }
+      },
+      terminalTopologyRevisionByRepoId: { wt1: 0 },
+      terminalSurfaceTombstonesByPaneKey: {
+        [paneKey]: {
+          worktreeId: 'wt1',
+          parentTabId: 'grid-tab',
+          leafId: TEST_LEAF_2,
+          ptyId: 'retired-pty',
+          incarnationId: 'retired-incarnation',
+          retiredAt: 1
+        }
+      }
+    })
+    const topologyRevisionBeforeAppend =
+      store.getWorkspaceSession().terminalTopologyRevisionByRepoId?.wt1 ?? 0
+
+    store.persistOrchestrationGridPtyBinding({
+      hostId: 'local',
+      worktreeId: 'wt1',
+      tabId: 'grid-tab',
+      leafId: TEST_LEAF_2,
+      ptyId: 'pty-2',
+      incarnationId: 'incarnation-grid-2',
+      layout: {
+        root: {
+          type: 'split',
+          direction: 'vertical',
+          first: { type: 'leaf', leafId: TEST_LEAF_1 },
+          second: { type: 'leaf', leafId: TEST_LEAF_2 }
+        },
+        activeLeafId: TEST_LEAF_1,
+        expandedLeafId: null,
+        layoutMode: 'orchestration-grid',
+        ptyIdsByLeafId: {
+          [TEST_LEAF_1]: 'pty-1',
+          [TEST_LEAF_2]: 'pty-2'
+        }
+      }
+    })
+
+    const session = store.getWorkspaceSession()
+    expect(session.terminalPtyIncarnationsByPaneKey?.[paneKey]).toBe('incarnation-grid-2')
+    expect(session.terminalSurfaceTombstonesByPaneKey?.[paneKey]).toBeUndefined()
+    expect(session.terminalTopologyRevisionByRepoId?.wt1).toBe(topologyRevisionBeforeAppend + 1)
+  })
+
+  it('re-arms persistence after a failed grid binding flush rolls back memory', async () => {
+    const store = await createStore()
+    const worktreeId = 'repo-grid::/remote/worktree'
+    store.setWorktreeMeta(worktreeId, {
+      displayName: 'Remote grid',
+      hostId: 'ssh:ssh-grid'
+    })
+    const scheduleSave = vi.spyOn(store as unknown as { scheduleSave: () => void }, 'scheduleSave')
+    scheduleSave.mockClear()
+    vi.spyOn(store, 'flushOrThrow').mockImplementationOnce(() => {
+      throw new Error('disk unavailable')
+    })
+
+    expect(() =>
+      store.persistOrchestrationGridPtyBinding({
+        hostId: 'ssh:ssh-grid',
+        sshTargetId: 'ssh-grid',
+        worktreeId,
+        tabId: 'grid-tab',
+        leafId: TEST_LEAF_1,
+        ptyId: 'ssh:ssh-grid@@grid-pty',
+        layout: {
+          root: { type: 'leaf', leafId: TEST_LEAF_1 },
+          activeLeafId: TEST_LEAF_1,
+          expandedLeafId: null,
+          layoutMode: 'orchestration-grid'
+        }
+      })
+    ).toThrow('disk unavailable')
+
+    expect(store.getWorkspaceSession('ssh:ssh-grid').tabsByWorktree).toEqual({})
+    expect(store.getSshRemotePtyLeases()).toEqual([])
+    expect(scheduleSave).toHaveBeenCalledOnce()
+  })
   it('preserves a sync-persisted UUID root when a stale empty layout write arrives', async () => {
     const store = await createStore()
     store.setWorkspaceSession({
@@ -10718,6 +11152,72 @@ describe('Store', () => {
     ])
     expect(session.tabsByWorktree.wt1[0].ptyId).toBeNull()
     expect(session.terminalLayoutsByTabId.tab1.ptyIdsByLeafId).toEqual({})
+  })
+
+  it('clears terminated SSH bindings from their host partition without touching local state', async () => {
+    const store = await createStore()
+    store.upsertSshRemotePtyLease({
+      targetId: 'ssh-1',
+      ptyId: 'remote-pty',
+      worktreeId: 'wt1',
+      tabId: 'tab1',
+      leafId: TEST_LEAF_1,
+      state: 'attached'
+    })
+    const session = {
+      ...getDefaultWorkspaceSession(),
+      activeWorktreeId: 'wt1',
+      activeTabId: 'tab1',
+      tabsByWorktree: {
+        wt1: [
+          {
+            id: 'tab1',
+            worktreeId: 'wt1',
+            title: 'Terminal',
+            customTitle: null,
+            color: null,
+            sortOrder: 0,
+            createdAt: 1,
+            ptyId: 'ssh:ssh-1@@remote-pty'
+          }
+        ]
+      },
+      terminalLayoutsByTabId: {
+        tab1: {
+          root: { type: 'leaf' as const, leafId: TEST_LEAF_1 },
+          activeLeafId: TEST_LEAF_1,
+          expandedLeafId: null,
+          ptyIdsByLeafId: { [TEST_LEAF_1]: 'ssh:ssh-1@@remote-pty' }
+        }
+      }
+    }
+    store.setWorkspaceSession(structuredClone(session), 'ssh:ssh-1')
+    store.setWorkspaceSession(
+      {
+        ...structuredClone(session),
+        tabsByWorktree: {
+          wt1: [{ ...session.tabsByWorktree.wt1[0], ptyId: 'local-pty' }]
+        },
+        terminalLayoutsByTabId: {
+          tab1: {
+            ...session.terminalLayoutsByTabId.tab1,
+            ptyIdsByLeafId: { [TEST_LEAF_1]: 'local-pty' }
+          }
+        }
+      },
+      'local'
+    )
+
+    store.markSshRemotePtyLeases('ssh-1', 'terminated')
+
+    expect(store.getWorkspaceSession('ssh:ssh-1').tabsByWorktree.wt1[0].ptyId).toBeNull()
+    expect(
+      store.getWorkspaceSession('ssh:ssh-1').terminalLayoutsByTabId.tab1.ptyIdsByLeafId
+    ).toEqual({})
+    expect(store.getWorkspaceSession('local').tabsByWorktree.wt1[0].ptyId).toBe('local-pty')
+    expect(store.getWorkspaceSession('local').terminalLayoutsByTabId.tab1.ptyIdsByLeafId).toEqual({
+      [TEST_LEAF_1]: 'local-pty'
+    })
   })
 
   it('matches scoped SSH workspace bindings against raw relay leases', async () => {

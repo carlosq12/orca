@@ -233,8 +233,7 @@ import {
 } from '../project-groups/folder-workspace-path-status'
 import { getSshFilesystemProvider } from '../providers/ssh-filesystem-dispatch'
 import { resolveLocalProjectRuntimeForWorktreeId } from '../local-project-runtime-resolution'
-import { isPtyIncarnationId } from '../../shared/pty-incarnation'
-import type { PtyListedSession } from '../../shared/pty-listed-session'
+import { toSshExecutionHostId, type ExecutionHostId } from '../../shared/execution-host'
 
 // ─── Provider Registry ──────────────────────────────────────────────
 // Routes PTY operations by connectionId (null = local provider).
@@ -504,9 +503,17 @@ function shouldRefreshNativeClaudeAgentTeamsEnv(args: {
   return /(^|\s)--teammate-mode(?:=|\s+)auto(?:\s|$)/.test(capturedLaunch)
 }
 
-function rememberPaneKeyForPty(ptyId: string, paneKey: unknown): string | null {
+function normalizePaneKey(paneKey: unknown): string | null {
   const normalizedPaneKey = typeof paneKey === 'string' ? paneKey.trim() : ''
   if (!isValidPaneKey(normalizedPaneKey)) {
+    return null
+  }
+  return normalizedPaneKey
+}
+
+function rememberPaneKeyForPty(ptyId: string, paneKey: unknown): string | null {
+  const normalizedPaneKey = normalizePaneKey(paneKey)
+  if (!normalizedPaneKey) {
     return null
   }
   ptyPaneKey.set(ptyId, normalizedPaneKey)
@@ -2417,7 +2424,13 @@ export function registerPtyHandlers(
   ipcMain.removeAllListeners('pty:deliveryResyncResponse')
   ipcMain.removeAllListeners('pty:serializeBuffer:response')
 
-  // Why: only LocalPtyProvider needs main-process hook injection; daemon-backed providers spawn subprocesses internally.
+  const stagedRuntimeRegistrationByHandle = new Map<string, { claim: (ptyId: string) => void }>()
+
+  // Configure the local provider with app-specific hooks.
+  // Why: only LocalPtyProvider has the configure() method — daemon-backed
+  // providers handle subprocess spawning internally and don't need main-process
+  // hook injection. The hooks (buildSpawnEnv, onSpawned, etc.) only make sense
+  // when the PTY lives in the Electron main process.
   if (localProvider instanceof LocalPtyProvider) {
     localProvider.configure({
       isHistoryEnabled: () => getSettings?.()?.terminalScopeHistoryByWorktree ?? true,
@@ -2465,10 +2478,28 @@ export function registerPtyHandlers(
         })
         // Why: agents need their terminal handle at process start to self-identify in orchestration messages without an extra RPC.
         const requestedHandle = baseEnv.ORCA_TERMINAL_HANDLE
+        // Renderer-created local PTYs already have an exact runtime reservation.
+        // Claim it before considering staged/preallocated handles so a stale or
+        // forged renderer value cannot override the reservation (or trigger a
+        // needless replacement handle).
+        const claimedRendererHandle =
+          requestedHandle !== undefined
+            ? (runtime?.claimRendererTerminalHandle?.(requestedHandle) ?? null)
+            : null
+        if (claimedRendererHandle) {
+          runtime?.registerPreAllocatedHandleForPty(id, claimedRendererHandle)
+        }
         const preAllocatedHandle =
-          requestedHandle && trustedTerminalHandleEnv.has(requestedHandle)
+          claimedRendererHandle ??
+          (requestedHandle && trustedTerminalHandleEnv.has(requestedHandle)
             ? requestedHandle
-            : runtime?.preAllocateHandleForPty(id)
+            : runtime?.preAllocateHandleForPty(id))
+        if (requestedHandle && preAllocatedHandle === requestedHandle) {
+          // Why: local-provider callbacks can fire before spawn resolves; the
+          // trusted handle identifies exactly which staged create owns this id.
+          stagedRuntimeRegistrationByHandle.get(requestedHandle)?.claim(id)
+          stagedRuntimeRegistrationByHandle.delete(requestedHandle)
+        }
         if (requestedHandle && requestedHandle !== preAllocatedHandle) {
           delete env.ORCA_TERMINAL_HANDLE
         }
@@ -4209,210 +4240,11 @@ export function registerPtyHandlers(
     }
   }
 
-  const prepareCodexResumeHome = (args: {
-    connectionId?: string | null
-    launchAgent?: TuiAgent
-    providerSession?: AgentProviderSessionMetadata
-    target: CodexAccountSelectionTarget
-    launchEnv?: NodeJS.ProcessEnv
-    workspacePath?: string
-  }): {
-    providerSession: AgentProviderSessionMetadata
-    preparation: Promise<CodexSessionResumePreparation | null>
-  } | null => {
-    if (args.connectionId || args.launchAgent !== 'codex' || !options?.prepareCodexSessionResume) {
-      return null
-    }
-    const providerSession = normalizeAgentProviderSession(args.providerSession)
-    if (!providerSession) {
-      return null
-    }
-    return {
-      providerSession,
-      preparation: options.prepareCodexSessionResume({
-        providerSession,
-        target: args.target,
-        launchEnv: args.launchEnv,
-        workspacePath: args.workspacePath
-      })
-    }
-  }
+  const stagedRuntimeRegistrationReceipts = new Map<string, { abort: () => Promise<void> }>()
 
-  type CodexResumeLaunch = {
-    codexResumeHome: Extract<CodexSessionResumePreparation, { outcome: 'resume' }> | null
-    command: string | undefined
-    notifyResumeUnavailable: boolean
-    droppedResumeArgv: boolean
-    providerSession: AgentProviderSessionMetadata | null
-  }
-
-  /** Kept separate from resolveCodexResumeLaunch so non-Codex spawns never await:
-   *  an extra tick reorders the pane-spawn reservation races this handler arbitrates. */
-  const noCodexResumeLaunch = (command: string | undefined): CodexResumeLaunch => ({
-    codexResumeHome: null,
-    command,
-    notifyResumeUnavailable: false,
-    droppedResumeArgv: false,
-    providerSession: null
-  })
-
-  /** The command a Codex launch actually runs: unchanged when provenance is verified,
-   *  stripped of `resume <id>` when it is not. */
-  const resolveCodexResumeLaunch = (
-    command: string | undefined,
-    preparation: NonNullable<ReturnType<typeof prepareCodexResumeHome>>
-  ): Promise<CodexResumeLaunch> =>
-    preparation.preparation.then((prepared) => {
-      const providerSession = preparation.providerSession
-      if (prepared?.outcome !== 'fresh') {
-        return {
-          codexResumeHome: prepared ?? null,
-          command,
-          notifyResumeUnavailable: false,
-          droppedResumeArgv: false,
-          providerSession
-        }
-      }
-      const dropped = dropUnverifiedCodexResumeArgv({
-        command,
-        providerSession,
-        claimedCodexProvenance: prepared.claimedCodexProvenance
-      })
-      return {
-        codexResumeHome: null,
-        command: dropped.command,
-        // Why: staying silent only makes sense for metadata that positively belongs to
-        // another agent; a resume with no transcript path at all still owes the user a notice.
-        notifyResumeUnavailable:
-          dropped.droppedResumeArgv &&
-          (prepared.claimedCodexProvenance || !providerSession.transcriptPath),
-        droppedResumeArgv: dropped.droppedResumeArgv,
-        providerSession
-      }
-    })
-
-  const reconcileSharedRuntimeResumeHome = (
-    resumeHome: Extract<CodexSessionResumePreparation, { outcome: 'resume' }>,
-    resolveCurrentHome: () => string | null
-  ): string => {
-    if (!resumeHome.reconcileSharedRuntimeAuth) {
-      return resumeHome.codexHomePath
-    }
-    const currentHome = resolveCurrentHome()
-    if (!codexHomePathsEqual(currentHome, resumeHome.codexHomePath)) {
-      throw new Error(CODEX_RESUME_AUTH_UNAVAILABLE_MESSAGE)
-    }
-    return resumeHome.codexHomePath
-  }
-
-  /** Why: buildPtyHostEnv prefers ORCA_SEQUENCED_STARTUP_COMMAND over the launch command
-   *  and the sequenced wrapper `eval`s it, so a dropped resume argv has to go there too. */
-  const stripSequencedStartupResumeArgv = <T extends Record<string, string> | undefined>(
-    env: T,
-    launch: CodexResumeLaunch
-  ): T => {
-    const sequenced = env?.[SETUP_AGENT_SEQUENCE_STARTUP_COMMAND_ENV]
-    if (!env || !sequenced || !launch.droppedResumeArgv || !launch.providerSession) {
-      return env
-    }
-    const drop = dropAgentResumeArgvFromCommand({
-      command: sequenced,
-      agent: 'codex',
-      providerSession: launch.providerSession
-    })
-    return drop.status === 'dropped'
-      ? { ...env, [SETUP_AGENT_SEQUENCE_STARTUP_COMMAND_ENV]: drop.command }
-      : env
-  }
-
-  const adoptStablePane = async (args: {
-    cols: number
-    rows: number
-    cwd?: string
-    connectionId?: string | null
-    worktreeId: string
-    preAllocatedHandle?: string
-    tabId: string
-    leafId: string
-    ownsPaneSpawnReservation?: true
-  }) => {
-    const paneKey = makePaneKey(args.tabId, args.leafId)
-    const ownerKey = makePaneSpawnReservationKey(args.worktreeId, args.connectionId, paneKey)
-    const pendingAdoption = ownerKey ? stablePaneAdoptionsByOwnerKey.get(ownerKey) : undefined
-    if (pendingAdoption) {
-      return await pendingAdoption
-    }
-    const activePaneSpawn =
-      ownerKey && !args.ownsPaneSpawnReservation
-        ? paneSpawnReservationsByOwnerKey.get(ownerKey)
-        : undefined
-    if (activePaneSpawn) {
-      const result = await activePaneSpawn.promise
-      const owner = resolveStablePaneOwner(
-        runtime,
-        store,
-        paneKey,
-        args.worktreeId,
-        args.connectionId
-      )
-      if (
-        !owner ||
-        owner.ptyId !== result.id ||
-        (owner.incarnationId !== undefined &&
-          result.incarnationId !== undefined &&
-          owner.incarnationId !== result.incarnationId)
-      ) {
-        throw new Error('terminal_pane_owner_changed')
-      }
-      return {
-        result: {
-          ...result,
-          isReattach: true,
-          ...(owner.incarnationId ? { incarnationId: owner.incarnationId } : {})
-        },
-        owner,
-        materialized: true as const
-      }
-    }
-    const owner = resolveStablePaneOwner(
-      runtime,
-      store,
-      paneKey,
-      args.worktreeId,
-      args.connectionId
-    )
-    if (!owner) {
-      return null
-    }
-    const adoption = attachStablePaneOwner({
-      runtime,
-      store,
-      provider: getProvider(args.connectionId),
-      spawnOptions: {
-        cols: args.cols,
-        rows: args.rows,
-        cwd: args.cwd
-      },
-      owner,
-      worktreeId: args.worktreeId,
-      connectionId: args.connectionId,
-      resolveOwner: () =>
-        resolveStablePaneOwner(runtime, store, paneKey, args.worktreeId, args.connectionId)
-    })
-    if (!ownerKey) {
-      return await adoption
-    }
-    stablePaneAdoptionsByOwnerKey.set(ownerKey, adoption)
-    try {
-      return await adoption
-    } finally {
-      if (stablePaneAdoptionsByOwnerKey.get(ownerKey) === adoption) {
-        stablePaneAdoptionsByOwnerKey.delete(ownerKey)
-      }
-    }
-  }
-
-  // Why: route through getProviderForPty() so CLI commands work for remote PTYs too; localProvider would silently fail for them.
+  // Why: the runtime controller must route through getProviderForPty() so that
+  // CLI commands (terminal.send, terminal.stop) work for both local and remote PTYs.
+  // Hardcoding localProvider.getPtyProcess() would silently fail for remote PTYs.
   runtime?.setPtyController({
     claimStablePaneCreate: (args) => {
       const paneKey = makePaneKey(args.tabId, args.leafId)
@@ -4563,8 +4395,13 @@ export function registerPtyHandlers(
       }
 
       const shouldPersistHostSessionBinding = args.persistHostSessionBinding === true
+      const shouldDeferHostSessionPersistence = args.deferHostSessionPersistence === true
+      const shouldDeferRuntimeRegistration = args.deferRuntimeRegistration === true
+      const hostSessionId =
+        args.hostId ?? (args.connectionId ? toSshExecutionHostId(args.connectionId) : undefined)
       let hostSessionBinding: {
         store: NonNullable<typeof store>
+        hostId?: ExecutionHostId
         worktreeId: string
         tabId: string
         leafId: string
@@ -4585,6 +4422,7 @@ export function registerPtyHandlers(
         }
         hostSessionBinding = {
           store,
+          ...(hostSessionId ? { hostId: hostSessionId } : {}),
           worktreeId: args.worktreeId,
           tabId: args.tabId,
           leafId: args.leafId,
@@ -4872,14 +4710,35 @@ export function registerPtyHandlers(
           }
         }
       }
-      const finishTerminalInstall = beginPtySpawnForWorktree(
-        args.worktreeId,
-        cwd,
-        args.connectionId
-      )
-      const paneSpawnReservation = paneSpawnReservationKey
-        ? reservePaneSpawn(paneSpawnReservationKey)
+      const paneSpawnReservation =
+        materializedPaneKey && !shouldDeferRuntimeRegistration
+          ? reservePaneSpawn(materializedPaneKey)
+          : null
+      // Why: provider callbacks can beat spawn resolution; the runtime buffers
+      // their identity/data until this transaction claims the returned PTY id.
+      const stagedRuntimeRegistration = shouldDeferRuntimeRegistration
+        ? runtime?.beginStagedPtyRuntimeRegistration(
+            args.preAllocatedHandle ? { correlationId: args.preAllocatedHandle } : undefined
+          )
         : null
+      if (stagedRuntimeRegistration && args.preAllocatedHandle) {
+        stagedRuntimeRegistrationByHandle.set(args.preAllocatedHandle, stagedRuntimeRegistration)
+      }
+      let stagedRuntimeRegistrationReleased = false
+      const abortStagedRuntimeRegistration = (providerExitObserved = false): void => {
+        if (stagedRuntimeRegistrationReleased) {
+          return
+        }
+        if (
+          args.preAllocatedHandle &&
+          stagedRuntimeRegistrationByHandle.get(args.preAllocatedHandle) ===
+            stagedRuntimeRegistration
+        ) {
+          stagedRuntimeRegistrationByHandle.delete(args.preAllocatedHandle)
+        }
+        stagedRuntimeRegistration?.abort(providerExitObserved)
+        stagedRuntimeRegistrationReleased = true
+      }
       let result: PtySpawnResult
       let stablePaneOwner: StablePaneOwner | null = null
       let stablePaneBindingPersisted = false
@@ -4902,29 +4761,11 @@ export function registerPtyHandlers(
           if (args.preAllocatedHandle) {
             trustedTerminalHandleEnv.add(args.preAllocatedHandle)
           }
-          const stablePaneOwnerCandidate = preAdoptedStablePane
-            ? preAdoptedStablePane.owner
-            : args.agentSessionEnsure
-              ? null
-              : resolveStablePaneOwner(
-                  runtime,
-                  store,
-                  spawnIdentityPaneKey,
-                  args.worktreeId,
-                  args.connectionId
-                )
-          const expectedPtyId =
-            stablePaneOwnerCandidate?.ptyId ?? effectiveSessionAppId ?? sessionId
+          const expectedPtyId = effectiveSessionAppId ?? sessionId
           if (expectedPtyId) {
-            runtime?.beginPtyRegistration?.(expectedPtyId)
-            pendingRegistrationPtyId = expectedPtyId
-          }
-          if (isDaemonHostSpawn && expectedPtyId) {
-            preparedProvisionalExecutionContext =
-              runtime?.preparePtyExecutionContext?.(expectedPtyId, expectedWslDistro, {
-                resetIncarnation: isNewDaemonSession && !stablePaneOwnerCandidate,
-                preserveExisting: !isNewDaemonSession || Boolean(stablePaneOwnerCandidate)
-              }) ?? false
+            // Why: daemon and SSH session ids are known before provider callbacks,
+            // so unrelated providers never enter this staged transaction.
+            stagedRuntimeRegistration?.claim(expectedPtyId)
           }
           const sequenceBeforeProviderSpawn = expectedPtyId
             ? (runtime?.getPtyOutputSequence?.(expectedPtyId) ?? 0)
@@ -5119,6 +4960,13 @@ export function registerPtyHandlers(
           }
           throw spawnError
         } finally {
+          if (
+            args.preAllocatedHandle &&
+            stagedRuntimeRegistrationByHandle.get(args.preAllocatedHandle) ===
+              stagedRuntimeRegistration
+          ) {
+            stagedRuntimeRegistrationByHandle.delete(args.preAllocatedHandle)
+          }
           if (args.preAllocatedHandle) {
             trustedTerminalHandleEnv.delete(args.preAllocatedHandle)
           }
@@ -5202,26 +5050,17 @@ export function registerPtyHandlers(
             lastAttachedAt: Date.now()
           })
         }
-        if (!hostSessionBinding) {
+        if (!hostSessionBinding && !shouldDeferHostSessionPersistence) {
           persistSshLease()
         }
         ptySizes.set(result.id, { cols: args.cols, rows: args.rows })
         if (effectiveSessionAppId !== undefined && effectiveSessionAppId !== result.id) {
           ptySizes.delete(effectiveSessionAppId)
         }
-        recordCodexPaneAccountForSpawn({
-          ptyId: result.id,
-          isDaemonHostSpawn,
-          isReattach: result.isReattach === true,
-          pinnedByResume: codexResumeHomeSelected,
-          launchCodexHomePath: selectedCodexHomePath,
-          launchEnv: args.env,
-          target: codexSelectionTarget,
-          settings: getSettings?.()
-        })
-        if (hostSessionBinding && !stablePaneBindingPersisted) {
+        if (hostSessionBinding && !shouldDeferHostSessionPersistence) {
           try {
-            const binding = {
+            hostSessionBinding.store.persistPtyBinding({
+              ...(hostSessionBinding.hostId ? { hostId: hostSessionBinding.hostId } : {}),
               worktreeId: hostSessionBinding.worktreeId,
               tabId: hostSessionBinding.tabId,
               leafId: hostSessionBinding.leafId,
@@ -5232,14 +5071,19 @@ export function registerPtyHandlers(
                 ? { expectedSourceBinding: hostSessionBinding.expectedSourceBinding }
                 : {})
             }
-            const persisted = args.connectionId
-              ? hostSessionBinding.store.persistPtyBinding(
-                  binding,
-                  toSshExecutionHostId(args.connectionId)
-                )
-              : hostSessionBinding.store.persistPtyBinding(binding)
-            if (persisted === false) {
-              throw new Error('terminal_split_source_not_found')
+            if (args.connectionId) {
+              const persisted = hostSessionBinding.store.persistPtyBinding(
+                binding,
+                toSshExecutionHostId(args.connectionId)
+              )
+              if (persisted === false) {
+                throw new Error(createTerminalSessionStateSaveFailureMessage())
+              }
+            } else {
+              const persisted = hostSessionBinding.store.persistPtyBinding(binding)
+              if (persisted === false) {
+                throw new Error(createTerminalSessionStateSaveFailureMessage())
+              }
             }
           } catch (err) {
             console.error('[pty] failed to persist runtime PTY binding after spawn:', err)
@@ -5261,57 +5105,171 @@ export function registerPtyHandlers(
           }
           persistSshLease()
         }
-        if (args.preAllocatedHandle && !stablePaneOwner?.handle) {
-          runtime?.registerPreAllocatedHandleForPty(result.id, args.preAllocatedHandle)
-        }
-        if (args.worktreeId) {
-          runtime?.registerPty(
-            result.id,
-            args.worktreeId,
-            args.connectionId ?? null,
-            // Why: thread validated pane identity so main can back a pending mobile create even if graph-sync stalls (#7587).
-            typeof args.tabId === 'string' &&
-              isValidTerminalTabId(args.tabId) &&
-              args.tabId.length <= 512 &&
-              metadataLeafId !== null
+        const binding =
+          typeof args.tabId === 'string' &&
+          isValidTerminalTabId(args.tabId) &&
+          args.tabId.length <= 512 &&
+          metadataLeafId !== null
+            ? { tabId: args.tabId, leafId: metadataLeafId }
+            : undefined
+        let runtimeRegistrationCommitted = false
+        const registrationSteps: (() => void)[] = [
+          () => {
+            if (args.preAllocatedHandle) {
+              runtime?.registerPreAllocatedHandleForPty(result.id, args.preAllocatedHandle)
+            }
+          },
+          () => {
+            if (args.worktreeId) {
+              runtime?.registerPty(
+                result.id,
+                args.worktreeId,
+                args.connectionId ?? null,
+                // Why: a staged grid identity remains unpublished until its
+                // caller persists and publishes the acknowledged exact leaf.
+                shouldDeferRuntimeRegistration ? undefined : binding,
+                !args.connectionId
+                  ? shouldSkipCodexHomeEnvForWindowsShell(daemonShellOverride, cwd)
+                  : undefined
+              )
+            }
+          },
+          // Why: the command detector must arm before buffered output is replayed,
+          // but only after the renderer has attached the staged PTY.
+          () => runtime?.noteTerminalSpawnCommand?.(result.id, args.command ?? null),
+          () => {
+            stagedRuntimeRegistration?.commit()
+            runtimeRegistrationCommitted = true
+          },
+          () => {
+            if (isClaudeLaunch) {
+              markClaudePtySpawned(result.id)
+            }
+          },
+          () => {
+            if (!args.telemetry) {
+              return
+            }
+            const agentKindParse = agentKindSchema.safeParse(args.telemetry.agent_kind)
+            const launchSourceParse = launchSourceSchema.safeParse(args.telemetry.launch_source)
+            const requestKindParse = requestKindSchema.safeParse(args.telemetry.request_kind)
+            if (agentKindParse.success && launchSourceParse.success && requestKindParse.success) {
+              track('agent_started', {
+                agent_kind: agentKindParse.data,
+                launch_source: launchSourceParse.data,
+                request_kind: requestKindParse.data,
+                ...getCohortAtEmit()
+              })
+            }
+          },
+          () => {
+            // Why: runtime-owned CLI PTYs bypass renderer pty:spawn; publish the
+            // pane-key reverse lookup only at the same commit point as runtime ownership.
+            const paneKey = rememberPaneKeyForPty(result.id, env?.ORCA_PANE_KEY)
+            if (!args.connectionId) {
+              registerPty({
+                ptyId: result.id,
+                worktreeId: args.worktreeId ?? null,
+                sessionId: sessionId ?? null,
+                paneKey,
+                pid:
+                  typeof result.pid === 'number' && Number.isFinite(result.pid) && result.pid > 0
+                    ? result.pid
+                    : null
+              })
+            }
+          }
+        ]
+
+        if (!shouldDeferRuntimeRegistration) {
+          for (const step of registrationSteps) {
+            step()
+          }
+          sendPtySpawnedToRenderer(result.id)
+          const response = {
+            id: result.id,
+            ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
+            ...(stablePaneOwner && (stablePaneOwner.handle || args.preAllocatedHandle)
               ? {
-                  tabId: args.tabId,
-                  leafId: metadataLeafId,
-                  ...(result.incarnationId ? { incarnationId: result.incarnationId } : {})
+                  stablePaneOwner: {
+                    handle: stablePaneOwner.handle ?? args.preAllocatedHandle!,
+                    tabId: stablePaneOwner.tabId,
+                    leafId: stablePaneOwner.leafId
+                  }
                 }
-              : undefined,
-            !args.connectionId
-              ? shouldSkipCodexHomeEnvForWindowsShell(daemonShellOverride, cwd)
-              : undefined
+              : {}),
+            ...(result.agentSessionEnsure ? { agentSessionEnsure: result.agentSessionEnsure } : {})
+          }
+          return resolvePaneSpawnReservation(
+            paneSpawnReservationKey,
+            paneSpawnReservation,
+            response
           )
-        } else {
-          // Why: non-worktree PTYs have no later surface-registration phase to clear admission intent.
-          runtime?.cancelPendingPtyRegistration?.(result.id, result.incarnationId)
         }
-        // Why: runtime-controller creates (headless serve, CLI, splits) adopt surviving daemon sessions too; without this seed their records stay blank.
-        seedTerminalRestoreRecordsFromSpawnResult(runtime, result)
-        // Why: arms main's per-PTY Command Code output detector from the launch command (renderer startupCommand parity).
-        if (!stablePaneOwner) {
-          runtime?.noteTerminalSpawnCommand?.(result.id, launchCommand ?? null)
-        }
-        if (isClaudeLaunch && !stablePaneOwner) {
-          markClaudePtySpawned(result.id)
-        }
-        if (args.telemetry && !stablePaneOwner) {
-          const agentKindParse = agentKindSchema.safeParse(args.telemetry.agent_kind)
-          const launchSourceParse = launchSourceSchema.safeParse(args.telemetry.launch_source)
-          const requestKindParse = requestKindSchema.safeParse(args.telemetry.request_kind)
-          if (agentKindParse.success && launchSourceParse.success && requestKindParse.success) {
-            track('agent_started', {
-              agent_kind: agentKindParse.data,
-              launch_source: launchSourceParse.data,
-              request_kind: requestKindParse.data,
-              ...getCohortAtEmit()
+
+        let receiptState: 'pending' | 'committed' | 'aborted' = 'pending'
+        let abortInFlight: Promise<void> | null = null
+        const runtimeRegistration = {
+          commit: (): void => {
+            if (receiptState === 'aborted') {
+              throw new Error('PTY runtime registration was already aborted')
+            }
+            if (receiptState === 'committed') {
+              return
+            }
+            while (registrationSteps.length > 0) {
+              const step = registrationSteps[0]!
+              step()
+              registrationSteps.shift()
+            }
+            receiptState = 'committed'
+          },
+          complete: (): void => {
+            if (receiptState !== 'committed') {
+              throw new Error('PTY runtime registration is not committed')
+            }
+            stagedRuntimeRegistrationReceipts.delete(result.id)
+          },
+          abort: (): Promise<void> => {
+            if (receiptState === 'aborted') {
+              return Promise.resolve()
+            }
+            if (abortInFlight) {
+              return abortInFlight
+            }
+            const abort = async (): Promise<void> => {
+              let providerExitObserved = false
+              try {
+                providerExitObserved = await shutdownProviderAndDetectExit(provider, result.id, {
+                  immediate: true
+                })
+              } catch (error) {
+                if (!isPtyAlreadyGoneError(error)) {
+                  throw error
+                }
+              }
+              finishPtyShutdown(result.id, args.connectionId, store)
+              abortStagedRuntimeRegistration(providerExitObserved)
+              if (runtimeRegistrationCommitted && !providerExitObserved) {
+                rememberSyntheticKillExit(result.id)
+                sendPtyExitToRenderer({ id: result.id, code: -1 })
+              }
+              registrationSteps.length = 0
+              receiptState = 'aborted'
+              stagedRuntimeRegistrationReceipts.delete(result.id)
+            }
+            const attempt = abort()
+            abortInFlight = attempt
+            return attempt.finally(() => {
+              if (receiptState !== 'aborted') {
+                abortInFlight = null
+              }
             })
           }
         }
-        // Why: runtime-owned CLI PTYs bypass the renderer pty:spawn handler; record paneKey here too since hook titles and cache cleanup need this reverse lookup.
-        const paneKey = rememberPaneKeyForPty(result.id, env?.ORCA_PANE_KEY)
+        // Why: staged ownership must remain unpublished until commit; only use
+        // the normalized key here to wire serializer readiness for the receipt.
+        const paneKey = normalizePaneKey(env?.ORCA_PANE_KEY)
         const pendingSerializer = paneKey ? pendingByPaneKey.get(paneKey) : undefined
         const inheritRendererReadiness =
           result.isReattach === true &&
@@ -5321,66 +5279,10 @@ export function registerPtyHandlers(
         if (paneKey && pendingSerializer) {
           pendingPtyIdBySerializerGeneration.set(pendingSerializer.gen, result.id)
         }
-        if (!args.connectionId) {
-          registerPty({
-            ptyId: result.id,
-            worktreeId: args.worktreeId ?? null,
-            sessionId: sessionId ?? null,
-            paneKey,
-            pid:
-              typeof result.pid === 'number' && Number.isFinite(result.pid) && result.pid > 0
-                ? result.pid
-                : null
-          })
-        }
-        // Why: runtime-owned/background spawns bypass mounted-pane state, so inventory consumers need an explicit signal.
-        sendPtySpawnedToRenderer(result.id)
-        if (!args.connectionId) {
-          options?.onCodexHomePtySpawned?.({
-            id: result.id,
-            codexHomePath: selectedCodexHomePath,
-            startedAt: codexHomeLaunchStartedAt,
-            startedSequence: codexHomeLaunchStartedSequence,
-            ...codexReattachedHomeRouteField(
-              reattachedCodexHomeRoutes,
-              result.id,
-              result.isReattach === true
-            ),
-            ...(result.isReattach === true ? { reattached: true } : env ? { launchEnv: env } : {})
-          })
-        }
-        const response = {
-          id: result.id,
-          ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
-          ...(stablePaneOwner && (stablePaneOwner.handle || args.preAllocatedHandle)
-            ? {
-                stablePaneOwner: {
-                  handle: stablePaneOwner.handle ?? args.preAllocatedHandle!,
-                  tabId: stablePaneOwner.tabId,
-                  leafId: stablePaneOwner.leafId
-                }
-              }
-            : {}),
-          ...(result.agentSessionEnsure ? { agentSessionEnsure: result.agentSessionEnsure } : {})
-        }
-        resolvePaneSpawnReservation(paneSpawnReservationKey, paneSpawnReservation, {
-          ...result,
-          ...(typeof result.snapshotKittyKeyboardFlags === 'number' &&
-          reconciledSnapshotSeq !== null &&
-          snapshotKittyFlagsCoverReconciledSeq
-            ? { snapshotSeq: reconciledSnapshotSeq }
-            : { snapshotKittyKeyboardFlags: undefined }),
-          isReattach: true
-        })
-        return response
+        stagedRuntimeRegistrationReceipts.set(result.id, runtimeRegistration)
+        return { id: result.id, runtimeRegistration }
       } catch (err) {
-        if (pendingRegistrationPtyId) {
-          runtime?.cancelPendingPtyRegistration?.(
-            pendingRegistrationPtyId,
-            rejectedRegistrationCandidate?.incarnationId
-          )
-          pendingRegistrationPtyId = null
-        }
+        abortStagedRuntimeRegistration(false)
         // Why: once the reservation is created, any later throw — spawn
         // failure, persist failure, or a post-spawn helper such as
         // registerPty/rememberPaneKeyForPty/track — must settle it. Otherwise
@@ -5463,6 +5365,18 @@ export function registerPtyHandlers(
       }
     },
     kill: (ptyId) => {
+      const stagedRegistration = stagedRuntimeRegistrationReceipts.get(ptyId)
+      if (stagedRegistration) {
+        void stagedRegistration.abort().catch((error) => {
+          console.warn(
+            `[pty] Failed to abort staged PTY ${ptyId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
+        })
+        return true
+      }
+      let provider: IPtyProvider
       let connectionId: string | null | undefined = ptyOwnership.get(ptyId)
       const parsedSshId = connectionId === undefined ? parseAppSshPtyId(ptyId) : null
       connectionId ??= parsedSshId?.connectionId
@@ -5946,6 +5860,41 @@ export function registerPtyHandlers(
       try {
         if (!earlyStablePaneOwner) {
           await assertFolderWorkspacePtyPathUsable(args.worktreeId)
+      const stablePaneKey = verifiedPaneKey ?? migrationUnsupportedPaneKey
+      let baseEnv = baseEnvWithAuth ? { ...baseEnvWithAuth } : undefined
+      const shouldRefreshAgentTeamsEnv =
+        !args.connectionId &&
+        runtime !== undefined &&
+        stablePaneKey !== null &&
+        shouldRefreshNativeClaudeAgentTeamsEnv({
+          command: args.command,
+          launchConfig: args.launchConfig
+        })
+      let effectiveLaunchConfig = args.launchConfig
+      const rendererTerminalHandle =
+        runtime?.claimRendererTerminalHandle?.(baseEnv?.ORCA_TERMINAL_HANDLE) ?? null
+      const shouldPreAllocateTerminalHandle =
+        rendererTerminalHandle !== null ||
+        (runtime !== undefined &&
+          ((!(provider instanceof LocalPtyProvider) &&
+            !routesFreshSpawnsToLocalProvider(provider)) ||
+            shouldRefreshAgentTeamsEnv))
+      const preAllocatedHandle =
+        rendererTerminalHandle ??
+        (runtime && shouldPreAllocateTerminalHandle
+          ? runtime.createPreAllocatedTerminalHandle()
+          : null)
+      if (shouldRefreshAgentTeamsEnv && preAllocatedHandle) {
+        // Why: native Agent Teams team ids/tokens are process-local. A sleeping
+        // record preserves the user's native launch shape, but the team env
+        // itself must be regenerated for the new leader PTY.
+        const prepared = await runtime.prepareClaudeAgentTeamsLeaderForHandle({
+          handle: preAllocatedHandle,
+          baseEnv: baseEnv ?? {}
+        })
+        baseEnv = {
+          ...baseEnv,
+          ...prepared.env
         }
         const provider = getProvider(args.connectionId)
         spawnTiming.mark('stable_adoption_setup')
@@ -6742,7 +6691,8 @@ export function registerPtyHandlers(
           !stablePaneBindingPersisted
         ) {
           try {
-            const binding = {
+            store.persistPtyBinding({
+              ...(args.connectionId ? { hostId: toSshExecutionHostId(args.connectionId) } : {}),
               worktreeId: args.worktreeId,
               tabId: args.tabId,
               leafId: validatedLeafId,
@@ -6750,10 +6700,11 @@ export function registerPtyHandlers(
               ...(result.incarnationId ? { incarnationId: result.incarnationId } : {}),
               ...(cwd ? { startupCwd: cwd } : {})
             }
-            if (args.connectionId) {
-              store.persistPtyBinding(binding, toSshExecutionHostId(args.connectionId))
-            } else {
-              store.persistPtyBinding(binding)
+            const persisted = args.connectionId
+              ? store.persistPtyBinding(binding, toSshExecutionHostId(args.connectionId))
+              : store.persistPtyBinding(binding)
+            if (persisted === false) {
+              throw new Error(createTerminalSessionStateSaveFailureMessage())
             }
           } catch (err) {
             console.error('[pty] failed to persist PTY binding after spawn:', err)
