@@ -1129,7 +1129,7 @@ function WindowLabel({
   )
 }
 
-// Single-letter provider badge for the icon-only (narrow) status bar. Shared by
+// Compact provider badge for the icon-only (narrow) status bar. Shared by
 // the roster trigger and ProviderDetailsMenu so the dot's has-data condition
 // and markup can't drift between the two.
 function ProviderLetterBadge({ p }: { p: ProviderRateLimits }): React.JSX.Element {
@@ -1144,7 +1144,7 @@ function ProviderLetterBadge({ p }: { p: ProviderRateLimits }): React.JSX.Elemen
   )
 }
 
-function getProviderLetter(provider: ProviderRateLimits['provider']): string {
+export function getProviderLetter(provider: ProviderRateLimits['provider']): string {
   switch (provider) {
     case 'claude':
       return 'C'
@@ -1161,7 +1161,7 @@ function getProviderLetter(provider: ProviderRateLimits['provider']): string {
     case 'grok':
       return 'R'
     case 'kiro':
-      return 'K'
+      return 'KI'
     case 'codex':
       return 'X'
   }
