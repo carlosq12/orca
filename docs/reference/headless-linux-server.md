@@ -1,21 +1,88 @@
 # Headless Linux Server
 
-Use this guide when you want to run `orca serve` on a Linux machine without a
-desktop session, such as an Ubuntu VPS or a remote build box.
+Use this guide to run Orca on an Ubuntu VPS or remote build computer.
 
-`orca serve` starts the Orca runtime without opening the desktop window. On
-Linux, the packaged AppImage still needs the libraries that Electron expects at
-startup. Current Orca builds start Xvfb automatically for `orca serve` when no
-`DISPLAY` is set, but Xvfb must be installed first. A separate D-Bus session is
-not required. When `DISPLAY` is set, Orca uses that display instead of starting
-a competing Xvfb process.
+## Browserless Node server (release candidate)
+
+Install Node.js 24, then run:
+
+```bash
+npx @stablyai/orca@rc
+```
+
+This package contains the Orca runtime and web client, but not Electron or Chromium. It needs no
+desktop session, Xvfb, FUSE, or AppImage extraction. Browser panes, computer-use, emulators, and
+speech are unavailable on this host; workspaces, files, Git, terminals, agents, orchestration,
+pairing, and the web client remain available.
+
+At startup Orca uses a Tailscale IPv4 address when one is available. Otherwise it binds to
+localhost and, when started over SSH, prints a tunnel command using the actual selected port. It
+never changes Tailscale or firewall configuration.
+
+For automation, provide the listener and advertised address explicitly:
+
+```bash
+npx @stablyai/orca@rc serve \
+  --listen 100.64.1.20 \
+  --pairing-address 100.64.1.20 \
+  --port 6768 \
+  --json
+```
+
+`--listen` selects the local interface. `--pairing-address` selects the address embedded in access
+links. Supplying only `--pairing-address` is an explicit network-exposure choice and listens on all
+interfaces; use both flags when the server should be reachable only through one interface.
+
+The package stores state in `$XDG_STATE_HOME/orca` or `~/.local/state/orca`. Override it with
+`--data-dir` or `ORCA_SERVER_DATA_DIR`. Pairing identity and daemon terminals survive server
+restarts. Stop the foreground server with `Ctrl+C`.
+
+The package remains on the non-default `rc` tag while its platform matrix is collected. Stable
+onboarding will switch these commands to `@latest` only after that exact candidate is promoted.
+
+### Update the browserless Node server
+
+A connected Orca desktop client can update this server from the existing **Remote Orca Servers**
+update screen. The npm supervisor installs and preflights the client's exact Orca version, restarts
+only the host worker, and rolls back if the replacement does not become ready. The terminal daemon
+is separate, so live terminal PTYs survive the host restart and clients reconnect without pairing
+again.
+
+The local fallback is to stop and relaunch the foreground command:
+
+```bash
+# Ctrl+C, then during the release-candidate period:
+npx @stablyai/orca@rc
+
+# After stable promotion:
+npx @stablyai/orca@latest
+```
+
+`Ctrl+C` stops the supervisor and host worker, not daemon-owned terminals. The next launch reuses
+the server profile, pairing identity, selected immutable runtime, and terminal daemon. The initial
+npm release does not install a system service or rewrite a global npm installation.
+
+Most releases update remotely by replacing only the host worker. If an update changes the npm
+supervisor protocol, Orca rejects it before stopping the current host and asks for the local
+`Ctrl+C` plus `npx` relaunch above; this updates the foreground supervisor while retaining the same
+profile and daemon-owned terminals.
+
+For the package architecture, security policy, capability behavior, and validation topology, see
+the [npm server design](./npm-server-design.md).
+
+## Desktop/AppImage server (browser-capable)
+
+Use the AppImage path only when the remote host must provide Orca browser panes. `orca serve`
+starts the desktop runtime without opening its window, but Electron still needs Linux desktop
+libraries. Current builds start Xvfb automatically when no `DISPLAY` is set, but Xvfb must be
+installed first. A separate D-Bus session is not required.
 
 The supported deployment matrix covers Ubuntu 20.04, 22.04, and 24.04 and
 current Debian stable — anything with glibc 2.31 or newer (see
 [Linux glibc compatibility](./linux-glibc-compatibility.md)). Package names can
 differ on other Debian-derived releases.
 
-## Ubuntu and Debian prerequisites
+### Ubuntu and Debian prerequisites
 
 Install the AppImage runtime dependency and Xvfb:
 
@@ -81,15 +148,23 @@ proxy URL such as `https://orca.example.com/runtime` (`http(s)` is normalized
 to `ws(s)`). Wildcard addresses such as `*`, `0.0.0.0`, and `::` cannot be
 advertised.
 
-The command writes one ready block to stdout after the listener bind and
-pairing initialization complete:
+After listener bind and pairing initialization, supported interactive terminals
+render credential-bearing URLs as compact clickable actions:
 
 ```text
-Orca server ready
-Bound endpoint: ws://0.0.0.0:6768
-Advertised endpoint: ws://100.64.1.20:6768
-Pairing URL: orca://pair?code=...
+Orca server is ready
+
+Connect  (click for options, or Cmd/Ctrl-click)
+  Web browser   Open web client
+  Desktop app  Copy access link
+
+Server details
+  Listening on  ws://0.0.0.0:6768
+  Pairing uses  ws://100.64.1.20:6768
 ```
+
+Redirected output prints the full web client and pairing URLs. In Orca terminals, the desktop
+action copies the access link for use in whichever Orca client should connect.
 
 For supervisors, request the versioned single-line JSON contract:
 
@@ -316,12 +391,11 @@ If you later install the desktop CLI from Orca settings, use that CLI for normal
 shell workflows. Keep the AppImage path in systemd so service restarts do not
 depend on an interactive shell profile.
 
-## Upgrade
+## Upgrade the desktop/AppImage server
 
-`orca serve` never updates itself. In headless mode Orca wires up no auto-updater
-at all — the built-in updater only runs in the desktop GUI, and no paired mobile
-or web client can trigger it remotely. Upgrading is always a deliberate step:
-replace the AppImage and restart the service.
+This section applies to the Electron/AppImage path, not the browserless npm package above.
+An unsupervised AppImage `orca serve` cannot install itself remotely. Upgrading it is a deliberate
+step: replace the AppImage and restart the service.
 
 Two facts make this safe and predictable:
 
@@ -833,7 +907,7 @@ refuse to run there and print the command to run on the machine you want.
 - Clients cannot connect: make sure `--pairing-address` is an address reachable
   from the client, and make sure firewalls allow the selected `--port`.
 - Journal shows `Another Orca instance is already running for this userData
-  profile` and the unit exits `3`: another process already owns the profile, so
+profile` and the unit exits `3`: another process already owns the profile, so
   `RestartPreventExitStatus=3` leaves the unit `failed` on purpose. Find the
   owner with `systemctl status orca-serve` and `pgrep -af orca`. Stop it (or
   keep it and leave the unit down), then run
