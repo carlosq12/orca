@@ -400,6 +400,12 @@
       }
     },
     "lib": {
+      "added-project-group-assignment": {
+        "groupGone": "The group is no longer available",
+        "hostMismatch": "{{group}} is on a different host",
+        "moveFailed": "Could not add the project to {{group}}",
+        "stayedUngrouped": "{{project}} was added but stays outside the group."
+      },
       "agent": {
         "catalog": {
           "5dff448636": "OpenClaw",
@@ -4812,6 +4818,7 @@
           "609633a9e6": "Project actions for {{value0}}",
           "902115cdbe": "Delete group",
           "4d7b73658c": "Rename group",
+          "addProjectToGroup": "Add project",
           "79465e9034": "Group actions for {{value0}}",
           "bfbedc547b": "Worktrees",
           "45fbfe0335": "rename",

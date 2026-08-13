@@ -106,6 +106,10 @@ import { clampCombinedDiffFileTreeWidth } from '../../../../shared/combined-diff
 import { normalizeKagiSessionLink } from '../../../../shared/browser-url'
 import type { OrcaHookScriptKind } from '../../lib/orca-hook-trust'
 import {
+  readAddProjectTarget,
+  type AddProjectTarget
+} from '../../lib/added-project-group-assignment'
+import {
   isSettingsNavigationTarget,
   type SettingsNavigationTarget
 } from '@/lib/settings-navigation-types'
@@ -327,6 +331,14 @@ const VALID_JIRA_PRESETS = new Set<NonNullable<TaskResumeState['jiraPreset']>>([
   'reported',
   'all',
   'done'
+])
+
+// Why: the steps an Add Project flow can pass through; any other modal opening means the
+// flow ended, so the target must not survive into it.
+const ADD_PROJECT_TARGET_MODALS = new Set<UISlice['activeModal']>([
+  'add-repo',
+  'confirm-non-git-folder',
+  'confirm-add-project-from-folder'
 ])
 
 function resolvePaneKeyWorktreeIdFromTabs(state: AppState, paneKey: string): string | null {
@@ -791,6 +803,12 @@ export type UISlice = {
     | 'new-workspace-composer'
     | 'confirm-orca-yaml-hooks'
   modalData: Record<string, unknown>
+  /**
+   * Group the in-flight Add Project flow targets. Set from modal data, cleared on close and
+   * once an add consumes it, so an unrelated later add cannot inherit it.
+   */
+  addProjectTarget: AddProjectTarget | null
+  clearAddProjectTarget: () => void
   openModal: (modal: UISlice['activeModal'], data?: Record<string, unknown>) => void
   closeModal: () => void
   featureTipsSeenIds: FeatureTipId[]
@@ -1561,16 +1579,22 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
 
   activeModal: 'none',
   modalData: {},
+  addProjectTarget: null,
+  clearAddProjectTarget: () => set({ addProjectTarget: null }),
   openModal: (modal, data = {}) => {
     if (modal === 'add-repo' || modal === 'create-worktree') {
       get().recordFeatureInteraction?.('workspace-creation')
     }
     set({
       activeModal: modal,
-      modalData: data
+      modalData: data,
+      // Why: every open reassigns this. Steps of an add flow re-declare the target (a non-git
+      // path closes add-repo and opens the confirm dialog); anything else means the flow is
+      // over, and leaving the target set would arm it for an unrelated add.
+      addProjectTarget: ADD_PROJECT_TARGET_MODALS.has(modal) ? readAddProjectTarget(data) : null
     })
   },
-  closeModal: () => set({ activeModal: 'none', modalData: {} }),
+  closeModal: () => set({ activeModal: 'none', modalData: {}, addProjectTarget: null }),
   featureTipsSeenIds: [],
   markFeatureTipsSeen: (ids) =>
     set((s) => {

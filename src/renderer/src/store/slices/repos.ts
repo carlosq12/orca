@@ -69,6 +69,8 @@ import {
   getRepoHostIdentityForParts,
   repoMatchesHostIdentity
 } from './repo-host-identity'
+import { getProjectGroupHostId, getProjectGroupHostIdentity } from './project-group-host-identity'
+import { assignAddedProjectToTargetGroup } from '@/lib/added-project-group-assignment'
 import {
   assertRuntimeEnvironmentCapability,
   callRuntimeRpc,
@@ -1123,17 +1125,6 @@ function mergeProjectCompatibilityForHostRepoChange({
     repos: nextRepos,
     hostId
   })
-}
-
-function getProjectGroupHostId(group: Pick<ProjectGroup, 'connectionId' | 'executionHostId'>) {
-  if (group.executionHostId) {
-    return group.executionHostId
-  }
-  return group.connectionId ? toSshExecutionHostId(group.connectionId) : LOCAL_EXECUTION_HOST_ID
-}
-
-function getProjectGroupHostIdentity(group: ProjectGroup): string {
-  return JSON.stringify([getProjectGroupHostId(group), group.id])
 }
 
 function catalogOwnsHost(catalogHostId: string, rowHostId: string): boolean {
@@ -3154,9 +3145,11 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
           }
         }
         // Why: folder mode is a capability downgrade (no worktrees/SCM/PRs/checks), so confirm via dialog rather than silently falling back.
-        const { openModal } = get()
+        const { openModal, addProjectTarget } = get()
         openModal('confirm-non-git-folder', {
           folderPath: path,
+          // Why: openModal only keeps a target the opener re-declares, so carry it across the handoff.
+          ...(addProjectTarget ? { addProjectTarget } : {}),
           ...(target.kind === 'environment' ? { runtimeEnvironmentId: target.environmentId } : {})
         })
         return null
@@ -3199,6 +3192,9 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
         // Why: the cross-profile advisory applies to SSH-added projects too; the presence lookup already keys on connection/host.
         await warnIfProjectKnownInAnotherProfile(repo, get().activeOrcaProfileId)
       }
+      // Why: the project is already added; blocking this return on the group move would make
+      // every caller wait out moveProjectToGroup's 15s remote timeout on a slow host.
+      void assignAddedProjectToTargetGroup(get(), repo)
       return repo
     } catch (err) {
       console.error('Failed to add project:', err)

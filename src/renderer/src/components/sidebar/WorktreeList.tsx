@@ -228,6 +228,7 @@ import {
   getWorktreeLineageDropTargetId
 } from './worktree-lineage-drag-drop'
 import { resolveProjectGroupHeaderColor } from './project-header-color'
+import { getProjectGroupHostId } from '@/store/slices/project-group-host-identity'
 import {
   REPO_HEADER_ACTION_BUTTON_CLASS,
   REPO_HEADER_ACTION_REVEAL_CLASS
@@ -679,6 +680,7 @@ type VirtualizedWorktreeViewportProps = {
   handleRemoveProjectFromGroup: (repo: Repo) => void
   handleRenameProjectGroup: (groupId: string, currentName: string) => void
   handleDeleteProjectGroup: (groupId: string, groupName: string) => void
+  handleAddProjectToGroup: (group: ProjectGroup) => void
   handleCreateFolderWorkspace: (projectGroup: ProjectGroup) => void
   activeModal: string
   pendingRevealWorktree: PendingSidebarWorktreeReveal | null
@@ -1346,6 +1348,7 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
   handleRemoveProjectFromGroup,
   handleRenameProjectGroup,
   handleDeleteProjectGroup,
+  handleAddProjectToGroup,
   handleCreateFolderWorkspace,
   activeModal,
   pendingRevealWorktree,
@@ -4475,6 +4478,20 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
                           >
                             <DropdownMenuItem
                               onSelect={() => {
+                                const group = row.projectGroup
+                                if (group && 'parentPath' in group) {
+                                  handleAddProjectToGroup(group)
+                                }
+                              }}
+                            >
+                              {translate(
+                                'auto.components.sidebar.WorktreeList.addProjectToGroup',
+                                'Add project'
+                              )}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onSelect={() => {
                                 if (row.projectGroup?.id) {
                                   handleRenameProjectGroup(row.projectGroup.id, row.label)
                                 }
@@ -6279,6 +6296,17 @@ const WorktreeList = React.memo(function WorktreeList({
     setProjectGroupNameDialog({ type: 'rename', groupId, currentName })
   }, [])
 
+  const handleAddProjectToGroup = useCallback(
+    (group: ProjectGroup) => {
+      openModal('add-repo', {
+        // Why: group ids repeat across hosts, so the target has to name the host too — taken
+        // from the row's own group rather than an id lookup that could match another host's.
+        addProjectTarget: { groupId: group.id, hostId: getProjectGroupHostId(group) }
+      })
+    },
+    [openModal]
+  )
+
   const handleSubmitProjectGroupName = useCallback(
     async (name: string) => {
       if (!projectGroupNameDialog) {
@@ -6877,6 +6905,7 @@ const WorktreeList = React.memo(function WorktreeList({
         handleRemoveProjectFromGroup={handleRemoveProjectFromGroup}
         handleRenameProjectGroup={handleRenameProjectGroup}
         handleDeleteProjectGroup={handleDeleteProjectGroup}
+        handleAddProjectToGroup={handleAddProjectToGroup}
         handleCreateFolderWorkspace={handleCreateFolderWorkspace}
         activeModal={activeModal}
         pendingRevealWorktree={pendingRevealWorktree}
