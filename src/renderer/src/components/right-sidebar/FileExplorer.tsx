@@ -17,6 +17,7 @@ import { FileExplorerBackgroundMenu } from './FileExplorerBackgroundMenu'
 import { FileExplorerNameFilter } from './FileExplorerNameFilter'
 import { FileExplorerQueryStrip } from './FileExplorerQueryStrip'
 import { FileExplorerToolbar } from './FileExplorerToolbar'
+import { openFileInDefaultApp, shouldShowOpenInDefaultAppAction } from './FileExplorerRow'
 import { SearchFilters } from './SearchFilters'
 import { SearchQueryRow } from './SearchQueryRow'
 import { SearchResultsPane } from './SearchResultsPane'
@@ -57,6 +58,7 @@ import { CLOSE_ALL_CONTEXT_MENUS_EVENT } from '@/components/tab-bar/SortableTab'
 import type { RightSidebarExplorerView } from '../../../../shared/types'
 import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner'
 import { createNewTerminalTab } from '@/components/terminal/terminal-tab-create'
+import { isLocalPathOpenBlocked, showLocalPathOpenBlockedToast } from '@/lib/local-path-open-guard'
 
 function FileExplorerFiles(): React.JSX.Element {
   const explorerView = useAppStore((s) => s.rightSidebarExplorerView)
@@ -528,6 +530,30 @@ function FileExplorerFiles(): React.JSX.Element {
     },
     [cancelPendingDirToggle, startRename]
   )
+  const handleOpenInDefaultApp = useCallback(
+    (node: TreeNode): boolean => {
+      if (
+        !shouldShowOpenInDefaultAppAction(
+          node,
+          activeRepo?.connectionId ?? null,
+          runtimeDownloadContext
+        )
+      ) {
+        return false
+      }
+      if (
+        isLocalPathOpenBlocked(useAppStore.getState().settings, {
+          connectionId: activeRepo?.connectionId ?? null
+        })
+      ) {
+        showLocalPathOpenBlockedToast()
+        return false
+      }
+      void openFileInDefaultApp(node)
+      return true
+    },
+    [activeRepo?.connectionId, runtimeDownloadContext]
+  )
   const scrollToIndex = useCallback(
     (index: number) => {
       virtualizer.scrollToIndex(index, { align: 'auto' })
@@ -547,6 +573,7 @@ function FileExplorerFiles(): React.JSX.Element {
     moveSelection,
     toggleDir: hasNameFilter ? handleToggleNameFilterDir : toggleDir,
     startRename: handleStartRename,
+    openInDefaultApp: handleOpenInDefaultApp,
     requestDelete,
     requestDeleteAll,
     scrollToIndex,
