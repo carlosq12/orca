@@ -40,9 +40,6 @@ export class RoomParticipantMembership {
     connection: RoomParticipantConnection
   }): Promise<RoomParticipant> {
     const room = this.db.core.get(input.roomId)
-    if (room.archivedAt) {
-      throw new Error('room_archived')
-    }
     if (room.worktreeId && room.worktreeId !== input.connection.worktreeId) {
       throw new Error('room_worktree_mismatch')
     }
@@ -80,9 +77,6 @@ export class RoomParticipantMembership {
 
   async remove(id: string): Promise<void> {
     const participant = this.db.participants.get(id)
-    if (this.db.core.get(participant.roomId).archivedAt) {
-      throw new Error('room_archived')
-    }
     const binding = roomParticipantHarnessBinding(participant)
     if (participant.agent && binding) {
       await this.adapters[participant.agent].stop(binding)

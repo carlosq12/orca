@@ -23,6 +23,7 @@ import type {
 } from '../../../shared/runtime-types'
 import type { NativeChatTranscriptSubscription } from '../../native-chat/transcript-watch'
 import type { RoomHarnessLifecycleEvent } from './harness-lifecycle'
+import type { RoomDeletionManifest } from './database'
 
 export type RoomHarnessBinding = {
   worktreeId: string
@@ -83,6 +84,7 @@ export type RoomHarnessRuntime = {
     terminalHandle: string,
     attachment: Pick<RoomAttachment, 'id' | 'fileName' | 'localPath'>
   ): Promise<string>
+  cleanupDeletedRoomResources?(manifest: RoomDeletionManifest): Promise<void>
 }
 
 export type RoomHarnessReadResult =

@@ -51,7 +51,6 @@ export type Room = {
   loopLimit: number
   createdAt: number
   updatedAt: number
-  archivedAt: number | null
 }
 export type RoomRole = {
   id: string
@@ -196,6 +195,6 @@ export type RoomEvent =
   | { type: 'activity.cleared'; participantId: string }
   | { type: 'pin.updated'; pin: RoomPin | null; messageId: string }
   | { type: 'unread.updated'; unread: RoomUnread }
-  | { type: 'end' }
+  | { type: 'end'; reason?: 'deleted' }
 
 export { EMPTY_ROOM_CONTEXT } from './room-context'

@@ -18,12 +18,11 @@ export const ROOM_CORE_METHODS: readonly RpcAnyMethod[] = [
     name: 'rooms.list',
     params: z
       .object({
-        projectId: z.string().trim().min(1).max(512),
-        includeArchived: z.boolean().optional()
+        projectId: z.string().trim().min(1).max(512)
       })
       .strict(),
     handler: async (params, { runtime }) => ({
-      rooms: runtime.getRoomService().listRooms(params.projectId, params.includeArchived)
+      rooms: runtime.getRoomService().listRooms(params.projectId)
     })
   }),
   defineMethod({
@@ -58,12 +57,23 @@ export const ROOM_CORE_METHODS: readonly RpcAnyMethod[] = [
     params: RoomSubscription,
     handler: async (params, { runtime, connectionId }, emit) => {
       const key = `rooms:${connectionId ?? 'local'}:${params.subscriptionId}`
-      const unsubscribe = runtime.getRoomService().subscribe(params.roomId, params.readerKey, emit)
+      let deleted = false
+      const unsubscribe = runtime
+        .getRoomService()
+        .subscribe(params.roomId, params.readerKey, (event) => {
+          emit(event)
+          if (event.type === 'end' && event.reason === 'deleted') {
+            deleted = true
+            queueMicrotask(() => runtime.cleanupSubscription(key))
+          }
+        })
       runtime.registerSubscriptionCleanup(
         key,
         () => {
           unsubscribe()
-          emit({ type: 'end' })
+          if (!deleted) {
+            emit({ type: 'end' })
+          }
         },
         connectionId
       )

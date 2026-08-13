@@ -24,10 +24,7 @@ export class RoomMessageController {
     if (!input.body.trim() && (input.attachmentUploadIds?.length ?? 0) === 0) {
       throw new Error('room_message_empty')
     }
-    const room = this.db.core.get(input.roomId)
-    if (room.archivedAt) {
-      throw new Error('room_archived')
-    }
+    this.db.core.get(input.roomId)
     if (input.replyToId) {
       const reply = this.db.messages.get(input.replyToId)
       if (reply.roomId !== input.roomId || reply.deletedAt) {
@@ -74,9 +71,6 @@ export class RoomMessageController {
 
   update(id: string, senderIdentity: string, body: string): RoomMessage {
     const current = this.db.messages.get(id)
-    if (this.db.core.get(current.roomId).archivedAt) {
-      throw new Error('room_archived')
-    }
     this.assertUserOwner(current, senderIdentity)
     const message = this.db.messages.update(id, body)
     this.emit(message.roomId, { type: 'message.updated', message })
@@ -85,9 +79,6 @@ export class RoomMessageController {
 
   async delete(id: string, senderIdentity: string): Promise<void> {
     const current = this.db.messages.get(id)
-    if (this.db.core.get(current.roomId).archivedAt) {
-      throw new Error('room_archived')
-    }
     this.assertUserOwner(current, senderIdentity)
     const paths = this.db.messages.delete([id])
     await this.attachments.remove(paths)

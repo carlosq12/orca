@@ -85,36 +85,6 @@ export class RoomDeliveryStore {
     }
   }
 
-  deferRoom(roomId: string): RoomDelivery[] {
-    const ids = this.roomDeliveryIds(roomId, false)
-    if (ids.length === 0) {
-      return []
-    }
-    const placeholders = ids.map(() => '?').join(', ')
-    this.db
-      .prepare(
-        `UPDATE room_deliveries SET state = 'failed', error = 'room_archived',
-         next_attempt_at = ? WHERE id IN (${placeholders})`
-      )
-      .run(Number.MAX_SAFE_INTEGER, ...ids)
-    return ids.map((id) => this.get(id))
-  }
-
-  resumeRoom(roomId: string, now = Date.now()): RoomDelivery[] {
-    const ids = this.roomDeliveryIds(roomId, true)
-    if (ids.length === 0) {
-      return []
-    }
-    const placeholders = ids.map(() => '?').join(', ')
-    this.db
-      .prepare(
-        `UPDATE room_deliveries SET state = 'pending', error = NULL, next_attempt_at = ?
-         WHERE id IN (${placeholders})`
-      )
-      .run(now, ...ids)
-    return ids.map((id) => this.get(id))
-  }
-
   retry(id: string, now = Date.now()): RoomDelivery {
     this.db
       .prepare(
@@ -222,21 +192,6 @@ export class RoomDeliveryStore {
       throw new Error('room_delivery_not_found')
     }
     return deliveryFromRow(row)
-  }
-
-  private roomDeliveryIds(roomId: string, archivedOnly: boolean): string[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT d.id FROM room_deliveries d
-           JOIN room_messages m ON m.id = d.message_id
-           WHERE m.room_id = ? AND (
-             (? = 1 AND d.state = 'failed' AND d.error = 'room_archived') OR
-             (? = 0 AND d.state IN ('pending', 'failed', 'delivering'))
-           )`
-        )
-        .all(roomId, archivedOnly ? 1 : 0, archivedOnly ? 1 : 0) as RoomRow[]
-    ).map((row) => String(row.id))
   }
 
   private finish(

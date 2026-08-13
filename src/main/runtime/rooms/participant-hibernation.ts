@@ -12,6 +12,7 @@ export async function hibernateIdleRoomParticipants(args: {
   db: RoomDatabase
   adapters: Record<RoomHarnessAgent, RoomHarnessAdapter>
   restoring: ReadonlyMap<string, Promise<RoomParticipant>>
+  blockedRooms: ReadonlySet<string>
   emit: (roomId: string, event: RoomEvent) => void
   hideRendererStatus?: (paneKey: string) => void
   now: number
@@ -19,6 +20,9 @@ export async function hibernateIdleRoomParticipants(args: {
   for (const participant of args.db.participants.listIdleAgents(
     args.now - ROOM_AGENT_IDLE_SLEEP_MS
   )) {
+    if (args.blockedRooms.has(participant.roomId)) {
+      continue
+    }
     const adapter = participant.agent ? args.adapters[participant.agent] : null
     const binding = roomParticipantHarnessBinding(participant)
     if (!adapter || !binding || args.restoring.has(participant.id)) {

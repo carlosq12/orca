@@ -87,6 +87,13 @@ export class RoomTranscriptBridge {
     this.activeDeliveries.delete(participantId)
   }
 
+  forgetParticipants(participantIds: readonly string[]): void {
+    for (const participantId of participantIds) {
+      this.disposeParticipant(participantId)
+      this.generations.delete(participantId)
+    }
+  }
+
   dispose(): void {
     for (const watcher of this.watchers.values()) {
       watcher.unsubscribe()

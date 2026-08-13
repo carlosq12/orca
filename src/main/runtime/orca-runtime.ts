@@ -126,6 +126,7 @@ import { resolveWorktreeCreateBase } from '../worktree-create-base'
 import { resolveWorktreeAddBaseRef } from '../../shared/worktree/base-ref'
 import { OrchestrationDb } from './orchestration/db'
 import { RoomService } from './rooms/service'
+import type { RoomDeletionManifest } from './rooms/database'
 import {
   ROOM_HARNESS_AGENTS,
   type RoomAttachableAgent,
@@ -4112,6 +4113,7 @@ export class OrcaRuntimeService {
     await provider.createDir(directory)
     try {
       await provider.stat(filePath)
+      this._roomService?.recordAttachmentDrop(attachment.id, pty.connectionId, filePath)
       return filePath
     } catch (error) {
       if (!isENOENT(error)) {
@@ -4124,10 +4126,12 @@ export class OrcaRuntimeService {
     const upload = await provider.openFileUploadSession()
     try {
       await upload.uploadFile(attachment.localPath, filePath, { exclusive: true })
+      this._roomService?.recordAttachmentDrop(attachment.id, pty.connectionId, filePath)
       return filePath
     } catch (error) {
       try {
         await provider.stat(filePath)
+        this._roomService?.recordAttachmentDrop(attachment.id, pty.connectionId, filePath)
         return filePath
       } catch {
         throw error
@@ -4135,6 +4139,24 @@ export class OrcaRuntimeService {
     } finally {
       upload.close()
     }
+  }
+
+  async cleanupDeletedRoomResources(manifest: RoomDeletionManifest): Promise<void> {
+    await Promise.all(
+      manifest.drops.map(async ({ connectionId, remotePath }) => {
+        const provider = getSshFilesystemProvider(connectionId)
+        if (!provider) {
+          throw new Error('room_attachment_remote_unavailable')
+        }
+        try {
+          await provider.deletePath(remotePath)
+        } catch (error) {
+          if (!isENOENT(error)) {
+            throw error
+          }
+        }
+      })
+    )
   }
 
   closeRoomService(): void {

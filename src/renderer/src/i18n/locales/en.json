@@ -15729,8 +15729,7 @@
       "label": "Rooms",
       "newRoom": "New room",
       "roomActions": "Room actions",
-      "restoreRoom": "Restore room",
-      "archiveRoom": "Archive room",
+      "deleteRoom": "Delete room",
       "roomName": "Room name",
       "channelName": "Channel name",
       "channels": "Channels",
@@ -15755,7 +15754,6 @@
     "common": {
       "select": "Select…",
       "room": "Room",
-      "archivedSuffix": " (archived)",
       "settings": "Settings",
       "add": "Add",
       "send": "Send",
@@ -15769,7 +15767,6 @@
       "description": "Description",
       "name": "Name",
       "back": "Back",
-      "archived": "Archived",
       "loading": "Loading…",
       "saving": "Saving…"
     },
@@ -15782,6 +15779,12 @@
       "imported": "Room archive imported",
       "export": "Export archive",
       "import": "Import archive"
+    },
+    "delete": {
+      "title": "Delete “{{name}}”?",
+      "description": "The room, messages, participants, attachments, and delivery state will be deleted. Participant chat sessions will remain in Agent Session History.",
+      "deleting": "Deleting room…",
+      "deleted": "Room deleted"
     },
     "composer": {
       "noPausedLoop": "No paused agent loop in the room",
@@ -15919,8 +15922,7 @@
       "empty": "No rooms yet",
       "emptyDescription": "Create a room for {{name}}.",
       "defaultRoomName": "Research room",
-      "create": "Create room",
-      "archived": "This room is archived. Restore it from the room menu to continue."
+      "create": "Create room"
     },
     "selector": {
       "title": "Choose a room",

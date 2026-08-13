@@ -445,7 +445,7 @@ describe('RoomDatabase', () => {
     expect(renamed.providerSession?.id).toBe('provider-stable')
   })
 
-  it('rejects cross-room roles and parks archived room deliveries durably', () => {
+  it('rejects cross-room roles and duplicate live panes', () => {
     const database = memory()
     const first = createRoom(database)
     const second = database.createRoom({ projectId: 'project-1', name: 'Second' })
@@ -479,29 +479,97 @@ describe('RoomDatabase', () => {
     expect(database.providerMessages.hasObservedSession(agent.id, 'session-1')).toBe(true)
     database.providerMessages.resetStream(agent.id)
     expect(database.providerMessages.hasObservedSession(agent.id, 'session-1')).toBe(true)
-    database.providerMessages.observeSnapshot(agent.id, 'session-1', ['old', 'archived'])
+  })
 
-    const delivery = database.messages.create({
-      roomId: first.room.id,
-      senderId: first.participants[0].id,
-      senderIdentity: first.participants[0].identity,
-      actorKind: 'user',
-      body: '@claude review',
-      mentions: ['claude']
-    }).deliveries[0]!
-    expect(database.messages.deliveries.claim(delivery.id)?.state).toBe('delivering')
-    database.core.update(first.room.id, { archived: true })
-    expect(database.messages.deliveries.deferRoom(first.room.id)).toMatchObject([
-      { id: delivery.id, state: 'failed', error: 'room_archived' }
-    ])
-    expect(database.messages.deliveries.complete(delivery.id, 'delivered', null)).toMatchObject({
-      id: delivery.id,
-      state: 'failed',
-      error: 'room_archived'
+  it('deletes the complete room graph without touching another room', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'orca-room-delete-'))
+    directories.push(directory)
+    const path = join(directory, 'rooms.db')
+    const database = new RoomDatabase(path)
+    databases.push(database)
+    const deleted = createRoom(database)
+    const kept = database.createRoom({ projectId: 'project-1', name: 'Kept' })
+    const agent = database.participants.add({
+      roomId: deleted.room.id,
+      identity: 'codex',
+      displayName: 'Codex',
+      agent: 'codex',
+      providerSession: { key: 'session_id', id: 'session-1' }
     })
-    database.core.update(first.room.id, { archived: false })
-    expect(database.messages.deliveries.resumeRoom(first.room.id, 1)).toMatchObject([
-      { id: delivery.id, state: 'pending', error: null, nextAttemptAt: 1 }
-    ])
+    const created = database.messages.create({
+      roomId: deleted.room.id,
+      senderId: deleted.participants[0].id,
+      senderIdentity: deleted.participants[0].identity,
+      actorKind: 'user',
+      body: '@codex review',
+      mentions: ['codex'],
+      attachments: [
+        {
+          id: crypto.randomUUID(),
+          fileName: 'evidence.txt',
+          mimeType: 'text/plain',
+          byteSize: 1,
+          localPath: join(directory, 'evidence.txt'),
+          createdAt: 1
+        }
+      ]
+    })
+    const attachment = created.message.attachments[0]
+    database.recordAttachmentDrop(attachment.id, 'ssh-1', '/repo/.orca/drops/evidence.txt')
+    database.messages.markRead(deleted.room.id, 'user', created.message.sequence)
+    database.pins.set({
+      roomId: deleted.room.id,
+      messageId: created.message.id,
+      status: 'todo',
+      createdBy: 'egor'
+    })
+    database.providerMessages.observeSnapshot(agent.id, 'session-1', ['provider-message'])
+    database.activities.upsert({
+      participantId: agent.id,
+      identity: agent.identity,
+      state: 'working',
+      kind: 'command',
+      detail: 'git status',
+      messages: [],
+      startedAt: 1,
+      updatedAt: 1,
+      anchorSequence: created.message.sequence
+    })
+    database.deliveryConfiguration.commit(agent.id, {
+      providerSessionKey: 'session_id',
+      providerSessionId: 'session-1',
+      description: '',
+      roleRevision: ''
+    })
+
+    database.deleteRoom({
+      roomId: deleted.room.id,
+      attachmentPaths: [attachment.localPath],
+      pendingUploadIds: [],
+      drops: database.listAttachmentDrops(deleted.room.id)
+    })
+
+    const raw = new SyncDatabase(path)
+    const emptyQueries = [
+      ['rooms', 'id', deleted.room.id],
+      ['room_roles', 'room_id', deleted.room.id],
+      ['room_participants', 'room_id', deleted.room.id],
+      ['room_messages', 'room_id', deleted.room.id],
+      ['room_reads', 'room_id', deleted.room.id],
+      ['room_pins', 'room_id', deleted.room.id],
+      ['room_attachment_drops', 'room_id', deleted.room.id],
+      ['room_attachments', 'message_id', created.message.id],
+      ['room_message_mentions', 'message_id', created.message.id],
+      ['room_deliveries', 'message_id', created.message.id],
+      ['room_provider_streams', 'participant_id', agent.id],
+      ['room_provider_messages', 'participant_id', agent.id],
+      ['room_agent_activity', 'participant_id', agent.id],
+      ['room_delivery_configuration', 'participant_id', agent.id]
+    ] as const
+    for (const [table, column, value] of emptyQueries) {
+      expect(raw.prepare(`SELECT 1 FROM ${table} WHERE ${column} = ?`).get(value)).toBeUndefined()
+    }
+    expect(raw.prepare('SELECT 1 FROM rooms WHERE id = ?').get(kept.room.id)).toBeDefined()
+    raw.close()
   })
 })

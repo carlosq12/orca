@@ -220,6 +220,7 @@ export default function TabGroupPanel({
           <div className="absolute inset-0 flex min-h-0 min-w-0">
             <Suspense fallback={null}>
               <RoomsPage
+                key={activeTab.entityId}
                 roomId={activeTab.entityId}
                 inspectorTarget={isFocused ? roomInspectorTarget : null}
               />

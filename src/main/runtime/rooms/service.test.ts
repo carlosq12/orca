@@ -42,7 +42,7 @@ function runtime(): RoomHarnessRuntime {
   }
 }
 
-describe('RoomService archive lifecycle', () => {
+describe('RoomService lifecycle', () => {
   it('removes a newly launched hidden participant from renderer recovery state', async () => {
     const harness = runtime()
     harness.createAgentSession = vi.fn(async () => ({
