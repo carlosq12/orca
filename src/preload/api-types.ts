@@ -3228,6 +3228,7 @@ export type PreloadApi = {
         focus?: boolean
         presentation?: RuntimeTerminalPresentation
         surfaceOwner?: false
+        afterTabId?: string
         tabId?: string
         leafId?: string
         splitFromLeafId?: string
