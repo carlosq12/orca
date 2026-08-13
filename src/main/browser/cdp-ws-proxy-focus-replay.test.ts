@@ -9,8 +9,36 @@ import {
   type MockWebContents
 } from './cdp-ws-proxy-test-harness'
 
+const electronMock = vi.hoisted(() => {
+  const focusReplyListeners = new Set<(...args: unknown[]) => void>()
+  return {
+    replyFocusBorrow: (borrowId: number, focused: boolean): void => {
+      for (const listener of focusReplyListeners) {
+        listener({}, { borrowId, focused })
+      }
+    },
+    ipcMain: {
+      on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+        if (channel === 'browser:agentInputFocusReply') {
+          focusReplyListeners.add(listener)
+        }
+      }),
+      removeListener: vi.fn((_channel: string, listener: (...args: unknown[]) => void) => {
+        focusReplyListeners.delete(listener)
+      })
+    }
+  }
+})
+
 vi.mock('electron', () => ({
-  webContents: { fromId: vi.fn() }
+  webContents: { fromId: vi.fn() },
+  // Why: input forwarding borrows native focus and hands it back, so it asks the
+  // window layer who held focus. No window in tests means nothing to restore.
+  BrowserWindow: {
+    getFocusedWindow: vi.fn(() => null),
+    fromWebContents: vi.fn(() => null)
+  },
+  ipcMain: electronMock.ipcMain
 }))
 
 // Why: the proxy focuses the guest webContents natively before Input.insertText,
@@ -22,7 +50,15 @@ describe('CdpWsProxy DOM.focus replay', () => {
   let endpoint: string
 
   beforeEach(async () => {
-    mock = createMockWebContents()
+    // Why: stand in for a mounted pane that grants every borrow, so input tests exercise
+    // the granted path instead of falling through the no-answer timeout.
+    mock = createMockWebContents({
+      onAgentInput: ({ phase, borrowId }) => {
+        if (phase === 'begin') {
+          electronMock.replyFocusBorrow(borrowId, true)
+        }
+      }
+    })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     proxy = new CdpWsProxy(mock.webContents as any)
     endpoint = await proxy.start()
@@ -49,7 +85,10 @@ describe('CdpWsProxy DOM.focus replay', () => {
     expect(focusResponse.id).toBe(14)
     expect(insertResponse.id).toBe(15)
     expect(insertResponse.result).toEqual({})
-    expect(mock.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
     expect(getSendCommandCalls(mock)).toEqual([
       ['Page.enable', {}],
       ['Page.addScriptToEvaluateOnNewDocument', expect.any(Object)],
@@ -109,7 +148,10 @@ describe('CdpWsProxy DOM.focus replay', () => {
 
     expect(insertResponse.id).toBe(20)
     expect(insertResponse.result).toEqual({})
-    expect(mock.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
     expect(getSendCommandCalls(mock)).toEqual([
       ['Page.enable', {}],
       ['Page.addScriptToEvaluateOnNewDocument', expect.any(Object)],
@@ -152,7 +194,10 @@ describe('CdpWsProxy DOM.focus replay', () => {
     })
     expect(insertResponse.id).toBe(22)
     expect(insertResponse.result).toEqual({})
-    expect(mock.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
     expect(getSendCommandCalls(mock)).toEqual([
       ['Page.enable', {}],
       ['Page.addScriptToEvaluateOnNewDocument', expect.any(Object)],
@@ -194,7 +239,10 @@ describe('CdpWsProxy DOM.focus replay', () => {
       id: 24,
       error: { code: -32000, message: 'Focus target went stale' }
     })
-    expect(mock.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
     expect(getSendCommandCalls(mock)).toEqual([
       ['Page.enable', {}],
       ['Page.addScriptToEvaluateOnNewDocument', expect.any(Object)],
@@ -269,7 +317,7 @@ describe('CdpWsProxy DOM.focus replay', () => {
     expect(insertResponse.result).toEqual({})
     // Why: both Page.bringToFront and Input.insertText natively call focus(),
     // independent of the (now-cleared) DOM.focus replay.
-    expect(mock.webContents.focus).toHaveBeenCalledTimes(2)
+    expect(mock.webContents.focus).toHaveBeenCalledTimes(1)
     expect(getSendCommandMethods(mock)).toEqual([
       'Page.enable',
       'Page.addScriptToEvaluateOnNewDocument',
@@ -390,5 +438,48 @@ describe('CdpWsProxy DOM.focus replay', () => {
     await new Promise((r) => setTimeout(r, 20))
 
     expect(getSendCommandMethods(mock)).not.toContain('Input.insertText')
+  })
+
+  // Why: ending the borrow on queueing would hand focus back before Chromium
+  // processed the insert.
+  it('does not end the focus borrow before Input.insertText resolves', async () => {
+    let resolveInsert: ((value: Record<string, unknown>) => void) | undefined
+    const insertInFlight = new Promise<Record<string, unknown>>((resolve) => {
+      resolveInsert = resolve
+    })
+    mock.webContents.debugger.sendCommand.mockImplementation(async (...args: unknown[]) => {
+      const [method] = args as [string]
+      if (method === 'Input.insertText') {
+        return insertInFlight
+      }
+      return {}
+    })
+
+    const client = await connect(endpoint)
+    const pending = sendAndReceive(client, {
+      id: 40,
+      method: 'Input.insertText',
+      params: { text: 'slow insert' }
+    })
+
+    await vi.waitFor(() => {
+      expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+        'ui:browserAgentInput',
+        expect.objectContaining({ phase: 'begin' })
+      )
+    })
+    expect(mock.webContents.hostWebContents.send).not.toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'end' })
+    )
+
+    resolveInsert?.({})
+    await pending
+
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'end' })
+    )
+    client.close()
   })
 })

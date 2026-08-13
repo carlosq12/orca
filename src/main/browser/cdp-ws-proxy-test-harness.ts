@@ -21,11 +21,22 @@ type MockDebugger = {
 // Why: annotate the return explicitly so the exported inferred type stays nameable under
 // composite declaration emit — otherwise the vi.fn() mocks leak @vitest/spy's Procedure
 // and tsgo reports TS2883.
+export type AgentInputDetail = {
+  phase: 'begin' | 'end'
+  guestId: number
+  borrowId: number
+}
+
 export type MockWebContents = {
   webContents: {
     debugger: MockDebugger
     isDestroyed: () => boolean
+    id: number
     focus: Mock<() => void>
+    hostWebContents: {
+      isDestroyed: Mock<() => boolean>
+      send: Mock<(channel: string, detail: AgentInputDetail) => void>
+    }
     printToPDF: Mock<() => Promise<Buffer>>
     reload: Mock<() => void>
     reloadIgnoringCache: Mock<() => void>
@@ -37,7 +48,10 @@ export type MockWebContents = {
   emit: (event: string, ...args: unknown[]) => void
 }
 
-export function createMockWebContents(): MockWebContents {
+export function createMockWebContents(options?: {
+  /** Stands in for the host renderer answering a focus borrow. */
+  onAgentInput?: (detail: AgentInputDetail) => void
+}): MockWebContents {
   const listeners = new Map<string, DebuggerListener[]>()
   let debuggerAttached = false
   let destroyed = false
@@ -71,7 +85,15 @@ export function createMockWebContents(): MockWebContents {
     webContents: {
       debugger: debuggerObj,
       isDestroyed: () => destroyed,
+      id: 1,
       focus: vi.fn(),
+      // Why: the proxy lends DOM focus to the guest by messaging its host renderer.
+      hostWebContents: {
+        isDestroyed: vi.fn(() => false),
+        send: vi.fn((_channel: string, detail: AgentInputDetail) => {
+          options?.onAgentInput?.(detail)
+        })
+      },
       printToPDF: vi.fn(async () => Buffer.from('%PDF-test')),
       reload: vi.fn(),
       reloadIgnoringCache: vi.fn(),

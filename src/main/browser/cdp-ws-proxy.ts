@@ -1,13 +1,21 @@
 /* eslint-disable max-lines -- Why: this proxy owns HTTP discovery, websocket client lifecycle, and CDP debugger forwarding together. */
 import { WebSocketServer, WebSocket } from 'ws'
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
-import type { WebContents } from 'electron'
+import { ipcMain, type WebContents } from 'electron'
 import { captureScreenshot } from './cdp-screenshot'
 import { buildPrintToPdfOptions, CdpPdfStreamStore } from './cdp-print-to-pdf'
 import { ANTI_DETECTION_SCRIPT } from './anti-detection'
 import { acquireElectronDebugger, type ElectronDebuggerLease } from './electron-debugger-lease'
 
 const LIFECYCLE_PRIMING_TIMEOUT_MS = 1_000
+// Why: a mounted pane answers within a frame, so this is slack for a busy renderer
+// rather than an expected wait — silence past it means no pane is holding the guest.
+// Generous because overrunning it fails the command; the granted path never waits.
+const FOCUS_ACK_TIMEOUT_MS = 250
+
+// Why: borrows are matched by id across every proxy instance, so the counter cannot
+// live on one of them.
+let nextFocusBorrowId = 0
 
 export class CdpWsProxy {
   // Why: holds each session's last DOM.focus params to replay right before the next
@@ -33,6 +41,8 @@ export class CdpWsProxy {
   private nextClientSessionOrdinal = 0
   private nextClientBrowserSessionOrdinal = 0
   private readonly pdfStreams = new CdpPdfStreamStore()
+  private readonly pendingFocusBorrows = new Map<number, (focused: boolean) => void>()
+  private focusReplyHandler: ((...args: unknown[]) => void) | null = null
 
   constructor(private readonly webContents: WebContents) {}
 
@@ -96,6 +106,13 @@ export class CdpWsProxy {
   async stop(): Promise<void> {
     this.detachDebugger()
     this.closeClient()
+    if (this.focusReplyHandler) {
+      ipcMain.removeListener('browser:agentInputFocusReply', this.focusReplyHandler)
+      this.focusReplyHandler = null
+    }
+    // Why: any borrow still in flight is settled by its own timeout, so dropping the
+    // entries here only stops late replies from resolving a stopped proxy.
+    this.pendingFocusBorrows.clear()
     if (this.wss) {
       this.wss.close()
       this.wss = null
@@ -397,8 +414,38 @@ export class CdpWsProxy {
     // every eval steals the user's foreground window while background automation
     // is running.
     if (msg.method === 'Input.insertText' && !this.webContents.isDestroyed()) {
-      this.webContents.focus()
-      void this.forwardInsertText(client, clientId, msg.params ?? {}, effectiveSessionId)
+      void this.withBorrowedFocus(
+        () => this.forwardInsertText(client, clientId, msg.params ?? {}, effectiveSessionId),
+        true
+      ).catch((err: Error) => {
+        // Why: forwardInsertText answers its own failures, so only a refused focus
+        // borrow reaches here — and it must still answer, or the client hangs.
+        this.sendError(clientId, err.message, client)
+      })
+      return
+    }
+    // Why: key events need the same native focus as insertText, and mouse presses
+    // take it on their own. Both went out unguarded before, so agent input either
+    // leaked into the user's window or left focus parked on the browser pane.
+    if (msg.method === 'Input.dispatchKeyEvent' && !this.webContents.isDestroyed()) {
+      this.forwardInputCommand(client, clientId, msg.method, msg.params ?? {}, msg.sessionId, true)
+      return
+    }
+    if (msg.method === 'Input.dispatchMouseEvent' && !this.webContents.isDestroyed()) {
+      // Why: only the press moves focus onto the guest, so only it needs the
+      // borrow/return pair. Releases, moves and wheels never take focus — borrowing
+      // for them would add a frame of latency to every click and, worse, create the
+      // very focus hop this guards against.
+      const mouseEventType = (msg.params as { type?: unknown } | undefined)?.type
+      const takesFocus = mouseEventType === 'mousePressed'
+      this.forwardInputCommand(
+        client,
+        clientId,
+        msg.method,
+        msg.params ?? {},
+        msg.sessionId,
+        takesFocus
+      )
       return
     }
     // Why: agent-browser waits for network idle to detect navigation completion.
@@ -440,6 +487,123 @@ export class CdpWsProxy {
 
   private isActiveClient(client: WebSocket): boolean {
     return this.client === client && client.readyState === WebSocket.OPEN
+  }
+
+  // Why: CDP input only reaches an Electron <webview> guest while its host window
+  // holds native keyboard focus. Without it Chromium routes the event to whichever
+  // window actually has focus — the user's — so agent keystrokes land in whatever
+  // they are typing into while the CDP call still reports success. Borrow focus for
+  // the duration of the command and hand it straight back, so background automation
+  // neither loses its input nor parks itself in the user's foreground.
+  // Why: the guest lives inside a renderer <webview>, so only the renderer can move
+  // DOM focus onto it — webContents.focus() from main does nothing here. Tell the
+  // host renderer to lend focus to the guest for the input, then take it back.
+  private notifyAgentInput(phase: 'begin' | 'end', borrowId: number): boolean {
+    try {
+      const host = (this.webContents as unknown as { hostWebContents?: WebContents })
+        .hostWebContents
+      if (host && !host.isDestroyed()) {
+        // Why: the host renders every open tab's pane, so name the guest. Without it
+        // a background tab would grab focus on another tab's agent input.
+        host.send('ui:browserAgentInput', { phase, guestId: this.webContents.id, borrowId })
+        return true
+      }
+    } catch {
+      // Why: offscreen/headless guests have no host renderer to lend focus. The
+      // handoff is a courtesy to the user's window, never a reason to drop input.
+    }
+    return false
+  }
+
+  private async withBorrowedFocus<T>(run: () => Promise<T>, acquire: boolean): Promise<T> {
+    // Why: events that never touch focus (mouse moves, wheels) must not announce a
+    // borrow — the renderer would have nothing to give back and the pairing would
+    // only add a needless focus hop.
+    if (!acquire) {
+      return await run()
+    }
+    nextFocusBorrowId += 1
+    const borrowId = nextFocusBorrowId
+    // Why: register before announcing, so a reply that lands on the same tick still
+    // finds its borrow waiting.
+    const granted = this.awaitFocusGrant(borrowId)
+    if (!this.notifyAgentInput('begin', borrowId)) {
+      this.pendingFocusBorrows.get(borrowId)?.(true)
+      return await run()
+    }
+    try {
+      // Why: the guest can fail to take focus while staying perfectly alive — a hidden
+      // or detached pane still answers CDP. Forwarding then puts the keystroke in
+      // whatever the user is typing into, which is the leak this whole path exists to
+      // close, so fail the command instead and let the agent see it.
+      if (!(await granted)) {
+        throw new Error('Browser tab could not take keyboard focus for agent input')
+      }
+      return await run()
+    } finally {
+      this.notifyAgentInput('end', borrowId)
+    }
+  }
+
+  private awaitFocusGrant(borrowId: number): Promise<boolean> {
+    this.ensureFocusReplyListener()
+    return new Promise<boolean>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const settle = (focused: boolean): void => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        this.pendingFocusBorrows.delete(borrowId)
+        resolve(focused)
+      }
+      // Why: the host renderer took the begin, so silence means no pane holds this
+      // guest — mounting, unmounting, or swapping the guest out. None of those can be
+      // focused, and forwarding regardless is the leak this path exists to close.
+      timer = setTimeout(() => settle(false), FOCUS_ACK_TIMEOUT_MS)
+      this.pendingFocusBorrows.set(borrowId, settle)
+    })
+  }
+
+  private ensureFocusReplyListener(): void {
+    if (this.focusReplyHandler) {
+      return
+    }
+    this.focusReplyHandler = (...args: unknown[]): void => {
+      const reply = args[1] as { borrowId?: number; focused?: boolean } | undefined
+      if (typeof reply?.borrowId !== 'number') {
+        return
+      }
+      this.pendingFocusBorrows.get(reply.borrowId)?.(reply.focused === true)
+    }
+    ipcMain.on('browser:agentInputFocusReply', this.focusReplyHandler)
+  }
+
+  // Why: input commands must return focus once the event has landed, so they cannot
+  // reuse forwardCommand's fire-and-forget dispatch.
+  private forwardInputCommand(
+    client: WebSocket,
+    clientId: number,
+    method: string,
+    params: Record<string, unknown>,
+    msgSessionId: string | undefined,
+    acquireFocus: boolean
+  ): void {
+    if (this.webContents.isDestroyed()) {
+      this.sendError(clientId, 'Browser tab is no longer available', client)
+      return
+    }
+    const sessionId = this.resolveDebuggerSessionId(msgSessionId)
+    void this.withBorrowedFocus(
+      () => this.sendDebuggerCommand(method, params, sessionId),
+      acquireFocus
+    )
+      .then((result) => {
+        this.sendResult(clientId, result, client)
+      })
+      .catch((err: Error) => {
+        this.sendError(clientId, err.message, client)
+      })
   }
 
   private sendDebuggerCommand(
@@ -623,7 +787,18 @@ export class CdpWsProxy {
         return
       }
     }
-    this.forwardCommand(client, clientId, 'Input.insertText', params, effectiveSessionId)
+    // Why: forwardCommand only queues, so the focus borrow would end before Chromium
+    // processed the insert and the text would land in the user's window instead.
+    if (this.webContents.isDestroyed()) {
+      this.sendError(clientId, 'Browser tab is no longer available', client)
+      return
+    }
+    try {
+      const result = await this.sendDebuggerCommand('Input.insertText', params, effectiveSessionId)
+      this.sendResult(clientId, result, client)
+    } catch (err) {
+      this.sendError(clientId, err instanceof Error ? err.message : String(err), client)
+    }
   }
 
   private async handlePrintToPdf(

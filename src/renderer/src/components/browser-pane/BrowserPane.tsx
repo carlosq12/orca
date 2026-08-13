@@ -142,6 +142,7 @@ import {
 } from './remote-browser-keyboard'
 import {
   consumeBrowserFocusRequest,
+  createAgentInputFocusBorrow,
   ORCA_BROWSER_FOCUS_REQUEST_EVENT,
   type BrowserFocusRequestDetail
 } from './browser-focus'
@@ -3169,6 +3170,49 @@ function BrowserPagePane({
     return () =>
       window.removeEventListener(ORCA_BROWSER_FOCUS_REQUEST_EVENT, handleBrowserFocusRequest)
   }, [browserTab.id, focusAddressBarNow, focusWebviewNow, isActive])
+
+  // Why: agent CDP input only reaches the guest while it holds DOM focus, but taking
+  // focus outright hijacks whatever the user is typing into — and skipping it lets the
+  // keystrokes land in their terminal instead. Lend focus for the input, hand it back.
+  // Why: deliberately not gated on isActive — the whole point is that agents drive
+  // background tabs while the user works elsewhere, which is exactly when the
+  // keystrokes used to leak into their terminal.
+  useEffect(() => {
+    const borrow = createAgentInputFocusBorrow<HTMLElement>({
+      captureOwner: () => {
+        const active = document.activeElement as HTMLElement | null
+        // Why: only remember a real prior owner. Recording the guest itself would
+        // strand focus on the browser pane once the agent is done.
+        return active && active !== webviewRef.current ? active : null
+      },
+      focusGuest: () => focusWebviewNow(),
+      restore: (owner) => owner?.focus?.()
+    })
+    return window.api.ui.onBrowserAgentInput(({ phase, guestId, borrowId }) => {
+      const webview = webviewRef.current
+      if (!webview) {
+        return
+      }
+      // Why: every pane hears this, so only the one hosting the addressed guest may
+      // act; getWebContentsId() throws until the guest attaches.
+      let ownGuestId: number | null = null
+      try {
+        ownGuestId = webview.getWebContentsId()
+      } catch {
+        return
+      }
+      if (ownGuestId !== guestId) {
+        return
+      }
+      const focused = borrow(phase)
+      if (phase === 'begin') {
+        // Why: main holds the input until it knows focus landed. A pane that stayed
+        // silent here — hidden, detached, or hosting another guest — leaves main to
+        // time out and forward anyway, which is the pre-handoff behaviour.
+        window.api.ui.replyBrowserAgentInputFocus({ borrowId, focused })
+      }
+    })
+  }, [focusWebviewNow])
 
   // Cmd/Ctrl+F — find in page (renderer path: focus on browser chrome)
   // Why: unlike bare C/S grab shortcuts, Cmd+F should always open find even from the address bar (matches Chrome/Safari).

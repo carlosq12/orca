@@ -10,8 +10,36 @@ import {
   type MockWebContents
 } from './cdp-ws-proxy-test-harness'
 
+const electronMock = vi.hoisted(() => {
+  const focusReplyListeners = new Set<(...args: unknown[]) => void>()
+  return {
+    replyFocusBorrow: (borrowId: number, focused: boolean): void => {
+      for (const listener of focusReplyListeners) {
+        listener({}, { borrowId, focused })
+      }
+    },
+    ipcMain: {
+      on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+        if (channel === 'browser:agentInputFocusReply') {
+          focusReplyListeners.add(listener)
+        }
+      }),
+      removeListener: vi.fn((_channel: string, listener: (...args: unknown[]) => void) => {
+        focusReplyListeners.delete(listener)
+      })
+    }
+  }
+})
+
 vi.mock('electron', () => ({
-  webContents: { fromId: vi.fn() }
+  webContents: { fromId: vi.fn() },
+  // Why: input forwarding borrows native focus and hands it back, so it asks the
+  // window layer who held focus. No window in tests means nothing to restore.
+  BrowserWindow: {
+    getFocusedWindow: vi.fn(() => null),
+    fromWebContents: vi.fn(() => null)
+  },
+  ipcMain: electronMock.ipcMain
 }))
 
 describe('CdpWsProxy', () => {
@@ -20,7 +48,15 @@ describe('CdpWsProxy', () => {
   let endpoint: string
 
   beforeEach(async () => {
-    mock = createMockWebContents()
+    // Why: stand in for a mounted pane that grants every borrow, so input tests exercise
+    // the granted path instead of falling through the no-answer timeout.
+    mock = createMockWebContents({
+      onAgentInput: ({ phase, borrowId }) => {
+        if (phase === 'begin') {
+          electronMock.replyFocusBorrow(borrowId, true)
+        }
+      }
+    })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     proxy = new CdpWsProxy(mock.webContents as any)
     endpoint = await proxy.start()
@@ -399,7 +435,10 @@ describe('CdpWsProxy', () => {
       params: { text: 'hello' }
     })
 
-    expect(mock.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
     expect(getSendCommandMethods(mock)).toEqual([
       'Page.enable',
       'Page.addScriptToEvaluateOnNewDocument',
@@ -830,6 +869,64 @@ describe('CdpWsProxy', () => {
     await proxy.stop()
 
     resolveCommand!({})
+    client.close()
+  })
+
+  it('announces a focus borrow around Input.dispatchKeyEvent', async () => {
+    const client = await connect(endpoint)
+
+    await sendAndReceive(client, {
+      id: 90,
+      method: 'Input.dispatchKeyEvent',
+      params: { type: 'keyDown', key: 'a' }
+    })
+
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'end' })
+    )
+    expect(getSendCommandMethods(mock)).toContain('Input.dispatchKeyEvent')
+    client.close()
+  })
+
+  it('borrows focus for a mouse press', async () => {
+    const client = await connect(endpoint)
+
+    await sendAndReceive(client, {
+      id: 91,
+      method: 'Input.dispatchMouseEvent',
+      params: { type: 'mousePressed', x: 1, y: 1 }
+    })
+
+    expect(mock.webContents.hostWebContents.send).toHaveBeenCalledWith(
+      'ui:browserAgentInput',
+      expect.objectContaining({ phase: 'begin' })
+    )
+    client.close()
+  })
+
+  // Why: only the press takes focus. Borrowing for the release would add a frame of
+  // latency to every click for nothing.
+  it('does not borrow focus for a mouse release or move', async () => {
+    const client = await connect(endpoint)
+
+    await sendAndReceive(client, {
+      id: 92,
+      method: 'Input.dispatchMouseEvent',
+      params: { type: 'mouseReleased', x: 1, y: 1 }
+    })
+    await sendAndReceive(client, {
+      id: 93,
+      method: 'Input.dispatchMouseEvent',
+      params: { type: 'mouseMoved', x: 2, y: 2 }
+    })
+
+    expect(mock.webContents.hostWebContents.send).not.toHaveBeenCalled()
+    expect(getSendCommandMethods(mock)).toContain('Input.dispatchMouseEvent')
     client.close()
   })
 })
