@@ -151,7 +151,7 @@ import {
   useVirtualizedScrollAnchor,
   type VirtualizedScrollAnchor
 } from '@/hooks/useVirtualizedScrollAnchor'
-import { activateAndRevealWorktree } from '@/lib/worktree-activation'
+import { activateAndRevealWorkspace } from '@/lib/worktree-activation'
 import { useFolderWorkspacePathStatusCacheExpiryTick } from '@/lib/folder-workspace-path-status-cache-expiry'
 import { useWorktreeListScrollToTop } from './use-worktree-list-scroll-to-top'
 import { WorktreeListScrollToTopButton } from './WorktreeListScrollToTopButton'
@@ -322,7 +322,11 @@ import {
 } from './worktree-list-host-filtering'
 import { getFolderWorkspaceCardPrDisplay } from './folder-workspace-card-pr-display'
 import { getRenderedWorktreesInSidebarOrder } from './worktree-sidebar-row-preference'
-import { getCyclableWorktreeIds, resolveCycledWorktreeId } from './worktree-keyboard-cycle'
+import {
+  getCyclableWorktreeIds,
+  resolveCycleAnchorWorktreeId,
+  resolveCycledWorktreeId
+} from './worktree-keyboard-cycle'
 
 export {
   getScrollTopToRevealBounds,
@@ -2551,17 +2555,26 @@ const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktreeViewp
       // Why: cycle over the rows the sidebar actually rendered — collapsing a group
       // means "not now", and a rebuilt near-copy would drift from what is on screen
       // (host sections, pinned placement, folder workspaces).
+      const cyclableWorktreeIds = getCyclableWorktreeIds(rows, pinnedDisplayPolicy)
+      // Why getState: nav history is only read on the keypress; subscribing would re-render the sidebar on every visit.
+      const { worktreeNavHistory, worktreeNavHistoryIndex } = useAppStore.getState()
       const nextWorktreeId = resolveCycledWorktreeId({
-        worktreeIds: getCyclableWorktreeIds(rows, pinnedDisplayPolicy),
-        activeWorktreeId,
+        worktreeIds: cyclableWorktreeIds,
+        anchorWorktreeId: resolveCycleAnchorWorktreeId({
+          activeWorktreeId,
+          navHistory: worktreeNavHistory,
+          navHistoryIndex: worktreeNavHistoryIndex,
+          worktreeIds: cyclableWorktreeIds
+        }),
         direction
       })
       if (nextWorktreeId === null) {
         return
       }
 
-      // Why: keyboard cycling is real navigation; route through the activation helper that records history.
-      activateAndRevealWorktree(nextWorktreeId)
+      // Why the workspace helper: cycling reaches folder workspaces too, and only it
+      // routes their `folder:` key. Real navigation, so it records history either way.
+      activateAndRevealWorkspace(nextWorktreeId)
 
       const rowIndex = findPreferredRenderRowIndexForWorktree(
         renderRows,
