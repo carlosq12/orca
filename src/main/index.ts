@@ -23,6 +23,7 @@ import { AgentSessionTransitionRecorder } from './stats/agent-session-transition
 import { ClaudeUsageStore, initClaudeUsagePath } from './claude-usage/store'
 import { CodexUsageStore, initCodexUsagePath } from './codex-usage/store'
 import { OpenCodeUsageStore, initOpenCodeUsagePath } from './opencode-usage/store'
+import { KimiUsageStore, initKimiUsagePath } from './kimi-usage/store'
 import {
   killAllPty,
   clearProviderPtyState,
@@ -364,6 +365,7 @@ let stats: StatsCollector | null = null
 let claudeUsage: ClaudeUsageStore | null = null
 let codexUsage: CodexUsageStore | null = null
 let openCodeUsage: OpenCodeUsageStore | null = null
+let kimiUsage: KimiUsageStore | null = null
 let codexAccounts: CodexAccountService | null = null
 let codexRuntimeHome: CodexRuntimeHomeService | null = null
 let codexSessionMigration: ReturnType<typeof createCodexSessionMigrationScheduler> | null = null
@@ -868,6 +870,7 @@ if (hasSingleInstanceLock) {
   initClaudeUsagePath()
   initCodexUsagePath()
   initOpenCodeUsagePath()
+  initKimiUsagePath()
   // Why: Electron resolves the macOS safeStorage Keychain service name
   // ("<app name> Safe Storage") before `ready`, so the setName in whenReady is
   // too late to move it — dev otherwise lands on the package.json name. Dev-only
@@ -1351,6 +1354,9 @@ function openMainWindow(options: { revealOnDidFinishLoad?: boolean } = {}): Brow
   if (!openCodeUsage) {
     throw new Error('OpenCode usage store must be initialized before opening the main window')
   }
+  if (!kimiUsage) {
+    throw new Error('Kimi usage store must be initialized before opening the main window')
+  }
   if (!rateLimits) {
     throw new Error('Rate limit service must be initialized before opening the main window')
   }
@@ -1493,6 +1499,7 @@ function openMainWindow(options: { revealOnDidFinishLoad?: boolean } = {}): Brow
     claudeUsage,
     codexUsage,
     openCodeUsage,
+    kimiUsage,
     codexAccounts,
     claudeAccounts,
     rateLimits,
@@ -2474,6 +2481,7 @@ void app.whenReady().then(async () => {
   claudeUsage = new ClaudeUsageStore(store)
   codexUsage = new CodexUsageStore(store)
   openCodeUsage = new OpenCodeUsageStore(store)
+  kimiUsage = new KimiUsageStore(store)
   rateLimits = new RateLimitService()
   codexRuntimeHome = new CodexRuntimeHomeService(store)
   void startCodexStateDbBackfillRecoveryInBackground(getOrcaManagedCodexHomePath())
@@ -3374,7 +3382,8 @@ app.on('will-quit', (e) => {
   const usageCacheFlush = Promise.all([
     claudeUsage?.flush(),
     codexUsage?.flush(),
-    openCodeUsage?.flush()
+    openCodeUsage?.flush(),
+    kimiUsage?.flush()
   ]).then(() => {})
 
   // Why: capture pid/runtimeId synchronously (before any await) so a later teardown path can't null them out mid-chain.
