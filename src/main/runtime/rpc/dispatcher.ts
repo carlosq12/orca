@@ -2,6 +2,7 @@ import {
   buildRegistry,
   formatZodError,
   isStreamingMethod,
+  type PairingRpcContext,
   type RpcAnyMethod,
   type RpcEnvelopeMeta,
   type RpcRegistry,
@@ -41,7 +42,10 @@ export class RpcDispatcher {
     this.legacyOrchestration = new OrchestrationLegacyCompatibility(runtime)
   }
 
-  async dispatch(request: RpcRequest, options?: { signal?: AbortSignal }): Promise<RpcResponse> {
+  async dispatch(
+    request: RpcRequest,
+    options?: { signal?: AbortSignal; pairing?: PairingRpcContext }
+  ): Promise<RpcResponse> {
     const meta = this.meta()
     const method = this.registry.get(request.method)
     if (!method) {
@@ -100,6 +104,7 @@ export class RpcDispatcher {
             mutation?.identity.callerFingerprint ?? authenticatedCallerFingerprint(request),
           recordMutationReceipt: mutation?.recordReceipt,
           orchestrationMutation: mutation?.identity,
+          pairing: options?.pairing,
           legacyCoordinatorRunId,
           legacyCoordinatorAuthority: legacyCoordinator?.authority,
           revalidateLegacyCoordinator: legacyCoordinator?.revalidate,
