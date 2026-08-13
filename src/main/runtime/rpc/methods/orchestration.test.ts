@@ -106,6 +106,26 @@ describe('orchestration RPC methods', () => {
     }
   }
 
+  function makeTerminalSummary(
+    handle: string,
+    opts: Partial<RuntimeTerminalSummary> = {}
+  ): RuntimeTerminalSummary {
+    return {
+      handle,
+      ptyId: opts.ptyId ?? handle,
+      worktreeId: opts.worktreeId ?? 'wt_default',
+      worktreePath: opts.worktreePath ?? '/tmp/wt',
+      branch: opts.branch ?? 'main',
+      tabId: opts.tabId ?? 'tab_1',
+      leafId: opts.leafId ?? handle,
+      title: opts.title ?? null,
+      connected: opts.connected ?? true,
+      writable: opts.writable ?? true,
+      lastOutputAt: opts.lastOutputAt ?? null,
+      preview: opts.preview ?? ''
+    }
+  }
+
   it('registers all expected methods', () => {
     const registry = buildRegistry(ORCHESTRATION_METHODS)
     expect(registry.size).toBe(38)
@@ -1789,6 +1809,30 @@ describe('orchestration RPC methods', () => {
       })
     })
 
+    it('records the caller terminal worktree and branch when creating a task', async () => {
+      setup()
+      vi.spyOn(runtime, 'getTerminalPaneKey').mockImplementation((handle) =>
+        handle === 'term_creator' ? coordinatorPaneKey : null
+      )
+      vi.spyOn(runtime, 'showTerminal').mockResolvedValue(
+        makeTerminalSummary('term_creator', {
+          worktreeId: 'repo::/worktrees/feature-a',
+          branch: 'feature-a'
+        }) as never
+      )
+
+      const result = (await call('orchestration.taskCreate', {
+        spec: 'spawn related workspace',
+        callerTerminalHandle: 'term_creator'
+      })) as { task: { id: string } }
+
+      expect(db.getTask(result.task.id)).toMatchObject({
+        created_by_terminal_handle: 'term_creator',
+        worktree_id: 'repo::/worktrees/feature-a',
+        branch: 'feature-a'
+      })
+    })
+
     it('rejects non-JSON deps', async () => {
       setup()
       await expect(
@@ -1852,6 +1896,43 @@ describe('orchestration RPC methods', () => {
       // Dispatched tasks surface the active dispatch.
       expect(dispatched?.assignee_handle).toBe('term_worker')
       expect(dispatched?.dispatch_id).toBe(ctx.id)
+    })
+
+    it('filters task-list by recorded worktree provenance', async () => {
+      setup()
+      db.createTask({ spec: 'repo A', worktreeId: 'repo::/a', branch: 'feature/a' })
+      db.createTask({ spec: 'repo B', worktreeId: 'repo::/b', branch: 'feature/b' })
+
+      const result = (await call('orchestration.taskList', {
+        worktree: 'repo::/b'
+      })) as { count: number; tasks: { spec: string; worktree_id: string | null }[] }
+
+      expect(result.count).toBe(1)
+      expect(result.tasks).toEqual([
+        expect.objectContaining({ spec: 'repo B', worktree_id: 'repo::/b', branch: 'feature/b' })
+      ])
+    })
+
+    it('clears stale branch provenance when the dispatched terminal is branchless', async () => {
+      setup()
+      const task = db.createTask({
+        spec: 'active work',
+        worktreeId: 'repo::/worktrees/old',
+        branch: 'old-branch'
+      })
+      vi.spyOn(runtime, 'showTerminal').mockResolvedValue(
+        makeTerminalSummary('term_worker', {
+          worktreeId: 'repo::/worktrees/worker',
+          branch: ''
+        }) as never
+      )
+
+      await call('orchestration.dispatch', { task: task.id, to: 'term_worker' })
+
+      expect(db.getTask(task.id)).toMatchObject({
+        worktree_id: 'repo::/worktrees/worker',
+        branch: null
+      })
     })
   })
 

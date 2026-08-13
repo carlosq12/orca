@@ -173,6 +173,7 @@ const TaskListParams = z.object({
   // Why: server-side truncation keeps --brief cheap over SSH/relay instead of shipping full specs the CLI throws away.
   brief: OptionalBoolean,
   run: OptionalString,
+  worktree: OptionalString,
   callerTerminalHandle: OptionalString
 })
 
@@ -253,6 +254,33 @@ const ResetParams = z
       })
     }
   })
+
+/**
+ * Resolves best-effort worktree metadata for a terminal-backed task action.
+ *
+ * Stale or unavailable terminals intentionally produce no metadata because
+ * provenance should enrich task routing/debuggability without fencing the
+ * existing task creation or dispatch flow.
+ */
+async function resolveTaskTerminalProvenance(
+  runtime: OrcaRuntimeService,
+  terminalHandle?: string | null
+): Promise<{ worktreeId?: string; branch?: string | null }> {
+  if (!terminalHandle) {
+    return {}
+  }
+  try {
+    const terminal = await runtime.showTerminal(terminalHandle)
+    return {
+      worktreeId: terminal.worktreeId,
+      branch: terminal.branch || null
+    }
+  } catch {
+    // Why: provenance is useful metadata, not an authority check. Existing task
+    // flows already tolerate stale caller handles during restart/recovery windows.
+    return {}
+  }
+}
 
 function parseMessageTypes(rawTypes: string | undefined): MessageType[] | undefined {
   const types = rawTypes
@@ -1117,7 +1145,10 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
   defineMethod({
     name: 'orchestration.taskCreate',
     params: TaskCreateParams,
-    handler: (params, { orchestrationCompatibilityEvidence, runtime, legacyCoordinatorRunId }) => {
+    handler: async (
+      params,
+      { orchestrationCompatibilityEvidence, runtime, legacyCoordinatorRunId }
+    ) => {
       const db = runtime.getOrchestrationDb()
       let deps: string[] | undefined
       if (params.deps) {
@@ -1131,6 +1162,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
           throw new Error('Invalid --deps: must be a JSON array of task IDs')
         }
       }
+      const provenance = await resolveTaskTerminalProvenance(runtime, params.callerTerminalHandle)
       const run = resolveRunScope(runtime, {
         runId: params.run,
         callerTerminalHandle: params.callerTerminalHandle,
@@ -1148,6 +1180,8 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
         deps,
         parentId: params.parent,
         createdByTerminalHandle: params.callerTerminalHandle,
+        worktreeId: provenance.worktreeId,
+        branch: provenance.branch ?? undefined,
         ...(creatorAuthority?.paneKey && creatorAuthority.processIncarnation
           ? {
               createdByPaneKey: creatorAuthority.paneKey,
@@ -1181,7 +1215,8 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
       const joined = db.listTasksWithDispatch({
         status: params.status as TaskStatus,
         ready: params.ready,
-        runId: run.id
+        runId: run.id,
+        worktreeId: params.worktree
       })
       const tasks = joined.map((row) => {
         const { assignee_handle, dispatch_id, ...base } = row
@@ -1281,6 +1316,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
       if (task.status !== 'ready') {
         throw new Error(`Task ${params.task} is ${task.status}; only ready tasks can be dispatched`)
       }
+      const provenance = await resolveTaskTerminalProvenance(runtime, to)
 
       // Why: injecting the preamble into a bare shell dumps it as shell commands (gibberish), so require a detected agent first.
       if (params.inject) {
@@ -1316,6 +1352,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
         dispatchAuthority?.launchTokenHash ?? undefined,
         processIncarnation
       )
+      db.updateTaskProvenance(task.id, provenance)
       const dispatchCapability = params.inject
         ? db.mintDispatchCapability({
             dispatchId: ctx.id,

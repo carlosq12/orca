@@ -294,8 +294,8 @@ type RunListCursor = {
   id: string
 }
 
-// Schema versions: v2 'heartbeat'+last_heartbeat_at, v3 delivered_at, v4 task-creator terminal, v5 task_title/display_name, v6 pane identity, v7 lightweight Runs, v8 crash-safe Run deliveries, v9 durable question threads, v10 Dispatch capabilities, v11 durable mutation receipts, v12 composed worker state, v18 post-v6 version-skew repair, v19 adopted legacy Runs and compatibility receipts, v20 legacy question backfill, v21 legacy scheduler-loss provenance, v22 dispatch assignee lookup, v23 worker terminal resource ownership, v24 creator-incarnation authority, v25 active Dispatch handle lookup, v26 indexed mutation receipt capacity.
-const SCHEMA_VERSION = 26
+// Schema versions: v2 'heartbeat'+last_heartbeat_at, v3 delivered_at, v4 task-creator terminal, v5 task_title/display_name, v6 pane identity, v7 lightweight Runs, v8 crash-safe Run deliveries, v9 durable question threads, v10 Dispatch capabilities, v11 durable mutation receipts, v12 composed worker state, v18 post-v6 version-skew repair, v19 adopted legacy Runs and compatibility receipts, v20 legacy question backfill, v21 legacy scheduler-loss provenance, v22 dispatch assignee lookup, v23 worker terminal resource ownership, v24 creator-incarnation authority, v25 active Dispatch handle lookup, v26 indexed mutation receipt capacity, v27 task worktree provenance.
+const SCHEMA_VERSION = 27
 
 function hardenOrchestrationDatabaseFiles(dbPath: (string & {}) | ':memory:'): void {
   if (dbPath === ':memory:' || process.platform === 'win32') {
@@ -543,6 +543,8 @@ export class OrchestrationDb {
         run_id        TEXT NOT NULL DEFAULT '${LEGACY_RUN_ID}',
         parent_id     TEXT,
         created_by_terminal_handle TEXT,
+        worktree_id    TEXT,
+        branch         TEXT,
         created_by_pane_key TEXT,
         created_by_process_incarnation TEXT,
         created_by_run_generation INTEGER,
@@ -998,6 +1000,15 @@ export class OrchestrationDb {
       }
       if (current < 26) {
         migrateMutationReceiptCapacity(this.db)
+      }
+      if (current < 27) {
+        if (!this.hasColumn('tasks', 'worktree_id')) {
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN worktree_id TEXT`)
+        }
+        if (!this.hasColumn('tasks', 'branch')) {
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN branch TEXT`)
+        }
+        this.db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_id)`)
       }
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_dispatch_assignee_pane_leaf
@@ -3760,6 +3771,8 @@ export class OrchestrationDb {
     deps?: string[]
     parentId?: string
     createdByTerminalHandle?: string
+    worktreeId?: string
+    branch?: string
     createdByPaneKey?: string
     createdByProcessIncarnation?: string
     createdByRunGeneration?: number
@@ -3791,16 +3804,19 @@ export class OrchestrationDb {
     this.db
       .prepare(
         `INSERT INTO tasks (
-           id, run_id, parent_id, created_by_terminal_handle, created_by_pane_key,
+           id, run_id, parent_id, created_by_terminal_handle, worktree_id, branch,
+           created_by_pane_key,
            created_by_process_incarnation, created_by_run_generation,
            task_title, display_name, spec, status, deps
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
         runId,
         task.parentId ?? null,
         task.createdByTerminalHandle ?? null,
+        task.worktreeId ?? null,
+        task.branch ?? null,
         task.createdByPaneKey ?? null,
         task.createdByProcessIncarnation ?? null,
         task.createdByRunGeneration ?? null,
@@ -3863,11 +3879,38 @@ export class OrchestrationDb {
     return this.db.prepare('SELECT * FROM tasks ORDER BY created_at').all() as TaskRow[]
   }
 
+  /**
+   * Updates task worktree provenance without clobbering omitted fields.
+   *
+   * Key presence matters here: worker lifecycle backfills may know the
+   * worktree but not the branch, while dispatch-time provenance may know both.
+   */
+  updateTaskProvenance(
+    taskId: string,
+    provenance: { worktreeId?: string | null; branch?: string | null }
+  ): TaskRow | undefined {
+    const updates: string[] = []
+    const params: (string | null)[] = []
+    if ('worktreeId' in provenance) {
+      updates.push('worktree_id = ?')
+      params.push(provenance.worktreeId ?? null)
+    }
+    if ('branch' in provenance) {
+      updates.push('branch = ?')
+      params.push(provenance.branch ?? null)
+    }
+    if (updates.length > 0) {
+      this.db.prepare(`UPDATE tasks SET ${updates.join(', ')} WHERE id = ?`).run(...params, taskId)
+    }
+    return this.getTask(taskId)
+  }
+
   // Why: the correlated indexed lookup avoids materializing every retained Dispatch before filtering Tasks.
   listTasksWithDispatch(filter?: {
     status?: TaskStatus
     ready?: boolean
     runId?: string
+    worktreeId?: string
   }): (TaskRow & {
     assignee_handle: string | null
     dispatch_id: string | null
@@ -3877,6 +3920,10 @@ export class OrchestrationDb {
     if (filter?.runId) {
       whereClauses.push('t.run_id = ?')
       params.push(filter.runId)
+    }
+    if (filter?.worktreeId) {
+      whereClauses.push('t.worktree_id = ?')
+      params.push(filter.worktreeId)
     }
     if (filter?.ready) {
       whereClauses.push("t.status = 'ready'")
@@ -4120,6 +4167,14 @@ export class OrchestrationDb {
         params.lastError ?? current.last_error,
         params.dispatchId
       )
+    if (params.worktreeId) {
+      const dispatch = this.getDispatchContextById(params.dispatchId)
+      if (dispatch) {
+        this.updateTaskProvenance(dispatch.task_id, {
+          worktreeId: params.worktreeId
+        })
+      }
+    }
     return this.getWorkerDispatch(params.dispatchId) as WorkerDispatchRow
   }
 
@@ -4268,6 +4323,7 @@ export class OrchestrationDb {
           }
         }
       }
+      this.updateTaskProvenance(dispatch.task_id, { worktreeId: params.worktreeId })
       this.db.exec('COMMIT')
       return capability
     } catch (error) {
