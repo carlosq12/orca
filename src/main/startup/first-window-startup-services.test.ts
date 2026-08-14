@@ -22,8 +22,10 @@ describe('startFirstWindowStartupServices', () => {
           events.push('hooks-started')
           resolveHooks = resolve
         }),
+      reconcileWslHookRelays: vi.fn(async () => {}),
       onDaemonError: vi.fn(),
-      onAgentHookServerError: vi.fn()
+      onAgentHookServerError: vi.fn(),
+      onWslHookRelayReconciliationError: vi.fn()
     })
 
     await Promise.resolve()
@@ -45,6 +47,77 @@ describe('startFirstWindowStartupServices', () => {
     expect(completed).toBe(true)
   })
 
+  it('starts reconciliation after both authorities without gating unrelated local PTYs', async () => {
+    const events: string[] = []
+    let resolveDaemon!: () => void
+    let resolveHooks!: () => void
+    let resolveRelays!: () => void
+    const started = startFirstWindowStartupServices({
+      startDaemonPtyProvider: () =>
+        new Promise<void>((resolve) => {
+          events.push('daemon-started')
+          resolveDaemon = resolve
+        }),
+      startAgentHookServer: () =>
+        new Promise<void>((resolve) => {
+          events.push('hooks-started')
+          resolveHooks = resolve
+        }),
+      reconcileWslHookRelays: () =>
+        new Promise<void>((resolve) => {
+          events.push('relay-reconciliation-started')
+          resolveRelays = () => {
+            events.push('relay-reconciliation-ready')
+            resolve()
+          }
+        }),
+      onDaemonError: vi.fn(),
+      onAgentHookServerError: vi.fn(),
+      onWslHookRelayReconciliationError: vi.fn()
+    })
+    await Promise.resolve()
+
+    resolveHooks()
+    await Promise.resolve()
+    expect(events).toEqual(['daemon-started', 'hooks-started'])
+
+    resolveDaemon()
+    await vi.waitFor(() => expect(events).toContain('relay-reconciliation-started'))
+    let firstWindowReady = false
+    void started.firstWindowReady.then(() => {
+      firstWindowReady = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(firstWindowReady).toBe(true)
+    let localPtyReady = false
+    void started.localPtyReady.then(() => {
+      localPtyReady = true
+    })
+    await started.localPtyReady
+    expect(localPtyReady).toBe(true)
+    expect(events).not.toContain('relay-reconciliation-ready')
+
+    resolveRelays()
+    await vi.waitFor(() => expect(events).toContain('relay-reconciliation-ready'))
+  })
+
+  it('reports reconciliation failure and still opens the startup gate', async () => {
+    const onWslHookRelayReconciliationError = vi.fn()
+    const started = startFirstWindowStartupServices({
+      startDaemonPtyProvider: () => Promise.resolve(),
+      startAgentHookServer: () => Promise.resolve(),
+      reconcileWslHookRelays: () => Promise.reject(new Error('inventory unavailable')),
+      onDaemonError: vi.fn(),
+      onAgentHookServerError: vi.fn(),
+      onWslHookRelayReconciliationError
+    })
+
+    await expect(started.localPtyReady).resolves.toBeUndefined()
+    await vi.waitFor(() =>
+      expect(onWslHookRelayReconciliationError).toHaveBeenCalledWith(expect.any(Error))
+    )
+  })
+
   it('opens the provider gate when daemon startup finishes without waiting for hooks', async () => {
     let resolveDaemon!: () => void
     let resolveHooks!: () => void
@@ -57,8 +130,10 @@ describe('startFirstWindowStartupServices', () => {
         new Promise<void>((resolve) => {
           resolveHooks = resolve
         }),
+      reconcileWslHookRelays: vi.fn(async () => {}),
       onDaemonError: vi.fn(),
-      onAgentHookServerError: vi.fn()
+      onAgentHookServerError: vi.fn(),
+      onWslHookRelayReconciliationError: vi.fn()
     })
     await Promise.resolve()
 
@@ -81,8 +156,10 @@ describe('startFirstWindowStartupServices', () => {
     const started = startFirstWindowStartupServices({
       startDaemonPtyProvider: () => Promise.reject(new Error('daemon failed')),
       startAgentHookServer: () => Promise.reject(new Error('hooks failed')),
+      reconcileWslHookRelays: vi.fn(async () => {}),
       onDaemonError,
-      onAgentHookServerError
+      onAgentHookServerError,
+      onWslHookRelayReconciliationError: vi.fn()
     })
 
     await expect(started.firstWindowReady).resolves.toBeUndefined()
@@ -104,8 +181,10 @@ describe('startFirstWindowStartupServices', () => {
       startAgentHookServer: () => {
         throw new Error('hooks sync failed')
       },
+      reconcileWslHookRelays: vi.fn(async () => {}),
       onDaemonError,
-      onAgentHookServerError
+      onAgentHookServerError,
+      onWslHookRelayReconciliationError: vi.fn()
     })
 
     await expect(started.firstWindowReady).resolves.toBeUndefined()
@@ -131,8 +210,10 @@ describe('startFirstWindowStartupServices', () => {
           })
         },
         startAgentHookServer: () => Promise.resolve(),
+        reconcileWslHookRelays: vi.fn(async () => {}),
         onDaemonError,
-        onAgentHookServerError: vi.fn()
+        onAgentHookServerError: vi.fn(),
+        onWslHookRelayReconciliationError: vi.fn()
       })
 
       let ptyGateOpened = false
@@ -163,17 +244,22 @@ describe('startFirstWindowStartupServices', () => {
     vi.useFakeTimers()
     const onDaemonError = vi.fn()
     const onAgentHookServerError = vi.fn()
+    const reconcileWslHookRelays = vi.fn(async () => {})
     let daemonSignal: AbortSignal | undefined
 
     try {
       const started = startFirstWindowStartupServices({
         startDaemonPtyProvider: (signal) => {
           daemonSignal = signal
-          return new Promise<void>(() => {})
+          return new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true })
+          })
         },
         startAgentHookServer: () => Promise.resolve(),
+        reconcileWslHookRelays,
         onDaemonError,
-        onAgentHookServerError
+        onAgentHookServerError,
+        onWslHookRelayReconciliationError: vi.fn()
       })
 
       await Promise.resolve()
@@ -185,6 +271,7 @@ describe('startFirstWindowStartupServices', () => {
       expect(onDaemonError).toHaveBeenCalledWith(expect.any(Error))
       expect(onAgentHookServerError).not.toHaveBeenCalled()
       expect(daemonSignal?.aborted).toBe(true)
+      expect(reconcileWslHookRelays).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }

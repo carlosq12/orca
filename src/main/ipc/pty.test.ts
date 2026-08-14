@@ -265,6 +265,7 @@ import {
 import { resolveWindowsShellLaunchArgs } from '../providers/windows-shell-args'
 import { _resetWslCachesForTests, _setWslCachesForTests } from '../wsl'
 import { wslHookRelayManager } from '../agent-hooks/wsl-hook-relay-manager'
+import { WSL_HOOK_RELAY_REATTACH_FAIL_OPEN_MS } from '../agent-hooks/wsl-hook-relay-reattach'
 import { acquireWatcherRemovalGate } from './watcher-removal-gate'
 import { __resetShellStartupEnvCache } from '../pty/shell-startup-env'
 import {
@@ -1179,6 +1180,142 @@ describe('registerPtyHandlers', () => {
     expect(internals.earlyExitedPtyIncarnations.size).toBe(0)
     expect(internals.pendingPtyRegistrationIncarnations.size).toBe(0)
     clearProviderPtyState(ptyId)
+  })
+
+  it.each(['renderer', 'runtime'] as const)(
+    'rejects %s publication when a WSL PTY exits during relay readiness',
+    async (entry) => {
+      const ptyId = `pty-${entry}-relay-exit`
+      const incarnationId = `incarnation-${entry}-relay-exit`
+      const runtime = new OrcaRuntimeService()
+      const registerRuntimePty = vi.spyOn(runtime, 'registerPty')
+      let releaseRelay!: () => void
+      const ensureForDistro = vi
+        .spyOn(wslHookRelayManager, 'ensureForDistroReady')
+        .mockImplementation(() => new Promise<void>((resolve) => (releaseRelay = resolve)))
+      const provider = createAgentClaimProvider({
+        spawn: vi.fn(async () => {
+          runtime.onPtySpawned(ptyId, incarnationId)
+          return {
+            id: ptyId,
+            incarnationId,
+            isReattach: true,
+            wslDistro: 'Ubuntu-24.04'
+          }
+        }),
+        authoritativeOwnerListings: false
+      })
+      const store = { persistPtyBinding: vi.fn() }
+      setLocalPtyProvider(provider as never)
+      registerPtyHandlers(
+        mainWindow as never,
+        runtime,
+        undefined,
+        undefined,
+        undefined,
+        store as never
+      )
+      const spawnArgs = {
+        cols: 80,
+        rows: 24,
+        cwd: '/tmp/worktree',
+        sessionId: ptyId,
+        worktreeId: 'repo::/tmp/worktree',
+        tabId: `tab-${entry}-relay-exit`,
+        leafId: '55555555-5555-4555-8555-555555555555'
+      }
+      const controller = (
+        runtime as unknown as {
+          ptyController: { spawn(args: Record<string, unknown>): Promise<unknown> }
+        }
+      ).ptyController
+
+      try {
+        const spawn =
+          entry === 'renderer'
+            ? (handlers.get('pty:spawn')!(null, spawnArgs) as Promise<unknown>)
+            : controller.spawn({
+                ...spawnArgs,
+                preAllocatedHandle: 'term-runtime-relay-exit',
+                persistHostSessionBinding: true
+              })
+        const rejectedSpawn = expect(spawn).rejects.toThrow('agent_session_exited_during_start')
+        await vi.waitFor(() => expect(ensureForDistro).toHaveBeenCalledWith('Ubuntu-24.04'))
+        runtime.onPtyExit(ptyId, 0, incarnationId)
+        releaseRelay()
+        await rejectedSpawn
+
+        expect(store.persistPtyBinding).not.toHaveBeenCalled()
+        expect(registerRuntimePty).not.toHaveBeenCalled()
+        const internals = runtime as unknown as {
+          earlyExitedPtyIncarnations: Map<string, string | null>
+          pendingPtyRegistrationIncarnations: Map<string, string | null>
+        }
+        expect(internals.earlyExitedPtyIncarnations.size).toBe(0)
+        expect(internals.pendingPtyRegistrationIncarnations.size).toBe(0)
+      } finally {
+        ensureForDistro.mockRestore()
+        clearProviderPtyState(ptyId)
+      }
+    }
+  )
+
+  it('rejects a materialized WSL adoption that exits during relay readiness', async () => {
+    const ptyId = 'pty-materialized-relay-exit'
+    const incarnationId = 'incarnation-materialized-relay-exit'
+    const worktreeId = 'repo::/tmp/materialized-relay-exit'
+    const tabId = 'tab-materialized-relay-exit'
+    const leafId = '77777777-7777-4777-8777-777777777777'
+    const runtime = new OrcaRuntimeService()
+    let releaseRelay!: () => void
+    const ensureForDistro = vi
+      .spyOn(wslHookRelayManager, 'ensureForDistroReady')
+      .mockImplementation(() => new Promise<void>((resolve) => (releaseRelay = resolve)))
+    registerPtyHandlers(mainWindow as never, runtime)
+    const controller = (
+      runtime as unknown as {
+        ptyController: { spawn(args: Record<string, unknown>): Promise<unknown> }
+      }
+    ).ptyController
+
+    runtime.onPtySpawned(ptyId, incarnationId)
+    runtime.registerPty(ptyId, worktreeId, null, { tabId, leafId, incarnationId })
+
+    try {
+      const spawn = controller.spawn({
+        cols: 80,
+        rows: 24,
+        cwd: '/tmp/materialized-relay-exit',
+        worktreeId,
+        tabId,
+        leafId,
+        preAllocatedHandle: 'term-materialized-relay-exit',
+        adoptedStablePane: {
+          result: {
+            id: ptyId,
+            incarnationId,
+            isReattach: true,
+            wslDistro: 'Ubuntu-24.04'
+          },
+          owner: {
+            handle: 'term-materialized-relay-exit',
+            tabId,
+            leafId,
+            ptyId,
+            incarnationId
+          },
+          materialized: true
+        }
+      })
+      const rejectedSpawn = expect(spawn).rejects.toThrow('agent_session_exited_during_start')
+      await vi.waitFor(() => expect(ensureForDistro).toHaveBeenCalledWith('Ubuntu-24.04'))
+      runtime.onPtyExit(ptyId, 0, incarnationId)
+      releaseRelay()
+      await rejectedSpawn
+    } finally {
+      ensureForDistro.mockRestore()
+      clearProviderPtyState(ptyId)
+    }
   })
 
   it('adopts a live controller-owned local fallback when listings cannot serialize claims', async () => {
@@ -9257,7 +9394,7 @@ describe('registerPtyHandlers', () => {
     'adopts a completed runtime-owned pane before replacement launch preflight ($label)',
     async ({ worktreeId, cwd, paneAccountAtStart, expectedHomeRouteAtStart }) => {
       type StableAdoption = {
-        result: { id: string; incarnationId?: string; isReattach?: boolean }
+        result: { id: string; incarnationId?: string; isReattach?: boolean; wslDistro?: string }
         owner: { handle?: string; tabId: string; leafId: string; ptyId: string }
         materialized?: true
       } | null
@@ -9279,6 +9416,16 @@ describe('registerPtyHandlers', () => {
       const tabId = 'tab-live-owner'
       const leafId = '66666666-6666-4666-8666-666666666666'
       const paneKey = makePaneKey(tabId, leafId)
+      let relayAttempt = 0
+      let releaseMaterializedRelay!: () => void
+      const ensureForDistro = vi
+        .spyOn(wslHookRelayManager, 'ensureForDistroReady')
+        .mockImplementation(() => {
+          relayAttempt++
+          return relayAttempt === 3
+            ? new Promise<void>((resolve) => (releaseMaterializedRelay = resolve))
+            : Promise.resolve()
+        })
       let ownerPublished = false
       let releaseAttach!: () => void
       let attachBarrier: Promise<void>
@@ -9298,6 +9445,7 @@ describe('registerPtyHandlers', () => {
               id: 'pty-live-owner',
               incarnationId: 'inc-live-owner',
               isReattach: true,
+              wslDistro: 'Ubuntu-24.04',
               snapshot: 'original-live-output',
               providerSequence: { value: 20, generation: 'continued' as const }
             }
@@ -9489,28 +9637,38 @@ describe('registerPtyHandlers', () => {
       const adoptedOwner = await pendingRuntimeAdoption
       expect(adoptedOwner).toMatchObject({ materialized: true })
 
-      const claimedResultPromise = spawnController.spawn({
-        cols: 120,
-        rows: 40,
-        cwd,
-        command: 'codex resume should-not-run',
-        launchAgent: 'codex',
-        worktreeId,
-        preAllocatedHandle: 'term-live-owner',
-        tabId,
-        leafId,
-        env: { ORCA_PANE_KEY: paneKey },
-        persistHostSessionBinding: true,
-        adoptedStablePane: adoptedOwner,
-        agentSessionEnsure: {
-          claim: {
-            ...recoveredAgentClaim,
-            identityDigest: 'ccccccccccccccccccccccccccccccccccccccccccc'
+      let materializedSpawnReady = false
+      const claimedResultPromise = spawnController
+        .spawn({
+          cols: 120,
+          rows: 40,
+          cwd,
+          command: 'codex resume should-not-run',
+          launchAgent: 'codex',
+          worktreeId,
+          preAllocatedHandle: 'term-live-owner',
+          tabId,
+          leafId,
+          env: { ORCA_PANE_KEY: paneKey },
+          persistHostSessionBinding: true,
+          adoptedStablePane: adoptedOwner,
+          agentSessionEnsure: {
+            claim: {
+              ...recoveredAgentClaim,
+              identityDigest: 'ccccccccccccccccccccccccccccccccccccccccccc'
+            },
+            surface: { worktreeId, tabId, leafId, terminalHandle: 'term-live-owner' }
           },
-          surface: { worktreeId, tabId, leafId, terminalHandle: 'term-live-owner' }
-        },
-        agentSessionCreateOperationId: 'create-op-must-not-run'
-      })
+          agentSessionCreateOperationId: 'create-op-must-not-run'
+        })
+        .then((result) => {
+          materializedSpawnReady = true
+          return result
+        })
+      await vi.waitFor(() => expect(ensureForDistro).toHaveBeenCalledTimes(3))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(materializedSpawnReady).toBe(false)
+      releaseMaterializedRelay()
       const [rendererFirstResult, claimedResult] = await Promise.all([
         rendererFirstMount,
         claimedResultPromise
@@ -9539,6 +9697,8 @@ describe('registerPtyHandlers', () => {
       expect(
         mainWindow.webContents.send.mock.calls.filter(([channel]) => channel === 'pty:spawned')
       ).toHaveLength(1)
+      expect(ensureForDistro).toHaveBeenCalledTimes(3)
+      ensureForDistro.mockRestore()
     }
   )
 
@@ -17874,9 +18034,10 @@ describe('registerPtyHandlers', () => {
   it('refreshes the WSL hook relay for the distro a reattached pane already owns', async () => {
     // Why here and not only in the helper's unit test: nothing else catches pty.ts dropping the
     // reattach call — the manager owns the hooks/platform gating this spy stands in for.
+    let releaseRelay!: () => void
     const ensureForDistro = vi
-      .spyOn(wslHookRelayManager, 'ensureForDistro')
-      .mockImplementation(() => {})
+      .spyOn(wslHookRelayManager, 'ensureForDistroReady')
+      .mockImplementation(() => new Promise<void>((resolve) => (releaseRelay = resolve)))
     setLocalPtyProvider({
       spawn: vi.fn(async () => ({ id: 'pty-wsl', isReattach: true, wslDistro: 'Ubuntu-24.04' })),
       write: vi.fn(),
@@ -17891,10 +18052,87 @@ describe('registerPtyHandlers', () => {
     registerPtyHandlers(mainWindow as never)
 
     try {
-      await handlers.get('pty:spawn')!(null, { cols: 80, rows: 24, sessionId: 'pty-wsl' })
+      let spawnReady = false
+      const spawn = (
+        handlers.get('pty:spawn')!(null, {
+          cols: 80,
+          rows: 24,
+          sessionId: 'pty-wsl'
+        }) as Promise<unknown>
+      ).then(() => {
+        spawnReady = true
+      })
+      await vi.waitFor(() => expect(ensureForDistro).toHaveBeenCalledWith('Ubuntu-24.04'))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(spawnReady).toBe(false)
+
+      releaseRelay()
+      await spawn
+      expect(spawnReady).toBe(true)
       expect(ensureForDistro).toHaveBeenCalledWith('Ubuntu-24.04')
     } finally {
       ensureForDistro.mockRestore()
+    }
+  })
+
+  it('publishes a WSL reattach within the optional relay readiness budget', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let releaseRelay!: () => void
+    let relayCompleted = false
+    const ensureForDistro = vi
+      .spyOn(wslHookRelayManager, 'ensureForDistroReady')
+      .mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseRelay = () => {
+              relayCompleted = true
+              resolve()
+            }
+          })
+      )
+    setLocalPtyProvider({
+      spawn: vi.fn(async () => ({ id: 'pty-wsl-budget', isReattach: true, wslDistro: 'Ubuntu' })),
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      shutdown: vi.fn(),
+      onData: vi.fn(() => vi.fn()),
+      onExit: vi.fn(() => vi.fn()),
+      listProcesses: vi.fn(async () => []),
+      getForegroundProcess: vi.fn(async () => null)
+    } as never)
+    registerPtyHandlers(mainWindow as never)
+
+    try {
+      let spawnReady = false
+      const spawn = (
+        handlers.get('pty:spawn')!(null, {
+          cols: 80,
+          rows: 24,
+          sessionId: 'pty-wsl-budget'
+        }) as Promise<unknown>
+      ).then(() => {
+        spawnReady = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ensureForDistro).toHaveBeenCalledWith('Ubuntu')
+      await vi.advanceTimersByTimeAsync(WSL_HOOK_RELAY_REATTACH_FAIL_OPEN_MS - 1)
+      expect(spawnReady).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await spawn
+      expect(spawnReady).toBe(true)
+      expect(relayCompleted).toBe(false)
+
+      releaseRelay()
+      await Promise.resolve()
+      expect(relayCompleted).toBe(true)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('timed out'))
+    } finally {
+      ensureForDistro.mockRestore()
+      warn.mockRestore()
+      vi.useRealTimers()
     }
   })
 

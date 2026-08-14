@@ -1,8 +1,10 @@
 type FirstWindowStartupServices = {
   startDaemonPtyProvider: (signal: AbortSignal) => Promise<void>
   startAgentHookServer: (signal: AbortSignal) => Promise<void>
+  reconcileWslHookRelays: () => Promise<void>
   onDaemonError: (error: unknown) => void
   onAgentHookServerError: (error: unknown) => void
+  onWslHookRelayReconciliationError: (error: unknown) => void
 }
 
 type StartupService = {
@@ -62,8 +64,10 @@ function startService(
 export function startFirstWindowStartupServices({
   startDaemonPtyProvider,
   startAgentHookServer,
+  reconcileWslHookRelays,
   onDaemonError,
-  onAgentHookServerError
+  onAgentHookServerError,
+  onWslHookRelayReconciliationError
 }: FirstWindowStartupServices): FirstWindowStartupServicesResult {
   // Why: daemon startup and hook-server binding are independent, but both gate
   // restored terminals; run them together so cold-start latency is max(), not sum().
@@ -74,10 +78,16 @@ export function startFirstWindowStartupServices({
   // strand any fallback PTYs that spawn after the gate opens.
   const daemon = startService('daemon PTY provider', startDaemonPtyProvider, onDaemonError)
   const hooks = startService('agent hook server', startAgentHookServer, onAgentHookServerError)
-  const allServicesReady = Promise.all([daemon.ready, hooks.ready]).then(() => undefined)
+  let failOpened = false
+  const startupAuthoritiesReady = Promise.all([daemon.ready, hooks.ready]).then(() => undefined)
+  const wslHookRelayReconciliation = startupAuthoritiesReady
+    .then(() => (failOpened ? undefined : reconcileWslHookRelays()))
+    .catch(onWslHookRelayReconciliationError)
+    .then(() => undefined)
+  void wslHookRelayReconciliation
   let windowTimeout: ReturnType<typeof setTimeout> | null = null
   let failOpenTimeout: ReturnType<typeof setTimeout> | null = null
-  const servicesSettled = allServicesReady.finally(() => {
+  const startupAuthoritiesSettled = startupAuthoritiesReady.finally(() => {
     if (windowTimeout) {
       clearTimeout(windowTimeout)
     }
@@ -87,18 +97,19 @@ export function startFirstWindowStartupServices({
   })
   const failOpenReady = new Promise<void>((resolve) => {
     failOpenTimeout = setTimeout(() => {
+      failOpened = true
       daemon.reportTimeout()
       hooks.reportTimeout()
       resolve()
     }, LOCAL_PTY_STARTUP_FAIL_OPEN_TIMEOUT_MS)
   })
   const firstWindowReady = Promise.race([
-    servicesSettled,
+    startupAuthoritiesSettled,
     new Promise<void>((resolve) => {
       windowTimeout = setTimeout(resolve, FIRST_WINDOW_STARTUP_SERVICE_TIMEOUT_MS)
     })
   ])
-  const localPtyReady = Promise.race([servicesSettled, failOpenReady])
+  const localPtyReady = Promise.race([startupAuthoritiesSettled, failOpenReady])
   // Why: destructive routing only needs daemon authority. A stalled optional
   // hook server must not hold terminal close for the full fail-open window.
   const localPtyProviderReady = Promise.race([daemon.ready, failOpenReady])

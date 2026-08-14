@@ -4483,10 +4483,19 @@ export function registerPtyHandlers(
             leafId: preAdoptedStablePane.owner.leafId
           }
         }
-        ensureWslHookRelayForReattach(
-          { isReattach: true, wslDistro: preAdoptedStablePane.result.wslDistro },
-          args.connectionId
-        )
+        if (!args.connectionId && result.wslDistro?.trim()) {
+          runtime?.beginPtyRegistration?.(result.id, result.incarnationId)
+          try {
+            await ensureWslHookRelayForReattach(
+              { isReattach: true, wslDistro: result.wslDistro },
+              args.connectionId
+            )
+            runtime?.assertPtyRegistrationAllowed?.(result.id, result.incarnationId)
+          } catch (error) {
+            runtime?.cancelPendingPtyRegistration?.(result.id, result.incarnationId)
+            throw error
+          }
+        }
         if (!args.connectionId) {
           options?.onCodexHomePtySpawned?.({
             id: result.id,
@@ -5090,7 +5099,6 @@ export function registerPtyHandlers(
               snapshotKittyFlagsCoverReconciledSeq = false
             }
           }
-          ensureWslHookRelayForReattach(result, args.connectionId)
           runtime?.preparePtyExecutionContext?.(
             result.id,
             args.connectionId
@@ -5099,6 +5107,9 @@ export function registerPtyHandlers(
                 ? expectedWslDistro
                 : result.wslDistro
           )
+          await ensureWslHookRelayForReattach(result, args.connectionId)
+          // Why: the PTY can exit while WSL relay readiness is pending.
+          runtime?.assertPtyRegistrationAllowed?.(result.id, result.incarnationId)
         } catch (err) {
           if (
             (isNewDaemonSession || preparedProvisionalExecutionContext) &&
@@ -6632,7 +6643,6 @@ export function registerPtyHandlers(
               snapshotKittyFlagsCoverReconciledSeq = false
             }
           }
-          ensureWslHookRelayForReattach(result, args.connectionId)
           runtime?.preparePtyExecutionContext?.(
             result.id,
             args.connectionId
@@ -6641,6 +6651,9 @@ export function registerPtyHandlers(
                 ? expectedWslDistro
                 : result.wslDistro
           )
+          await ensureWslHookRelayForReattach(result, args.connectionId)
+          // Why: the PTY can exit while WSL relay readiness is pending.
+          runtime?.assertPtyRegistrationAllowed?.(result.id, result.incarnationId)
           spawnTiming.mark('provider_spawn')
         } catch (err) {
           if ((isMintedSessionId || preparedProvisionalExecutionContext) && effectiveSessionAppId) {

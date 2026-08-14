@@ -16,6 +16,7 @@ import {
   type WslRelayStartupFailure
 } from './wsl-hook-relay-sentinel'
 import { addOrcaWslInteropEnv } from '../pty/wsl-orca-env'
+import { wslHookRelayStateKey } from './wsl-hook-relay-state-key'
 import {
   WSL_HOOK_RELAY_BUNDLE_NAME,
   WSL_HOOK_RELAY_DIR,
@@ -140,14 +141,8 @@ export function spawnWslRelayProcess(
   })
 }
 
-/** True when the distro shows in `wsl --list --running`. Listing does NOT
- *  boot anything — unlike `wsl -d`, which starts a stopped distro. The
- *  restart timer must check this so relay recovery never resurrects a VM the
- *  user shut down with `wsl --shutdown`. Fails CLOSED (false) on probe
- *  errors: booting a VM the user shut down is worse than a skipped restart
- *  (the next WSL PTY spawn re-ensures), and a wsl.exe too wedged to list
- *  distros would not have launched the relay anyway. */
-export function isWslDistroRunning(distro: string): Promise<boolean> {
+/** One non-booting snapshot; null fails closed when WSL cannot report authority. */
+export function listRunningWslDistros(): Promise<string[] | null> {
   return new Promise((resolve) => {
     execFile(
       'wsl.exe',
@@ -157,18 +152,24 @@ export function isWslDistroRunning(distro: string): Promise<boolean> {
       { env: { ...process.env, WSL_UTF8: '1' }, timeout: 10_000, windowsHide: true },
       (err, stdout) => {
         if (err) {
-          resolve(false)
+          resolve(null)
           return
         }
-        const wanted = distro.trim().toLowerCase()
         const running = decodeWslText(String(stdout))
           .split(/\r?\n/)
-          .map((line) => line.trim().toLowerCase())
+          .map((line) => line.trim())
           .filter(Boolean)
-        resolve(running.includes(wanted))
+        resolve(running)
       }
     )
   })
+}
+
+/** Recovery must not resurrect a distro the user stopped with `wsl --shutdown`. */
+export async function isWslDistroRunning(distro: string): Promise<boolean> {
+  const running = await listRunningWslDistros()
+  const wanted = wslHookRelayStateKey(distro)
+  return running?.some((candidate) => wslHookRelayStateKey(candidate) === wanted) ?? false
 }
 
 export function runWslInstallProcess(
@@ -233,12 +234,7 @@ export type WslRelayLaunchIo = {
   transientRetryDelayMs: number
 }
 
-/** Spawn → sentinel → connect, with the guest-install/retry policy: stale or
- *  missing installs get exactly one streamed reinstall, wsl.exe's transient
- *  "Catastrophic failure (E_UNEXPECTED)" gets a bounded retry, a distro
- *  without node >= 18 reports through `onNoNode`. Terminal failures report
- *  through `onFailure`; non-startup errors propagate to the caller. */
-export async function launchWslRelayWithInstall(options: {
+type WslRelayLaunchOptions = {
   distro: string
   env: NodeJS.ProcessEnv
   bundleJsPath: string
@@ -248,15 +244,29 @@ export async function launchWslRelayWithInstall(options: {
   onChild: (child: ChildProcessWithoutNullStreams) => void
   onNoNode: () => void
   onFailure: (message: string) => void
+  continueAfterFailure?: () => Promise<boolean>
+  onContinuationBlocked: () => void
   connect: (transport: MultiplexerTransport, child: ChildProcessWithoutNullStreams) => Promise<void>
-}): Promise<void> {
+}
+
+/** Spawn → sentinel → connect, with the guest-install/retry policy: stale or
+ *  missing installs get exactly one streamed reinstall, wsl.exe's transient
+ *  "Catastrophic failure (E_UNEXPECTED)" gets a bounded retry, a distro
+ *  without node >= 18 reports through `onNoNode`. Terminal failures report
+ *  through `onFailure`; non-startup errors propagate to the caller. */
+export async function launchWslRelayWithInstall(options: WslRelayLaunchOptions): Promise<void> {
   const { distro, env, bundleJsPath, version, io } = options
   let installTried = false
   let transientRetries = 0
+  let continuationRequiresRunning = false
   for (;;) {
     if (options.isDisposed()) {
       return
     }
+    if (continuationRequiresRunning && !(await canContinueRelayStartup(options))) {
+      return
+    }
+    continuationRequiresRunning = false
     const child = io.spawnRelay(distro, env, version)
     options.onChild(child)
     try {
@@ -283,13 +293,18 @@ export async function launchWslRelayWithInstall(options: {
       ) {
         transientRetries++
         await new Promise((resolve) => setTimeout(resolve, io.transientRetryDelayMs))
+        continuationRequiresRunning = true
         continue
       }
       if (!installTried) {
+        if (!(await canContinueRelayStartup(options))) {
+          return
+        }
         installTried = true
         const script = buildGuestInstallScript(io.readBundle(bundleJsPath), version)
         const result = await io.runInstall(distro, script, env)
         if (result.code === 0) {
+          continuationRequiresRunning = true
           continue
         }
         options.onFailure(
@@ -301,6 +316,20 @@ export async function launchWslRelayWithInstall(options: {
       return
     }
   }
+}
+
+async function canContinueRelayStartup(options: WslRelayLaunchOptions): Promise<boolean> {
+  let canContinue = true
+  try {
+    canContinue = (await options.continueAfterFailure?.()) ?? true
+  } catch {
+    canContinue = false
+  }
+  const disposed = options.isDisposed()
+  if (!disposed && !canContinue) {
+    options.onContinuationBlocked()
+  }
+  return !disposed && canContinue
 }
 
 export function formatWslRelayFailure(failure: WslRelayStartupFailure): string {
