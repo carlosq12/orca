@@ -95,9 +95,10 @@ export function ShortcutsPane(): React.JSX.Element {
           disabledTuiAgents,
           pluginCommands,
           keybindings,
+          keybindingSnapshot,
           platform
         }),
-      [disabledTuiAgents, keybindings, pluginCommands]
+      [disabledTuiAgents, keybindings, keybindingSnapshot, pluginCommands]
     )
   const definitionForAction = (actionId: KeybindingActionId): KeybindingDefinition | null =>
     definitionsByAction.get(actionId) ?? getKeybindingDefinition(actionId)
