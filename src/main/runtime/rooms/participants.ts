@@ -279,6 +279,7 @@ export class RoomParticipantStore {
           `SELECT p.* FROM room_participants p
          WHERE p.actor_kind = 'agent' AND p.state = 'online'
            AND p.terminal_handle IS NOT NULL
+           AND p.terminal_surface_visible = 0
            AND MAX(
              p.created_at,
              COALESCE((SELECT MAX(m.created_at) FROM room_messages m WHERE m.sender_id = p.id), 0),

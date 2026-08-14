@@ -66,7 +66,10 @@ async function hibernateParticipant(
     } else if (status.status !== 'idle') {
       return
     }
-    await adapter.stop(current)
+    const stopped = await adapter.stop(current)
+    if (!stopped.ptyKilled) {
+      return
+    }
   }
   markRoomParticipantSleeping(args.db, args.emit, participant)
 }
@@ -76,10 +79,7 @@ export function markRoomParticipantSleeping(
   emit: (roomId: string, event: RoomEvent) => void,
   participant: RoomParticipant
 ): RoomParticipant {
-  const updated = db.participants.update(participant.id, {
-    state: 'sleeping',
-    terminalSurfaceVisible: false
-  })
+  const updated = db.participants.update(participant.id, { state: 'sleeping' })
   emit(updated.roomId, { type: 'participant.updated', participant: updated })
   return updated
 }

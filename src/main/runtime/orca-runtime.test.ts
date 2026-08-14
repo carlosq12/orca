@@ -29288,6 +29288,32 @@ describe('OrcaRuntimeService', () => {
     expect(closeTerminal).toHaveBeenCalledWith('laptop-tab')
   })
 
+  it('waits for confirmed PTY exit only when requested', async () => {
+    const spawn = vi.fn().mockResolvedValue({ id: 'room-pty' })
+    const kill = vi.fn(() => true)
+    const stopAndWait = vi.fn(async () => true)
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setNotifier({ closeTerminal: vi.fn() } as never)
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill,
+      stopAndWait,
+      getForegroundProcess: async () => null
+    })
+    const terminal = await runtime.createTerminal(`id:${TEST_WORKTREE_ID}`, {
+      tabId: 'room-tab',
+      leafId: HEADLESS_LEAF_ID
+    })
+
+    await expect(
+      runtime.closeTerminal(terminal.handle, { force: true, waitForExit: true })
+    ).resolves.toMatchObject({ ptyKilled: true })
+
+    expect(stopAndWait).toHaveBeenCalledWith('room-pty')
+    expect(kill).not.toHaveBeenCalled()
+  })
+
   it('waits for renderer acknowledgement before returning a whole-tab close receipt', async () => {
     const { runtimeStore } = makeRuntimeStoreWithWorkspaceSession(
       makeWorkspaceSessionWithHeadlessTerminal()

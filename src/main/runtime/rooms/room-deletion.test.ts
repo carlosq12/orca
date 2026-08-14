@@ -160,7 +160,10 @@ describe('room deletion', () => {
       await first
 
       expect(harness.closeTerminal).toHaveBeenCalledOnce()
-      expect(harness.closeTerminal).toHaveBeenCalledWith('term-codex', { force: true })
+      expect(harness.closeTerminal).toHaveBeenCalledWith('term-codex', {
+        force: true,
+        waitForExit: true
+      })
       expect(harness.cleanupDeletedRoomResources).toHaveBeenCalledOnce()
       expect(() => service.snapshot(snapshot.room.id)).toThrow('room_not_found')
       await expect(access(attachmentPath)).rejects.toThrow()
@@ -228,7 +231,10 @@ describe('room deletion', () => {
 
       await restore
       await deletion
-      expect(harness.closeTerminal).toHaveBeenCalledWith('term-restored', { force: true })
+      expect(harness.closeTerminal).toHaveBeenCalledWith('term-restored', {
+        force: true,
+        waitForExit: true
+      })
       expect(() => service.db.participants.get(participant.id)).toThrow(
         'room_participant_not_found'
       )

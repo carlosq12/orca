@@ -56,7 +56,10 @@ export type RoomHarnessRuntime = {
     options?: { confirmForeground?: boolean }
   ): Promise<RuntimeTerminalAgentStatus>
   getTerminalProcessIncarnation(handle: string): string | null
-  closeTerminal(handle: string, options?: { force?: boolean }): Promise<RuntimeTerminalClose>
+  closeTerminal(
+    handle: string,
+    options?: { force?: boolean; waitForExit?: boolean }
+  ): Promise<RuntimeTerminalClose>
   waitForTerminal(
     handle: string,
     options?: { condition?: 'exit' | 'tui-idle'; timeoutMs?: number }

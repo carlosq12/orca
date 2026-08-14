@@ -134,7 +134,10 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
     ).resolves.toContain('/worktrees/worktree-1/')
     await expect(adapter.stop(launched)).resolves.toMatchObject({ ptyKilled: true })
     // Room-owned stops must bypass the view-close guard and really kill the PTY.
-    expect(runtime.closeTerminal).toHaveBeenCalledWith(launched.terminalHandle, { force: true })
+    expect(runtime.closeTerminal).toHaveBeenCalledWith(launched.terminalHandle, {
+      force: true,
+      waitForExit: true
+    })
 
     const providerSession = {
       key: 'session_id' as const,

@@ -28094,7 +28094,7 @@ export class OrcaRuntimeService {
 
   async closeTerminal(
     handle: string,
-    options?: { force?: boolean }
+    options?: { force?: boolean; waitForExit?: boolean }
   ): Promise<RuntimeTerminalClose> {
     const pty = this.getLivePtyForHandle(handle)
     // A room-owned harness outlives its terminal view — but room-owned stops
@@ -28122,7 +28122,9 @@ export class OrcaRuntimeService {
       const siblingCount = surface?.tab.parentLayout
         ? countTerminalLayoutLeaves(surface.tab.parentLayout.root)
         : this.countLeavesInTab(tabId)
-      const ptyKilled = this.ptyController?.kill(pty.pty.ptyId) ?? false
+      const ptyKilled = options?.waitForExit
+        ? ((await this.ptyController?.stopAndWait?.(pty.pty.ptyId)) ?? false)
+        : (this.ptyController?.kill(pty.pty.ptyId) ?? false)
       if (!ptyKilled || siblingCount <= 1) {
         if (surface) {
           // Why: paired viewers keep ended streams mounted until the HUB publishes removal, so explicit close uses the durable host-tab transaction instead of viewer-local exit handling.
@@ -28144,7 +28146,9 @@ export class OrcaRuntimeService {
     const { leaf } = this.getLiveLeafForHandle(handle)
     let ptyKilled = false
     if (leaf.ptyId) {
-      ptyKilled = this.ptyController?.kill(leaf.ptyId) ?? false
+      ptyKilled = options?.waitForExit
+        ? ((await this.ptyController?.stopAndWait?.(leaf.ptyId)) ?? false)
+        : (this.ptyController?.kill(leaf.ptyId) ?? false)
     }
     // Why: in a multi-pane tab, killing the PTY is enough (renderer's exit handler closes the pane); an extra IPC close would race it and close the whole tab.
     const siblingCount = this.countLeavesInTab(leaf.tabId)

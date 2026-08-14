@@ -126,7 +126,10 @@ export class PtyRoomHarnessAdapter implements RoomHarnessAdapter {
   }
 
   stop(binding: RoomHarnessBinding): Promise<RuntimeTerminalClose> {
-    return this.runtime.closeTerminal(binding.terminalHandle, { force: true })
+    return this.runtime.closeTerminal(binding.terminalHandle, {
+      force: true,
+      waitForExit: true
+    })
   }
 
   async resume(worktreeId: string, historyId: string): Promise<RoomHarnessBinding> {

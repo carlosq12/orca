@@ -200,6 +200,7 @@ describe('RoomService lifecycle', () => {
       terminalHandle: 'term-old',
       providerSession
     })
+    service.db.participants.update(participant.id, { terminalSurfaceVisible: true })
     service.db.deliveryConfiguration.commit(participant.id, {
       providerSessionKey: providerSession.key,
       providerSessionId: providerSession.id,
@@ -212,7 +213,8 @@ describe('RoomService lifecycle', () => {
     expect(harness.ensureAgentSession).not.toHaveBeenCalled()
     expect(service.db.participants.get(participant.id)).toMatchObject({
       terminalHandle: 'term-old',
-      state: 'sleeping'
+      state: 'sleeping',
+      terminalSurfaceVisible: true
     })
     const { configuration } = service.db.deliveryConfiguration.pending({
       participant: service.db.participants.get(participant.id),
