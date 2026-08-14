@@ -4539,7 +4539,7 @@ function SourceControlInner(): React.JSX.Element {
         })
         return
       }
-      const language = detectLanguage(entry.path)
+      const language = /\.markdown$/i.test(entry.path) ? 'markdown' : detectLanguage(entry.path)
       const filePath = joinPath(worktreePath, entry.path)
       // Why: unstaged markdown diffs open as an edit tab in Changes view (one tab per file); staged diffs still get a separate diff tab since that isn't what the editor edits.
       if (language === 'markdown' && entry.area === 'unstaged') {
