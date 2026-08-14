@@ -10,6 +10,7 @@ import {
   RoomIdentity,
   RoomSubscription
 } from './rooms-schemas'
+import { withoutRoomAgentOwners } from '../../rooms/participant-ownership'
 
 const Unsubscribe = z.object({ subscriptionId: z.string().trim().min(1).max(256) }).strict()
 
@@ -183,11 +184,24 @@ export const ROOM_CORE_METHODS: readonly RpcAnyMethod[] = [
     })
   }),
   defineMethod({
-    name: 'rooms.participants.attachable',
-    params: z.object({ worktreeId: z.string().trim().min(1).max(1024) }).strict(),
-    handler: async (params, { runtime }) => ({
-      participants: await runtime.getRoomService().listAttachableAgents(params.worktreeId)
-    })
+    name: 'rooms.participants.existing',
+    params: z
+      .object({
+        worktreeId: z.string().trim().min(1).max(1024),
+        agent: HarnessAgent
+      })
+      .strict(),
+    handler: async (params, { runtime }) => {
+      const service = runtime.getRoomService()
+      return {
+        participants: withoutRoomAgentOwners(
+          service.db.participants,
+          await runtime.listRoomExistingAgents(params.worktreeId, params.agent),
+          params.worktreeId,
+          params.agent
+        )
+      }
+    }
   }),
   defineMethod({
     name: 'rooms.participants.remove',

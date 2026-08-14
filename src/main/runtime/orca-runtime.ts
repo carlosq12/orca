@@ -129,9 +129,10 @@ import { RoomService } from './rooms/service'
 import type { RoomDeletionManifest } from './rooms/database'
 import {
   ROOM_HARNESS_AGENTS,
-  type RoomAttachableAgent,
+  type RoomRunningAgent,
   type RoomAttachment,
   type RoomEvent,
+  type RoomExistingAgentCandidate,
   type RoomHarnessAgent,
   type RoomParticipant,
   type RoomProviderSession
@@ -551,7 +552,11 @@ import {
   listAiVaultSessions
 } from '../ai-vault/cached-session-list'
 import { resolveLocalAiVaultSessionTitles } from '../ai-vault/session-title-resolver'
-import type { AiVaultListArgs, AiVaultListResult } from '../../shared/ai-vault-types'
+import type {
+  AiVaultListArgs,
+  AiVaultListResult,
+  AiVaultSession
+} from '../../shared/ai-vault-types'
 import type {
   AiVaultSessionTitleRequest,
   AiVaultSessionTitlesResult
@@ -3991,13 +3996,13 @@ export class OrcaRuntimeService {
     this.notifier?.roomEvent?.(roomId, event)
   }
 
-  async listRoomAttachableAgents(worktreeId: string): Promise<RoomAttachableAgent[]> {
+  async listRoomRunningAgents(worktreeId: string): Promise<RoomRunningAgent[]> {
     const listed = await this.listTerminals(`id:${worktreeId}`, 200, {
       requireFreshPtyLiveness: true
     })
     const supported = new Set<string>(ROOM_HARNESS_AGENTS)
     const results = await Promise.all(
-      listed.terminals.map(async (terminal): Promise<RoomAttachableAgent | null> => {
+      listed.terminals.map(async (terminal): Promise<RoomRunningAgent | null> => {
         // Rooms adopt what this returns: demand live-process evidence so a
         // dead agent's leftover title never offers a bare shell for adoption.
         const status = await this.getTerminalAgentStatus(terminal.handle, {
@@ -4016,7 +4021,7 @@ export class OrcaRuntimeService {
           return null
         }
         return {
-          agent: agent as RoomAttachableAgent['agent'],
+          agent: agent as RoomRunningAgent['agent'],
           worktreeId,
           terminalHandle: terminal.handle,
           paneKey,
@@ -4025,7 +4030,69 @@ export class OrcaRuntimeService {
         }
       })
     )
-    return results.filter((item): item is RoomAttachableAgent => item !== null)
+    return results.filter((item): item is RoomRunningAgent => item !== null)
+  }
+
+  async listRoomExistingAgents(
+    worktreeId: string,
+    agent: RoomHarnessAgent
+  ): Promise<RoomExistingAgentCandidate[]> {
+    const [running, history] = await Promise.all([
+      this.listRoomRunningAgents(worktreeId),
+      this.listRoomHistoricalSessions(worktreeId, agent)
+    ])
+    const historyBySession = new Map(
+      history.map((session) => [`session_id\0${session.sessionId}`, session])
+    )
+    const runningSessions = new Set<string>()
+    const candidates: RoomExistingAgentCandidate[] = []
+    for (const live of running) {
+      if (live.agent !== agent) {
+        continue
+      }
+      const providerKey = live.providerSession
+        ? `${live.providerSession.key}\0${live.providerSession.id}`
+        : null
+      if (providerKey && runningSessions.has(providerKey)) {
+        continue
+      }
+      if (providerKey) {
+        runningSessions.add(providerKey)
+      }
+      const session = providerKey ? historyBySession.get(providerKey) : undefined
+      if (session) {
+        historyBySession.delete(`session_id\0${session.sessionId}`)
+      }
+      candidates.push({
+        id: session?.id ?? `running:${live.terminalHandle}:${live.paneKey}`,
+        agent,
+        title: live.title ?? session?.title ?? null,
+        status: 'running',
+        model: session?.model ?? null,
+        updatedAt: session?.updatedAt ?? session?.modifiedAt ?? null,
+        providerSession: live.providerSession,
+        terminalHandle: live.terminalHandle,
+        paneKey: live.paneKey,
+        ...(session ? { historyId: session.id } : {})
+      })
+    }
+    for (const session of historyBySession.values()) {
+      candidates.push({
+        id: session.id,
+        agent,
+        title: session.title,
+        status: 'history',
+        model: session.model,
+        updatedAt: session.updatedAt ?? session.modifiedAt,
+        providerSession: {
+          key: 'session_id',
+          id: session.sessionId,
+          transcriptPath: session.filePath
+        },
+        historyId: session.id
+      })
+    }
+    return candidates
   }
 
   async resolveRoomHistoricalSession(
@@ -4033,16 +4100,8 @@ export class OrcaRuntimeService {
     agent: RoomHarnessAgent,
     historyId: string
   ): Promise<RoomProviderSession> {
-    const worktree = await this.resolveWorktreeSelector(`id:${worktreeId}`)
-    const expectedAgent = agent === 'openclaude' ? 'claude' : agent
-    const result = await this.listAiVaultSessions({ unlimited: true, scopePaths: [worktree.path] })
-    const session = result.sessions.find(
-      (candidate) =>
-        candidate.id === historyId &&
-        candidate.agent === expectedAgent &&
-        isAiVaultSessionResumableContent(candidate) &&
-        candidate.cwd !== null &&
-        isAiVaultSessionInWorkspacePath(worktree.path, candidate.cwd)
+    const session = (await this.listRoomHistoricalSessions(worktreeId, agent)).find(
+      (candidate) => candidate.id === historyId
     )
     if (!session) {
       throw new Error('room_historical_session_not_found')
@@ -4052,6 +4111,22 @@ export class OrcaRuntimeService {
       id: session.sessionId,
       transcriptPath: session.filePath
     }
+  }
+
+  private async listRoomHistoricalSessions(
+    worktreeId: string,
+    agent: RoomHarnessAgent
+  ): Promise<AiVaultSession[]> {
+    const worktree = await this.resolveWorktreeSelector(`id:${worktreeId}`)
+    const expectedAgent = agent === 'openclaude' ? 'claude' : agent
+    const result = await this.listAiVaultSessions({ unlimited: true, scopePaths: [worktree.path] })
+    return result.sessions.filter(
+      (candidate) =>
+        candidate.agent === expectedAgent &&
+        isAiVaultSessionResumableContent(candidate) &&
+        candidate.cwd !== null &&
+        isAiVaultSessionInWorkspacePath(worktree.path, candidate.cwd)
+    )
   }
 
   async stageRoomAttachment(

@@ -643,6 +643,21 @@ describe('RoomDatabase', () => {
       })
     ).toThrow('room_agent_already_in_room')
 
+    database.participants.update(agent.id, {
+      worktreeId: 'worktree-1',
+      providerSession: { key: 'session_id', id: 'session-1' }
+    })
+    expect(() =>
+      database.participants.add({
+        roomId: second.room.id,
+        identity: 'openclaude',
+        displayName: 'OpenClaude',
+        agent: 'openclaude',
+        worktreeId: 'worktree-1',
+        providerSession: { key: 'session_id', id: 'session-1' }
+      })
+    ).toThrow('room_agent_already_in_room')
+
     database.providerMessages.observeSnapshot(agent.id, 'session-1', ['old'])
     database.providerMessages.observeSnapshot(agent.id, 'session-1', ['old'])
     expect(database.providerMessages.hasObservedSession(agent.id, 'session-1')).toBe(true)

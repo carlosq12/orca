@@ -7,6 +7,7 @@ import {
   type RoomProviderSession
 } from '../../../shared/rooms'
 import { participantFromRow, type RoomRow } from './rows'
+import { findRoomAgentOwner, type RoomAgentOwnershipIdentity } from './participant-ownership'
 
 const ROOM_PARTICIPANT_COLUMNS = `id, room_id, identity, display_name, actor_kind, agent,
   role_id, worktree_id, pane_key, terminal_handle, provider_session_json, process_incarnation,
@@ -116,7 +117,7 @@ export class RoomParticipantStore {
         throw new Error('room_role_not_found')
       }
     }
-    if (input.paneKey && this.findByPaneKey(input.paneKey)) {
+    if (this.findOwner(input)) {
       throw new Error('room_agent_already_in_room')
     }
     const id = input.id ?? randomUUID()
@@ -254,24 +255,18 @@ export class RoomParticipantStore {
   }
 
   findByPaneKey(paneKey: string): RoomParticipant | null {
-    const row = this.db
-      .prepare("SELECT * FROM room_participants WHERE pane_key = ? AND actor_kind = 'agent'")
-      .get(paneKey) as RoomRow | undefined
-    return row ? participantFromRow(row) : null
+    return this.findOwner({ paneKey })
   }
 
   findByTerminalHandle(terminalHandle: string): RoomParticipant | null {
-    const row = this.db
-      .prepare("SELECT * FROM room_participants WHERE terminal_handle = ? AND actor_kind = 'agent'")
-      .get(terminalHandle) as RoomRow | undefined
-    return row ? participantFromRow(row) : null
+    return this.findOwner({ terminalHandle })
   }
 
-  /** Hibernation candidates: bound online agents whose last COMMUNICATION
-   *  (message they sent, delivery they received, or their creation) predates
-   *  `idleBefore`, with no delivery in flight or awaiting a response. Row
-   *  bookkeeping (restarts, reconciles, context refresh) must not count as
-   *  activity, so updated_at is deliberately not consulted. */
+  findOwner(input: RoomAgentOwnershipIdentity): RoomParticipant | null {
+    return findRoomAgentOwner(this.db, input)
+  }
+
+  /** Hibernation uses communication timestamps only; bookkeeping updates are not activity. */
   listIdleAgents(idleBefore: number): RoomParticipant[] {
     return (
       this.db

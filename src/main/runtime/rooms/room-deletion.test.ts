@@ -22,13 +22,54 @@ function runtime(): RoomHarnessRuntime {
     getTerminalProcessIncarnation: () => null,
     closeTerminal: unused,
     waitForTerminal: unused,
-    listRoomAttachableAgents: async () => [],
+    listRoomRunningAgents: async () => [],
+    listRoomExistingAgents: async () => [],
     resolveRoomHistoricalSession: unused,
     stageRoomAttachment: unused
   }
 }
 
 describe('room deletion', () => {
+  it('keeps the room when a participant process stop is unconfirmed', async () => {
+    const harness = runtime()
+    harness.closeTerminal = vi.fn(async (handle) => ({
+      handle,
+      tabId: 'pane-live',
+      ptyKilled: false
+    }))
+    harness.listRoomRunningAgents = vi.fn(async () => [
+      {
+        agent: 'codex' as const,
+        worktreeId: 'worktree-1',
+        terminalHandle: 'term-live',
+        paneKey: 'pane-live',
+        title: 'Codex',
+        providerSession: { key: 'session_id' as const, id: 'session-live' }
+      }
+    ])
+    const service = new RoomService(':memory:', harness)
+    try {
+      const snapshot = service.createRoom({ projectId: 'project-1', name: 'Keep me' })
+      service.db.participants.add({
+        roomId: snapshot.room.id,
+        identity: 'codex',
+        displayName: 'Codex',
+        agent: 'codex',
+        worktreeId: 'worktree-1',
+        paneKey: 'pane-live',
+        terminalHandle: 'term-live',
+        providerSession: { key: 'session_id', id: 'session-live' }
+      })
+
+      await expect(service.deleteRoom(snapshot.room.id)).rejects.toThrow(
+        'room_agent_stop_unconfirmed'
+      )
+      expect(service.db.core.get(snapshot.room.id)).toBeDefined()
+    } finally {
+      service.close()
+    }
+  })
+
   it('waits for an in-flight delivery and rejects new room work', async () => {
     const root = await mkdtemp(join(tmpdir(), 'orca-room-delete-delivery-'))
     const harness = runtime()

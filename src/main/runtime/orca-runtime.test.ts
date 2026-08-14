@@ -41458,6 +41458,72 @@ describe('OrcaRuntimeService', () => {
     }
   })
 
+  it('merges running and historical room sessions by provider identity', async () => {
+    const runtime = createRuntime()
+    const history: AiVaultSession = {
+      id: 'local:codex:session-1:/tmp/session-1.jsonl',
+      executionHostId: 'local',
+      agent: 'codex',
+      sessionId: 'session-1',
+      title: 'Historical title',
+      cwd: TEST_WORKTREE_PATH,
+      branch: null,
+      model: 'gpt-5',
+      filePath: '/tmp/session-1.jsonl',
+      codexHome: null,
+      createdAt: null,
+      updatedAt: '2026-08-04T00:00:00.000Z',
+      modifiedAt: '2026-08-04T00:00:00.000Z',
+      messageCount: 2,
+      totalTokens: 100,
+      previewMessages: [{ role: 'user', text: 'Continue this work', timestamp: null }],
+      queuedMessageCount: 0,
+      subagentTranscriptCount: 0,
+      resumeCommand: 'codex resume session-1',
+      subagent: null
+    }
+    const other = {
+      ...history,
+      id: 'local:codex:session-2:/tmp/session-2.jsonl',
+      sessionId: 'session-2',
+      title: 'Stopped session',
+      filePath: '/tmp/session-2.jsonl'
+    }
+    vi.spyOn(runtime, 'listAiVaultSessions').mockResolvedValue({
+      sessions: [history, other],
+      issues: [],
+      scannedAt: history.modifiedAt
+    })
+    vi.spyOn(runtime, 'listRoomRunningAgents').mockResolvedValue([
+      {
+        agent: 'codex',
+        worktreeId: TEST_WORKTREE_ID,
+        terminalHandle: 'term-1',
+        paneKey: 'pane-1',
+        title: 'Running title',
+        providerSession: { key: 'session_id', id: 'session-1' }
+      },
+      {
+        agent: 'codex',
+        worktreeId: TEST_WORKTREE_ID,
+        terminalHandle: 'term-duplicate',
+        paneKey: 'pane-duplicate',
+        title: 'Duplicate process',
+        providerSession: { key: 'session_id', id: 'session-1' }
+      }
+    ])
+
+    await expect(runtime.listRoomExistingAgents(TEST_WORKTREE_ID, 'codex')).resolves.toEqual([
+      expect.objectContaining({
+        id: history.id,
+        status: 'running',
+        terminalHandle: 'term-1',
+        historyId: history.id
+      }),
+      expect.objectContaining({ id: other.id, status: 'history', historyId: other.id })
+    ])
+  })
+
   it('worktree scan cache: folder metadata invalidation preserves raw scans', async () => {
     vi.mocked(listWorktrees).mockClear()
     const runtime = createRuntime()

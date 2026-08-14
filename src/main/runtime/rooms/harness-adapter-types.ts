@@ -9,9 +9,10 @@ import type {
 import type { NativeChatMessage } from '../../../shared/native-chat-types'
 import type {
   RoomAttachment,
-  RoomAttachableAgent,
+  RoomRunningAgent,
   RoomContextSnapshot,
   RoomEvent,
+  RoomExistingAgentCandidate,
   RoomHarnessAgent,
   RoomProviderSession
 } from '../../../shared/rooms'
@@ -30,7 +31,8 @@ export type RoomHarnessBinding = {
   terminalHandle: string
   paneKey: string
   providerSession: RoomProviderSession | null
-  disposition?: 'created' | 'adopted' | 'attached'
+  disposition?: 'created' | 'adopted'
+  terminalSurfaceVisible?: boolean
 }
 
 export type RoomHarnessRuntime = {
@@ -80,7 +82,11 @@ export type RoomHarnessRuntime = {
     providerSession: RoomProviderSession
   ): void
   emitRoomEvent?(roomId: string, event: RoomEvent): void
-  listRoomAttachableAgents(worktreeId: string): Promise<RoomAttachableAgent[]>
+  listRoomRunningAgents(worktreeId: string): Promise<RoomRunningAgent[]>
+  listRoomExistingAgents(
+    worktreeId: string,
+    agent: RoomHarnessAgent
+  ): Promise<RoomExistingAgentCandidate[]>
   resolveRoomHistoricalSession(
     worktreeId: string,
     agent: RoomHarnessAgent,
@@ -107,7 +113,12 @@ export type RoomHarnessSubscriptionCallbacks = {
 export type RoomHarnessAdapter = {
   readonly agent: RoomHarnessAgent
   launch(worktreeId: string): Promise<RoomHarnessBinding>
-  attach(binding: RoomHarnessBinding): Promise<RoomHarnessBinding>
+  connectExisting(input: {
+    worktreeId: string
+    terminalHandle?: string
+    paneKey?: string
+    historyId?: string
+  }): Promise<RoomHarnessBinding>
   locate(binding: RoomHarnessBinding): Promise<RoomHarnessBinding | null>
   read(binding: RoomHarnessBinding, limit?: number): Promise<RoomHarnessReadResult>
   send(
@@ -122,7 +133,6 @@ export type RoomHarnessAdapter = {
   interrupt(binding: RoomHarnessBinding): Promise<void>
   prepareControl?(binding: RoomHarnessBinding, command: string): Promise<void>
   stop(binding: RoomHarnessBinding): Promise<RuntimeTerminalClose>
-  resume(worktreeId: string, historyId: string): Promise<RoomHarnessBinding>
   restore(
     binding: RoomHarnessBinding,
     preferences?: AgentLaunchPreferences

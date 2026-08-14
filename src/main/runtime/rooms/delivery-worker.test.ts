@@ -83,7 +83,8 @@ describe('room delivery confirmation deadline', () => {
       getTerminalProcessIncarnation: () => 'pty:term-codex:1',
       closeTerminal: unused,
       waitForTerminal: unused,
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: stage
     }

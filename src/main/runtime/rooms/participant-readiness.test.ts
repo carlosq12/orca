@@ -45,7 +45,8 @@ it('accepts a fresh composer while restored status still reports working', async
           }
         })
     ),
-    listRoomAttachableAgents: async () => [],
+    listRoomRunningAgents: async () => [],
+    listRoomExistingAgents: async () => [],
     resolveRoomHistoricalSession: unused,
     stageRoomAttachment: unused
   }
@@ -113,7 +114,8 @@ it('accepts composer proof when a live participant has no fresh hook status', as
     getTerminalProcessIncarnation: () => null,
     closeTerminal: unused,
     waitForTerminal: unused,
-    listRoomAttachableAgents: async () => [],
+    listRoomRunningAgents: async () => [],
+    listRoomExistingAgents: async () => [],
     resolveRoomHistoricalSession: unused,
     stageRoomAttachment: unused
   }

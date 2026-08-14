@@ -34,7 +34,8 @@ function runtime(): RoomHarnessRuntime {
       status: 'running' as const,
       exitCode: null
     }),
-    listRoomAttachableAgents: async () => [],
+    listRoomRunningAgents: async () => [],
+    listRoomExistingAgents: async () => [],
     resolveRoomHistoricalSession: unused,
     stageRoomAttachment: vi.fn(async (_worktreeId, _handle, attachment) =>
       join(tmpdir(), attachment.fileName)
@@ -68,7 +69,7 @@ describe('RoomService lifecycle', () => {
       identity: 'codex',
       displayName: 'Codex',
       agent: 'codex',
-      connection: { kind: 'launch', worktreeId: 'worktree-1' }
+      connection: { kind: 'new', worktreeId: 'worktree-1' }
     })
 
     expect(participant.terminalSurfaceVisible).toBe(false)
@@ -126,7 +127,7 @@ describe('RoomService lifecycle', () => {
       .mockResolvedValue({ handle: 'term-new', isRunningAgent: true, status: 'idle' })
     harness.hideRoomAgentStatusFromRenderer = vi.fn()
     harness.ensureAgentSession = vi.fn()
-    harness.listRoomAttachableAgents = vi.fn(async () => [
+    harness.listRoomRunningAgents = vi.fn(async () => [
       {
         agent: 'codex' as const,
         title: 'Codex',

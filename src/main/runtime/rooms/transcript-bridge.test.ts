@@ -41,7 +41,8 @@ function runtimeStub(
       exitCode: null
     }),
     emitRoomEvent: (_roomId, event) => events.push(event),
-    listRoomAttachableAgents: async () => [],
+    listRoomRunningAgents: async () => [],
+    listRoomExistingAgents: async () => [],
     resolveRoomHistoricalSession: unused,
     stageRoomAttachment: unused
   }

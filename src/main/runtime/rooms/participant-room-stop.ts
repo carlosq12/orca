@@ -1,6 +1,6 @@
 import type { RoomHarnessAgent } from '../../../shared/rooms'
 import type { RoomDatabase } from './database'
-import type { RoomHarnessAdapter } from './harness-adapter'
+import type { RoomHarnessAdapter, RoomHarnessBinding } from './harness-adapter'
 import { roomParticipantHarnessBinding } from './participant-harness-binding'
 import type { RoomTranscriptBridge } from './transcript-bridge'
 
@@ -11,15 +11,34 @@ export async function stopRoomParticipants(
   transcriptBridge: RoomTranscriptBridge
 ): Promise<() => void> {
   const participants = db.participants.list(roomId)
-  await Promise.all(
+  const stops = await Promise.allSettled(
     participants.map(async (participant) => {
-      transcriptBridge.disposeParticipant(participant.id)
       const binding = roomParticipantHarnessBinding(participant)
       if (participant.agent && binding && participant.state !== 'sleeping') {
-        await adapters[participant.agent].stop(binding)
+        await stopRoomParticipantProcess(adapters[participant.agent], binding)
       }
     })
   )
+  const failed = stops.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  )
+  if (failed) {
+    throw failed.reason
+  }
+  participants.forEach((participant) => transcriptBridge.disposeParticipant(participant.id))
   const participantIds = participants.map((participant) => participant.id)
   return () => transcriptBridge.forgetParticipants(participantIds)
+}
+
+export async function stopRoomParticipantProcess(
+  adapter: RoomHarnessAdapter,
+  binding: RoomHarnessBinding
+): Promise<void> {
+  const stopped = await adapter
+    .stop(binding)
+    .then((result) => result.ptyKilled)
+    .catch(() => false)
+  if (!stopped && (await adapter.locate(binding))) {
+    throw new Error('room_agent_stop_unconfirmed')
+  }
 }

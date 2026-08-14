@@ -21,7 +21,8 @@ function runtime(): RoomHarnessRuntime {
     getTerminalProcessIncarnation: () => null,
     closeTerminal: unused,
     waitForTerminal: unused,
-    listRoomAttachableAgents: async () => [],
+    listRoomRunningAgents: async () => [],
+    listRoomExistingAgents: async () => [],
     resolveRoomHistoricalSession: unused,
     stageRoomAttachment: unused
   }
@@ -125,7 +126,7 @@ describe('room participant hibernation', () => {
     })
     harness.closeTerminal = vi.fn()
     // The enumeration itself failing means nothing was proven either way.
-    harness.listRoomAttachableAgents = vi.fn(async () => {
+    harness.listRoomRunningAgents = vi.fn(async () => {
       throw new Error('worktree_unavailable')
     })
     const service = new RoomService(':memory:', harness)
@@ -154,7 +155,7 @@ describe('room participant hibernation', () => {
       tabId: 'tab',
       ptyKilled: true
     }))
-    harness.listRoomAttachableAgents = vi.fn(async () => [
+    harness.listRoomRunningAgents = vi.fn(async () => [
       {
         agent: 'codex' as const,
         worktreeId: 'worktree-1',

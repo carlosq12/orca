@@ -61,7 +61,7 @@ function runtimeStub(): RoomHarnessRuntime {
       status: 'running' as const,
       exitCode: null
     })),
-    listRoomAttachableAgents: vi.fn(async (worktreeId) =>
+    listRoomRunningAgents: vi.fn(async (worktreeId) =>
       ROOM_HARNESS_AGENTS.map((agent) => ({
         agent,
         worktreeId,
@@ -74,6 +74,7 @@ function runtimeStub(): RoomHarnessRuntime {
         }
       }))
     ),
+    listRoomExistingAgents: vi.fn(async () => []),
     resolveRoomHistoricalSession: vi.fn(async (_worktreeId, agent, historyId) => ({
       key: 'session_id' as const,
       id: `session-${agent}`,
@@ -207,7 +208,13 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
         persistHostSessionBinding: false
       })
     )
-    await expect(adapter.attach(launched)).resolves.toMatchObject({ disposition: 'attached' })
+    await expect(
+      adapter.connectExisting({
+        worktreeId: launched.worktreeId,
+        terminalHandle: launched.terminalHandle,
+        paneKey: launched.paneKey
+      })
+    ).resolves.toMatchObject({ disposition: 'adopted', terminalSurfaceVisible: true })
     await expect(adapter.send(launched, 'review')).resolves.toMatchObject({ accepted: true })
     await adapter.prepareControl?.(launched, '/fast off')
     if (agent === 'claude') {
@@ -244,10 +251,9 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
       id: `session-${agent}`,
       transcriptPath: `/sessions/history-${agent}.jsonl`
     }
-    await expect(adapter.resume('worktree-1', `history-${agent}`)).resolves.toMatchObject({
-      providerSession,
-      disposition: 'adopted'
-    })
+    await expect(
+      adapter.connectExisting({ worktreeId: 'worktree-1', historyId: `history-${agent}` })
+    ).resolves.toMatchObject({ providerSession, disposition: 'adopted' })
     expect(runtime.ensureAgentSession).toHaveBeenCalledWith(
       expect.objectContaining({
         agent,
@@ -275,15 +281,14 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
 
   it('rejects renderer-spoofed terminal identity at the host boundary', async () => {
     const runtime = runtimeStub()
-    vi.mocked(runtime.listRoomAttachableAgents).mockResolvedValue([])
+    vi.mocked(runtime.listRoomRunningAgents).mockResolvedValue([])
     const adapter = createRoomHarnessAdapters(runtime)[agent]
 
     await expect(
-      adapter.attach({
+      adapter.connectExisting({
         worktreeId: 'worktree-1',
         terminalHandle: `term_${agent}`,
-        paneKey: `tab:${agent}`,
-        providerSession: { key: 'session_id', id: 'spoofed', transcriptPath: '/secret.jsonl' }
+        paneKey: `tab:${agent}`
       })
     ).rejects.toThrow('room_agent_not_running')
   })
@@ -295,7 +300,7 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
       id: `session-${agent}`,
       transcriptPath: `/sessions/${agent}.jsonl`
     }
-    vi.mocked(runtime.listRoomAttachableAgents).mockResolvedValue([
+    vi.mocked(runtime.listRoomRunningAgents).mockResolvedValue([
       {
         agent,
         worktreeId: 'worktree-1',
@@ -317,7 +322,7 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
     ).resolves.toMatchObject({
       terminalHandle: 'term_live',
       paneKey: 'tab:new-pane',
-      disposition: 'attached'
+      disposition: 'adopted'
     })
     expect(runtime.ensureAgentSession).not.toHaveBeenCalled()
   })
@@ -332,7 +337,7 @@ describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnes
         id: `session-${agent}`,
         transcriptPath: `/sessions/${agent}.jsonl`
       }
-      vi.mocked(runtime.listRoomAttachableAgents).mockResolvedValue([])
+      vi.mocked(runtime.listRoomRunningAgents).mockResolvedValue([])
       runtime.hasPersistedTerminalSurface = vi.fn(() => persisted)
       const adapter = createRoomHarnessAdapters(runtime)[agent]
 

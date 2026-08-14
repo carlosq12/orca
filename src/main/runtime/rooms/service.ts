@@ -2,7 +2,6 @@ import type { AgentHookEventPayload } from '../../../shared/agent-hook-listener'
 import type { ClaudeStatusLineRateLimits } from '../../../shared/claude-statusline-rate-limits'
 import type {
   Room,
-  RoomAttachableAgent,
   RoomEvent,
   RoomMessage,
   RoomMessagePage,
@@ -37,7 +36,6 @@ export class RoomService {
   readonly participantController: RoomParticipantController
   private readonly events: RoomEventBus
   private readonly messageController: RoomMessageController
-  private readonly listAttachable: RoomHarnessRuntime['listRoomAttachableAgents']
   private readonly focusTerminal: RoomHarnessRuntime['focusTerminal']
   private readonly hideRendererStatus: RoomHarnessRuntime['hideRoomAgentStatusFromRenderer']
   private readonly publishAgentSession: RoomHarnessRuntime['publishRoomAgentProviderSession']
@@ -46,7 +44,6 @@ export class RoomService {
 
   constructor(path: string, runtime: RoomHarnessRuntime) {
     this.events = new RoomEventBus(runtime.emitRoomEvent?.bind(runtime))
-    this.listAttachable = runtime.listRoomAttachableAgents.bind(runtime)
     this.focusTerminal = runtime.focusTerminal?.bind(runtime)
     this.hideRendererStatus = runtime.hideRoomAgentStatusFromRenderer?.bind(runtime)
     this.publishAgentSession = runtime.publishRoomAgentProviderSession?.bind(runtime)
@@ -120,10 +117,6 @@ export class RoomService {
 
   listRooms(projectId: string): Room[] {
     return this.db.core.list(projectId)
-  }
-
-  listAttachableAgents(worktreeId: string): Promise<RoomAttachableAgent[]> {
-    return this.listAttachable(worktreeId)
   }
 
   snapshot(roomId: string, readerKey = 'user'): RoomSnapshot {

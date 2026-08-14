@@ -28,7 +28,8 @@ describe('room work control', () => {
         status: 'running',
         exitCode: null
       }),
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: unused
     }
@@ -82,7 +83,8 @@ describe('room work control', () => {
       getTerminalProcessIncarnation: () => null,
       closeTerminal: unused,
       waitForTerminal: unused,
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: unused
     }
@@ -142,7 +144,8 @@ describe('room work control', () => {
         status: 'running',
         exitCode: null
       }),
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: unused
     }
@@ -217,7 +220,8 @@ describe('room work control', () => {
         status: 'running',
         exitCode: null
       }),
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: unused
     }
@@ -278,7 +282,8 @@ describe('room work control', () => {
         status: 'running',
         exitCode: null
       }),
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: unused
     }
@@ -371,7 +376,8 @@ describe('room work control', () => {
           exitCode: null
         }
       },
-      listRoomAttachableAgents: async () => [],
+      listRoomRunningAgents: async () => [],
+      listRoomExistingAgents: async () => [],
       resolveRoomHistoricalSession: unused,
       stageRoomAttachment: unused
     }

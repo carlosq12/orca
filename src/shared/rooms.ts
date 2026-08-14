@@ -87,13 +87,26 @@ export type RoomParticipant = {
   updatedAt: number
 }
 
-export type RoomAttachableAgent = {
+export type RoomRunningAgent = {
   agent: RoomHarnessAgent
   worktreeId: string
   terminalHandle: string
   paneKey: string
   title: string | null
   providerSession: RoomProviderSession | null
+}
+
+export type RoomExistingAgentCandidate = {
+  id: string
+  agent: RoomHarnessAgent
+  title: string | null
+  status: 'running' | 'history'
+  model: string | null
+  updatedAt: string | null
+  providerSession: RoomProviderSession | null
+  terminalHandle?: string
+  paneKey?: string
+  historyId?: string
 }
 
 export type RoomAttachment = {

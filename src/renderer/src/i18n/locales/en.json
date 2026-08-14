@@ -15738,17 +15738,23 @@
     "addAgent": {
       "title": "Add agent",
       "adding": "Adding agent…",
-      "description": "Launch a clean harness, attach a running one, or resume local history.",
+      "description": "Start a new agent or add an existing session.",
       "harness": "Harness",
       "worktree": "Worktree",
       "identity": "Room identity",
       "session": "Session",
       "loadingSessions": "Loading sessions…",
       "noMatchingSessions": "No matching sessions found.",
-      "chooseRunning": "Choose a running {{agent}} session.",
-      "chooseHistory": "Choose local {{agent}} history.",
+      "chooseExisting": "Choose an existing {{agent}} session.",
       "searchSessions": "Search sessions…",
       "runningNow": "Running now",
+      "history": "History",
+      "mode": {
+        "new": "New",
+        "existing": "Existing",
+        "newDescription": "Start a new clean agent session.",
+        "existingDescription": "Add a running agent or continue a session from history."
+      },
       "chooseSession": "Choose session…"
     },
     "common": {
