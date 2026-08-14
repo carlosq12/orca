@@ -43,7 +43,11 @@ export type RoomHarnessRuntime = {
   sendTerminalAgentPrompt(
     handle: string,
     prompt: string,
-    options?: { clearInput?: boolean; imagePaths?: readonly string[] }
+    options?: {
+      beforeWrite?: (ptyId: string) => void | Promise<void>
+      clearInput?: boolean
+      imagePaths?: readonly string[]
+    }
   ): Promise<RuntimeTerminalSend>
   sendTerminal?(
     handle: string,
@@ -62,7 +66,7 @@ export type RoomHarnessRuntime = {
   ): Promise<RuntimeTerminalClose>
   waitForTerminal(
     handle: string,
-    options?: { condition?: 'exit' | 'tui-idle'; timeoutMs?: number }
+    options?: { condition?: 'exit' | 'tui-idle'; timeoutMs?: number; signal?: AbortSignal }
   ): Promise<RuntimeTerminalWait>
   focusTerminal?(
     handle: string,
@@ -109,8 +113,13 @@ export type RoomHarnessAdapter = {
   send(
     binding: RoomHarnessBinding,
     prompt: string,
-    options?: { clearInput?: boolean; imagePaths?: readonly string[] }
+    options?: {
+      beforeWrite?: (ptyId: string) => void | Promise<void>
+      clearInput?: boolean
+      imagePaths?: readonly string[]
+    }
   ): Promise<RuntimeTerminalSend>
+  interrupt(binding: RoomHarnessBinding): Promise<void>
   prepareControl?(binding: RoomHarnessBinding, command: string): Promise<void>
   stop(binding: RoomHarnessBinding): Promise<RuntimeTerminalClose>
   resume(worktreeId: string, historyId: string): Promise<RoomHarnessBinding>

@@ -88,6 +88,10 @@ export class RoomMessageController {
     })
   }
 
+  assertDeletable(id: string, senderIdentity: string): void {
+    this.assertUserOwner(this.db.messages.get(id), senderIdentity)
+  }
+
   markRead(roomId: string, readerKey: string, sequence: number): RoomUnread {
     const unread = this.db.messages.markRead(roomId, readerKey, sequence)
     this.emit(roomId, { type: 'unread.updated', unread })

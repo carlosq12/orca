@@ -86,6 +86,106 @@ function runtimeStub(): RoomHarnessRuntime {
   }
 }
 
+it('registers the canonical idle wait before interrupting a room agent', async () => {
+  const runtime = runtimeStub()
+  const adapter = createRoomHarnessAdapters(runtime).codex
+  const binding = {
+    worktreeId: 'worktree-1',
+    terminalHandle: 'term-codex',
+    paneKey: 'tab:codex',
+    providerSession: null
+  }
+
+  await adapter.interrupt(binding)
+
+  expect(runtime.waitForTerminal).toHaveBeenCalledWith('term-codex', {
+    condition: 'tui-idle',
+    timeoutMs: 8_000,
+    signal: expect.any(AbortSignal)
+  })
+  expect(runtime.sendTerminal).toHaveBeenCalledWith('term-codex', { text: '\x1b' })
+  expect(vi.mocked(runtime.waitForTerminal).mock.invocationCallOrder[0]).toBeLessThan(
+    vi.mocked(runtime.sendTerminal!).mock.invocationCallOrder[0]!
+  )
+})
+
+it('accepts an idle transition while ESC is being written', async () => {
+  const runtime = runtimeStub()
+  let resolveIdle!: (value: Awaited<ReturnType<RoomHarnessRuntime['waitForTerminal']>>) => void
+  runtime.waitForTerminal = vi.fn(
+    () =>
+      new Promise<Awaited<ReturnType<RoomHarnessRuntime['waitForTerminal']>>>((resolve) => {
+        resolveIdle = resolve
+      })
+  )
+  runtime.sendTerminal = vi.fn(async (handle, action) => {
+    resolveIdle({
+      handle,
+      condition: 'tui-idle',
+      satisfied: true,
+      status: 'running',
+      exitCode: null
+    })
+    return { handle, accepted: true, bytesWritten: Buffer.byteLength(action.text ?? '') }
+  })
+
+  await createRoomHarnessAdapters(runtime).codex.interrupt({
+    worktreeId: 'worktree-1',
+    terminalHandle: 'term-codex',
+    paneKey: 'tab:codex',
+    providerSession: null
+  })
+})
+
+it('accepts process exit while interrupting a room agent', async () => {
+  const runtime = runtimeStub()
+  let rejectIdle!: (error: Error) => void
+  runtime.waitForTerminal = vi.fn(
+    () =>
+      new Promise<Awaited<ReturnType<RoomHarnessRuntime['waitForTerminal']>>>(
+        (_resolve, reject) => {
+          rejectIdle = reject
+        }
+      )
+  )
+  runtime.sendTerminal = vi.fn(async (handle, action) => {
+    rejectIdle(new Error('terminal_exited'))
+    return { handle, accepted: true, bytesWritten: Buffer.byteLength(action.text ?? '') }
+  })
+
+  await expect(
+    createRoomHarnessAdapters(runtime).codex.interrupt({
+      worktreeId: 'worktree-1',
+      terminalHandle: 'term-codex',
+      paneKey: 'tab:codex',
+      providerSession: null
+    })
+  ).resolves.toBeUndefined()
+})
+
+it('rejects an interrupt that never reaches idle', async () => {
+  const runtime = runtimeStub()
+  vi.mocked(runtime.waitForTerminal)
+    .mockResolvedValueOnce({
+      handle: 'term-codex',
+      condition: 'tui-idle',
+      satisfied: false,
+      status: 'running',
+      exitCode: null,
+      blockedReason: 'codex-interactive-prompt'
+    })
+    .mockRejectedValueOnce(new Error('timeout'))
+
+  await expect(
+    createRoomHarnessAdapters(runtime).codex.interrupt({
+      worktreeId: 'worktree-1',
+      terminalHandle: 'term-codex',
+      paneKey: 'tab:codex',
+      providerSession: null
+    })
+  ).rejects.toThrow('room_agent_not_ready')
+})
+
 describe.each(ROOM_HARNESS_AGENTS)('%s room harness adapter', (agent: RoomHarnessAgent) => {
   it('implements the shared PTY lifecycle without provider-specific transport', async () => {
     const runtime = runtimeStub()

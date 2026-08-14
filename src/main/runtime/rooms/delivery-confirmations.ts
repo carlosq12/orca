@@ -3,8 +3,7 @@ import type { RoomDatabase } from './database'
 import type { RoomHarnessAdapter } from './harness-adapter'
 import type { RoomHarnessTurnUserMessage } from './harness-lifecycle'
 import type { PendingRoomDeliveryConfirmation } from './delivery-configuration'
-import { roomDeliveryIdFromTurn } from './delivery-prompt'
-import { deliveryFailureState } from './delivery-selection'
+import { roomDeliveryAttemptsFromTurn } from './delivery-prompt'
 import { roomParticipantHarnessBinding } from './participant-harness-binding'
 
 export class RoomDeliveryConfirmations {
@@ -17,8 +16,7 @@ export class RoomDeliveryConfirmations {
     private readonly adapters: Record<string, RoomHarnessAdapter>,
     private readonly emit: (roomId: string, event: RoomEvent) => void,
     private readonly wake: () => void,
-    private readonly deadlineMs: number,
-    private readonly maxAttempts: number
+    private readonly deadlineMs: number
   ) {}
 
   dispose(): void {
@@ -69,22 +67,35 @@ export class RoomDeliveryConfirmations {
   }
 
   confirm(participantId: string, userMessage: RoomHarnessTurnUserMessage): RoomDelivery | null {
-    const deliveryId = roomDeliveryIdFromTurn(userMessage.text)
-    if (!deliveryId) {
+    const markers = roomDeliveryAttemptsFromTurn(userMessage.text)
+    if (markers.length === 0) {
       return this.db.messages.deliveries.awaitingResponseForTurn(participantId, userMessage.id)
     }
-    let delivery: RoomDelivery
-    try {
-      delivery = this.db.messages.deliveries.get(deliveryId)
-    } catch {
+    const delivery = markers.reduce<RoomDelivery | null>((match, marker) => {
+      if (match) {
+        return match
+      }
+      try {
+        const candidate = this.db.messages.deliveries.get(marker.deliveryId)
+        const confirmable =
+          candidate.participantId === participantId &&
+          (candidate.state === 'delivering' ||
+            (candidate.state === 'failed' && candidate.error === 'room_delivery_uncertain'))
+        const matchingAttempt =
+          marker.attempt === candidate.attempts ||
+          (marker.attempt === null &&
+            candidate.state === 'failed' &&
+            candidate.error === 'room_delivery_uncertain')
+        return confirmable && matchingAttempt ? candidate : null
+      } catch {
+        return null
+      }
+    }, null)
+    if (!delivery) {
       return this.db.messages.deliveries.awaitingResponseForTurn(participantId, userMessage.id)
     }
     const pending = this.pending.get(delivery.id)
-    const confirmable =
-      delivery.participantId === participantId &&
-      (delivery.state === 'delivering' ||
-        (delivery.state === 'failed' && delivery.error === 'room_delivery_uncertain'))
-    if (!confirmable || (pending && pending.participantId !== participantId)) {
+    if (pending && pending.participantId !== participantId) {
       return this.db.messages.deliveries.awaitingResponseForTurn(participantId, userMessage.id)
     }
     const message = this.db.messages.get(delivery.messageId)
@@ -136,15 +147,13 @@ export class RoomDeliveryConfirmations {
     }
     this.pending.delete(deliveryId)
     const message = this.db.messages.get(delivery.messageId)
-    const provenIdle = status?.isRunningAgent && status.status === 'idle'
-    const exhausted = !provenIdle || delivery.attempts >= this.maxAttempts
-    const requeued = this.db.messages.deliveries.complete(
+    const uncertain = this.db.messages.deliveries.complete(
       deliveryId,
-      deliveryFailureState(exhausted),
-      provenIdle ? 'room_delivery_unconfirmed' : 'room_delivery_uncertain',
-      exhausted ? Number.MAX_SAFE_INTEGER : Date.now()
+      'failed',
+      'room_delivery_uncertain',
+      Number.MAX_SAFE_INTEGER
     )
-    this.emit(message.roomId, { type: 'delivery.updated', delivery: requeued })
+    this.emit(message.roomId, { type: 'delivery.updated', delivery: uncertain })
     this.wake()
   }
 

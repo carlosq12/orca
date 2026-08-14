@@ -222,6 +222,89 @@ describe('RoomDatabase', () => {
     })
   })
 
+  it('never automatically retries a delivery that may have submitted Enter', () => {
+    const database = memory()
+    const snapshot = createRoom(database)
+    const agent = database.participants.add({
+      roomId: snapshot.room.id,
+      identity: 'claude',
+      displayName: 'Claude',
+      agent: 'claude'
+    })
+    const deliveries = ['submitting', 'awaiting-turn'].map((phase) => {
+      const delivery = database.messages.create({
+        roomId: snapshot.room.id,
+        senderId: snapshot.participants[0].id,
+        senderIdentity: 'egor',
+        actorKind: 'user',
+        body: phase
+      }).deliveries[0]!
+      database.messages.deliveries.claim(delivery.id)
+      database.messages.deliveries.setPhase(delivery.id, phase as 'submitting' | 'awaiting-turn')
+      return delivery
+    })
+
+    database.messages.deliveries.recoverInterrupted(123)
+
+    expect(deliveries.map((item) => database.messages.deliveries.get(item.id))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: 'failed', error: 'room_delivery_uncertain' }),
+        expect.objectContaining({ state: 'failed', error: 'room_delivery_uncertain' })
+      ])
+    )
+    expect(database.messages.deliveries.listDue(123)).toEqual([])
+    expect(agent.id).toBeTruthy()
+  })
+
+  it('selects one FIFO head per participant before applying the global limit', () => {
+    const database = memory()
+    const snapshot = createRoom(database)
+    const alpha = database.participants.add({
+      roomId: snapshot.room.id,
+      identity: 'alpha',
+      displayName: 'Alpha',
+      agent: 'codex'
+    })
+    const beta = database.participants.add({
+      roomId: snapshot.room.id,
+      identity: 'beta',
+      displayName: 'Beta',
+      agent: 'claude'
+    })
+    const first = database.messages.create({
+      roomId: snapshot.room.id,
+      senderId: snapshot.participants[0].id,
+      senderIdentity: 'egor',
+      actorKind: 'user',
+      body: 'first'
+    })
+    const second = database.messages.create({
+      roomId: snapshot.room.id,
+      senderId: snapshot.participants[0].id,
+      senderIdentity: 'egor',
+      actorKind: 'user',
+      body: 'second'
+    })
+    const firstAlpha = first.deliveries.find((item) => item.participantId === alpha.id)!
+    const secondAlpha = second.deliveries.find((item) => item.participantId === alpha.id)!
+    const now = Date.now()
+    database.messages.deliveries.claim(firstAlpha.id)
+    database.messages.deliveries.complete(firstAlpha.id, 'pending', 'retry', now + 10_000)
+
+    expect(
+      database.messages.deliveries.listDue(now, 100).map((item) => item.participantId)
+    ).toEqual([beta.id])
+    expect(database.messages.deliveries.listDue(now + 10_000, 100)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: firstAlpha.id }),
+        expect.objectContaining({ participantId: beta.id })
+      ])
+    )
+    expect(database.messages.deliveries.listDue(500, 100)).not.toContainEqual(
+      expect.objectContaining({ id: secondAlpha.id })
+    )
+  })
+
   it('keeps only the latest five delivery attempt diagnostics', () => {
     const database = memory()
     const snapshot = createRoom(database)
@@ -317,7 +400,7 @@ describe('RoomDatabase', () => {
       expect.objectContaining({ messageId: guarded.message.id, state: 'suppressed' })
     )
 
-    expect(database.messages.deliveries.retry(guarded.deliveries[0].id, 123)).toMatchObject({
+    expect(database.messages.deliveries.resumeRoom(snapshot.room.id, 123)[0]).toMatchObject({
       messageId: guarded.message.id,
       state: 'pending',
       nextAttemptAt: 123
@@ -333,6 +416,92 @@ describe('RoomDatabase', () => {
     })
     expect(resumed.message.hopCount).toBe(4)
     expect(resumed.deliveries[0].state).toBe('pending')
+  })
+
+  it('stops every unresolved room delivery and resumes it as a new attempt', () => {
+    const database = memory()
+    const snapshot = createRoom(database)
+    const alpha = database.participants.add({
+      roomId: snapshot.room.id,
+      identity: 'alpha',
+      displayName: 'Alpha',
+      agent: 'codex'
+    })
+    const beta = database.participants.add({
+      roomId: snapshot.room.id,
+      identity: 'beta',
+      displayName: 'Beta',
+      agent: 'claude'
+    })
+    const gamma = database.participants.add({
+      roomId: snapshot.room.id,
+      identity: 'gamma',
+      displayName: 'Gamma',
+      agent: 'grok'
+    })
+    const created = database.messages.create({
+      roomId: snapshot.room.id,
+      senderId: snapshot.participants[0].id,
+      senderIdentity: 'egor',
+      actorKind: 'user',
+      body: 'Review this'
+    })
+    const alphaDelivery = created.deliveries.find(
+      (delivery) => delivery.participantId === alpha.id
+    )!
+    const betaDelivery = created.deliveries.find((delivery) => delivery.participantId === beta.id)!
+    const gammaDelivery = created.deliveries.find(
+      (delivery) => delivery.participantId === gamma.id
+    )!
+    database.messages.deliveries.claim(alphaDelivery.id)
+    database.messages.deliveries.setPhase(alphaDelivery.id, 'awaiting-turn')
+    database.messages.deliveries.confirmTurn(alphaDelivery.id, 'turn-alpha')
+    database.messages.deliveries.claim(betaDelivery.id)
+    database.messages.deliveries.setPhase(betaDelivery.id, 'awaiting-turn')
+    database.messages.deliveries.complete(
+      betaDelivery.id,
+      'failed',
+      'room_delivery_uncertain',
+      Number.MAX_SAFE_INTEGER
+    )
+    database.messages.deliveries.claim(gammaDelivery.id)
+    database.messages.deliveries.setPhase(gammaDelivery.id, 'waking')
+    database.messages.deliveries.complete(
+      gammaDelivery.id,
+      'suppressed',
+      'room_participant_paused',
+      Number.MAX_SAFE_INTEGER
+    )
+
+    expect(database.messages.deliveries.workState(snapshot.room.id)).toBe('active')
+    const stopped = database.transaction(() =>
+      database.messages.deliveries.stopRoom(snapshot.room.id)
+    )
+    expect(stopped.stopped).toHaveLength(2)
+    expect(stopped.deliveries.every((delivery) => delivery.error === 'room_stopping')).toBe(true)
+    expect(() => database.messages.deliveries.resumeRoom(snapshot.room.id, 456)).toThrow(
+      'room_stop_in_progress'
+    )
+    database.messages.deliveries.finishRoomStop(stopped.deliveries.map((delivery) => delivery.id))
+    expect(database.messages.deliveries.workState(snapshot.room.id)).toBe('stopped')
+    expect(database.messages.deliveries.retry(alphaDelivery.id).state).toBe('suppressed')
+    expect(database.messages.deliveries.get(gammaDelivery.id)).toMatchObject({
+      state: 'suppressed',
+      error: 'room_participant_paused'
+    })
+
+    const resumed = database.transaction(() =>
+      database.messages.deliveries.resumeRoom(snapshot.room.id, 456)
+    )
+    expect(resumed).toHaveLength(2)
+    expect(
+      resumed.every((delivery) => delivery.state === 'pending' && delivery.nextAttemptAt === 456)
+    ).toBe(true)
+    expect(database.messages.deliveries.workState(snapshot.room.id)).toBe('active')
+    expect(database.messages.deliveries.get(gammaDelivery.id)).toMatchObject({
+      state: 'suppressed',
+      error: 'room_participant_paused'
+    })
   })
 
   it('paginates without rereading the whole room and tracks unread cursors', () => {

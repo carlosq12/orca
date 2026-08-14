@@ -272,5 +272,19 @@ export const ROOM_CORE_METHODS: readonly RpcAnyMethod[] = [
       runtime.getRoomService().retryDelivery(params.deliveryId)
       return { retried: true }
     }
+  }),
+  defineMethod({
+    name: 'rooms.work.stop',
+    params: z.object({ roomId: RoomId }).strict(),
+    handler: async (params, { runtime }) => ({
+      stopped: await runtime.getRoomService().stopRoom(params.roomId)
+    })
+  }),
+  defineMethod({
+    name: 'rooms.work.resume',
+    params: z.object({ roomId: RoomId }).strict(),
+    handler: async (params, { runtime }) => ({
+      resumed: await runtime.getRoomService().resumeRoom(params.roomId)
+    })
   })
 ]

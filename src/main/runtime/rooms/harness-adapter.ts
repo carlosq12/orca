@@ -23,6 +23,7 @@ import type {
 } from './harness-adapter-types'
 import { subscribeRoomHarnessTranscript } from './harness-transcript-subscription'
 import { resolveRoomTerminalRestorationSurface } from './room-terminal-restoration-surface'
+import { interruptRoomHarness } from './room-harness-interrupt'
 import { roomHarnessBindingFromTerminal } from './participant-harness-binding'
 import { ensureLiveRoomHarnessSession, ROOM_AGENT_EXTRA_ARGS } from './room-harness-session-launch'
 
@@ -105,11 +106,19 @@ export class PtyRoomHarnessAdapter implements RoomHarnessAdapter {
   send(
     binding: RoomHarnessBinding,
     prompt: string,
-    options?: { clearInput?: boolean }
+    options?: {
+      beforeWrite?: (ptyId: string) => void | Promise<void>
+      clearInput?: boolean
+      imagePaths?: readonly string[]
+    }
   ): Promise<RuntimeTerminalSend> {
     return options
       ? this.runtime.sendTerminalAgentPrompt(binding.terminalHandle, prompt, options)
       : this.runtime.sendTerminalAgentPrompt(binding.terminalHandle, prompt)
+  }
+
+  async interrupt(binding: RoomHarnessBinding): Promise<void> {
+    await interruptRoomHarness(this.runtime, binding)
   }
 
   async prepareControl(binding: RoomHarnessBinding, command: string): Promise<void> {

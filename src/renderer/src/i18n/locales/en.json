@@ -15788,6 +15788,8 @@
     },
     "composer": {
       "noPausedLoop": "No paused agent loop in the room",
+      "stop": "Stop room",
+      "resume": "Resume room",
       "replyingTo": "Replying to @{{identity}}: {{body}}",
       "cancelReply": "Cancel reply",
       "removeAttachment": "Remove attachment",

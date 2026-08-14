@@ -23,6 +23,7 @@ import { RoomArchiveTransferStore } from './archive-transfers'
 import { RoomAttachmentManager } from './attachments'
 import { RoomAttachmentTransferStore } from './attachment-transfers'
 import { RoomDeletionCoordinator } from './room-deletion'
+import { RoomWorkController } from './work-controller'
 
 export type { RoomParticipantConnection } from './participant-controller'
 
@@ -41,6 +42,7 @@ export class RoomService {
   private readonly hideRendererStatus: RoomHarnessRuntime['hideRoomAgentStatusFromRenderer']
   private readonly publishAgentSession: RoomHarnessRuntime['publishRoomAgentProviderSession']
   private readonly deletion: RoomDeletionCoordinator
+  private readonly work: RoomWorkController
 
   constructor(path: string, runtime: RoomHarnessRuntime) {
     this.events = new RoomEventBus(runtime.emitRoomEvent?.bind(runtime))
@@ -79,6 +81,13 @@ export class RoomService {
       attachments,
       (roomId, event) => this.emitEvent(roomId, event),
       () => this.deliveryWorker.wake()
+    )
+    this.work = new RoomWorkController(
+      this.db,
+      this.deliveryWorker,
+      this.transcriptBridge,
+      this.adapters,
+      (roomId, event) => this.emitEvent(roomId, event)
     )
     this.deletion = new RoomDeletionCoordinator(
       this.db,
@@ -181,7 +190,11 @@ export class RoomService {
 
   async deleteMessage(id: string, senderIdentity: string): Promise<void> {
     const roomId = this.db.messages.get(id).roomId
-    await this.deletion.run(roomId, () => this.messageController.delete(id, senderIdentity))
+    this.messageController.assertDeletable(id, senderIdentity)
+    await this.deletion.run(roomId, async () => {
+      await this.work.stopMessage(id)
+      await this.messageController.delete(id, senderIdentity)
+    })
   }
 
   markRead(roomId: string, readerKey: string, sequence: number): RoomUnread {
@@ -277,6 +290,12 @@ export class RoomService {
     this.deliveryWorker.wake()
   }
 
+  stopRoom = (roomId: string): Promise<number> =>
+    this.deletion.run(roomId, () => this.work.stop(roomId))
+
+  resumeRoom = (roomId: string): Promise<number> =>
+    this.deletion.run(roomId, () => this.work.resume(roomId))
+
   recordAttachmentDrop(attachmentId: string, connectionId: string, remotePath: string): void {
     this.db.recordAttachmentDrop(attachmentId, connectionId, remotePath)
   }
@@ -315,6 +334,9 @@ export class RoomService {
   }
 
   emitEvent(roomId: string, event: RoomEvent): void {
+    if (event.type === 'delivery.updated') {
+      event = { ...event, workState: this.db.messages.deliveries.workState(roomId) }
+    }
     this.events.emit(roomId, event)
   }
 }

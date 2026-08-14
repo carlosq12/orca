@@ -289,7 +289,9 @@ export class RoomParticipantStore {
            AND NOT EXISTS (
              SELECT 1 FROM room_deliveries d WHERE d.participant_id = p.id AND (
                d.state IN ('pending', 'delivering') OR
-               (d.state = 'delivered' AND d.responded_at IS NULL)
+               (d.state = 'delivered' AND d.responded_at IS NULL) OR
+               (d.state = 'failed' AND d.error = 'room_delivery_uncertain') OR
+               (d.state = 'suppressed' AND d.error = 'room_stopping')
              )
            )`
         )

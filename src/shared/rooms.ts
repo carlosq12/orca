@@ -141,6 +141,8 @@ export type RoomUnread = {
   lastReadSequence: number
 }
 
+export type RoomWorkState = 'idle' | 'active' | 'stopped'
+
 export type RoomSnapshot = {
   room: Room
   participants: RoomParticipant[]
@@ -148,6 +150,8 @@ export type RoomSnapshot = {
   roles: RoomRole[]
   pins: RoomPin[]
   unread: RoomUnread
+  /** Absent when connected to a host that predates room Stop/Resume. */
+  workState?: RoomWorkState
 }
 
 export type RoomMessagePage = {
@@ -185,7 +189,7 @@ export type RoomEvent =
   | { type: 'message.created'; message: RoomMessage }
   | { type: 'message.updated'; message: RoomMessage }
   | { type: 'message.deleted'; messageId: string }
-  | { type: 'delivery.updated'; delivery: RoomDelivery }
+  | { type: 'delivery.updated'; delivery: RoomDelivery; workState?: RoomWorkState }
   | { type: 'room.updated'; room: Room }
   | { type: 'role.updated'; role: RoomRole }
   | { type: 'role.removed'; roleId: string }

@@ -4,11 +4,7 @@ import type { RoomHarnessAdapter, RoomHarnessBinding } from './harness-adapter'
 import type { RoomHarnessTurnUserMessage } from './harness-lifecycle'
 import { formatRoomDeliveryPrompt } from './delivery-prompt'
 import type { RoomAttachmentManager } from './attachments'
-import {
-  deliveryFailureState,
-  selectConcurrentDeliveries,
-  suppressPausedDelivery
-} from './delivery-selection'
+import { deliveryFailureState, suppressPausedDelivery } from './delivery-selection'
 import { stageRoomDeliveryAttachments } from './delivery-attachments'
 import { RoomDeliveryConfirmations } from './delivery-confirmations'
 
@@ -24,7 +20,7 @@ export class RoomDeliveryWorker {
   private rerun = false
   private disposed = false
   private readonly confirmations: RoomDeliveryConfirmations
-  private readonly blockedRooms = new Set<string>()
+  private readonly blockedRooms = new Map<string, number>()
   private readonly inFlight = new Map<string, Set<Promise<void>>>()
 
   constructor(
@@ -40,12 +36,12 @@ export class RoomDeliveryWorker {
       adapters,
       emit,
       () => this.wake(),
-      confirmDeadlineMs,
-      MAX_DELIVERY_ATTEMPTS
+      confirmDeadlineMs
     )
   }
 
   start(): void {
+    this.db.messages.deliveries.suppressDeletedMessages()
     this.db.messages.deliveries.recoverInterrupted()
     this.wake()
   }
@@ -81,13 +77,21 @@ export class RoomDeliveryWorker {
   }
 
   async blockRoom(roomId: string): Promise<void> {
-    this.blockedRooms.add(roomId)
-    await Promise.allSettled(this.inFlight.get(roomId) ?? [])
+    this.blockedRooms.set(roomId, (this.blockedRooms.get(roomId) ?? 0) + 1)
+    const tasks = this.inFlight.get(roomId)
+    if (tasks) {
+      await Promise.allSettled(tasks)
+    }
     this.confirmations.clearRoom(roomId)
   }
 
   unblockRoom(roomId: string): void {
-    this.blockedRooms.delete(roomId)
+    const remaining = (this.blockedRooms.get(roomId) ?? 1) - 1
+    if (remaining === 0) {
+      this.blockedRooms.delete(roomId)
+    } else {
+      this.blockedRooms.set(roomId, remaining)
+    }
     this.wake()
   }
 
@@ -106,8 +110,10 @@ export class RoomDeliveryWorker {
       do {
         this.rerun = false
         let claimedAny = false
-        const due = this.db.messages.deliveries.listDue()
-        for (const candidate of selectConcurrentDeliveries(due)) {
+        const due = this.db.messages.deliveries.listDue(Date.now(), 100, [
+          ...this.blockedRooms.keys()
+        ])
+        for (const candidate of due) {
           const roomId = this.db.messages.get(candidate.messageId).roomId
           if (this.blockedRooms.has(roomId)) {
             continue
@@ -150,6 +156,7 @@ export class RoomDeliveryWorker {
       }
       // A second status probe would reject silent daemon-recovered PTYs.
       target = await this.ensureParticipantReady(target.id)
+      this.assertCurrent(delivery)
       const adapter = target.agent ? this.adapters[target.agent] : undefined
       const binding = this.binding(target)
       if (!adapter || !binding) {
@@ -169,8 +176,10 @@ export class RoomDeliveryWorker {
         attachments: this.attachments,
         messages: replyParent ? [replyParent, message] : [message]
       })
+      this.assertCurrent(delivery)
       const prompt = formatRoomDeliveryPrompt({
         deliveryId: delivery.id,
+        attempt: delivery.attempts,
         response: message.mentions.some(
           (identity) => identity.toLocaleLowerCase() === target.identity.toLocaleLowerCase()
         )
@@ -196,7 +205,8 @@ export class RoomDeliveryWorker {
       delivery = this.db.messages.deliveries.setPhase(delivery.id, 'submitting')
       this.emit(message.roomId, { type: 'delivery.updated', delivery })
       const result = await adapter.send(binding, prompt, {
-        clearInput: true,
+        beforeWrite: () => this.assertCurrent(delivery),
+        clearInput: delivery.attempts > 1,
         ...(imagePaths.length > 0 ? { imagePaths } : {})
       })
       if (!result.accepted) {
@@ -228,10 +238,10 @@ export class RoomDeliveryWorker {
   }
 
   private scheduleNext(): void {
-    if (this.disposed || this.timer || this.blockedRooms.size > 0) {
+    if (this.disposed || this.timer) {
       return
     }
-    const nextDueAt = this.db.messages.deliveries.nextDueAt()
+    const nextDueAt = this.db.messages.deliveries.nextDueAt([...this.blockedRooms.keys()])
     if (nextDueAt === null) {
       return
     }
@@ -241,6 +251,13 @@ export class RoomDeliveryWorker {
       void this.drain()
     }, delay)
     this.timer.unref?.()
+  }
+
+  private assertCurrent(delivery: RoomDelivery): void {
+    const current = this.db.messages.deliveries.get(delivery.id)
+    if (current.state !== 'delivering' || current.attempts !== delivery.attempts) {
+      throw new Error('room_delivery_stopped')
+    }
   }
 
   private binding(participant: RoomParticipant): RoomHarnessBinding | null {

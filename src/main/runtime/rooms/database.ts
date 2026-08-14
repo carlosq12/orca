@@ -66,7 +66,8 @@ export class RoomDatabase {
       activities: this.activities.list(roomId),
       roles: this.core.listRoles(roomId),
       pins: this.pins.list(roomId),
-      unread: this.messages.getUnread(roomId, readerKey)
+      unread: this.messages.getUnread(roomId, readerKey),
+      workState: this.messages.deliveries.workState(roomId)
     }
   }
 
