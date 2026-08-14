@@ -10694,6 +10694,614 @@ describe('connectPanePty', () => {
     expect(mockStoreState.sleepingAgentSessionsByPaneKey[duplicateLegacyPaneKey]).toBeUndefined()
   })
 
+  it('matches a unique sleeping session when a crash rebuilt the tab with a new leaf key', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const spawn = createDeferred<string>()
+    const transport = createMockTransport()
+    transport.connect.mockImplementation(() => spawn.promise)
+    transportFactoryQueue.push(transport)
+    const previousPaneKey = makePaneKey('tab-1', LEAF_1)
+    const rebuiltPaneKey = makePaneKey('tab-1', LEAF_2)
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {},
+      sleepingAgentSessionsByPaneKey: {
+        [previousPaneKey]: {
+          paneKey: previousPaneKey,
+          tabId: 'tab-1',
+          worktreeId: 'wt-1',
+          agent: 'codex',
+          providerSession: { key: 'session_id', id: 'codex-session-1' },
+          prompt: 'finish the task',
+          state: 'working',
+          capturedAt: 1,
+          updatedAt: 1,
+          origin: 'live'
+        }
+      }
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(4)
+
+    expect(transport.connect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "codex '--dangerously-bypass-approvals-and-sandbox' 'resume' 'codex-session-1'",
+        launchAgent: 'codex',
+        env: expect.objectContaining({
+          ORCA_PANE_KEY: rebuiltPaneKey,
+          ORCA_TAB_ID: 'tab-1',
+          ORCA_WORKTREE_ID: 'wt-1'
+        })
+      })
+    )
+    expect(mockStoreState.registerAgentLaunchConfig).toHaveBeenCalledWith(
+      rebuiltPaneKey,
+      expect.anything(),
+      expect.objectContaining({
+        agentType: 'codex',
+        tabId: 'tab-1',
+        leafId: LEAF_2
+      })
+    )
+
+    spawn.resolve('fresh-pty')
+    await flushAsyncTicks(10)
+
+    expect(mockStoreState.clearSleepingAgentSession).toHaveBeenCalledWith(previousPaneKey)
+  })
+
+  it('uses a unique live hook status when a crash rebuilt the tab and its sleeping record was lost', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const spawn = createDeferred<string>()
+    const transport = createMockTransport()
+    transport.connect.mockImplementation(() => spawn.promise)
+    transportFactoryQueue.push(transport)
+    const previousPaneKey = makePaneKey('tab-1', LEAF_1)
+    const rebuiltPaneKey = makePaneKey('tab-1', LEAF_2)
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {
+        [previousPaneKey]: {
+          state: 'working',
+          prompt: 'recover from hook cache',
+          agentType: 'codex',
+          paneKey: previousPaneKey,
+          worktreeId: 'wt-1',
+          tabId: 'tab-1',
+          updatedAt: 1,
+          stateStartedAt: 1,
+          stateHistory: [],
+          providerSession: { key: 'session_id', id: 'codex-session-1' }
+        }
+      },
+      sleepingAgentSessionsByPaneKey: {}
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(4)
+
+    expect(transport.connect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "codex '--dangerously-bypass-approvals-and-sandbox' 'resume' 'codex-session-1'",
+        launchAgent: 'codex',
+        resumeProviderSession: { key: 'session_id', id: 'codex-session-1' },
+        env: expect.objectContaining({
+          ORCA_PANE_KEY: rebuiltPaneKey,
+          ORCA_TAB_ID: 'tab-1',
+          ORCA_WORKTREE_ID: 'wt-1'
+        })
+      })
+    )
+
+    spawn.resolve('fresh-pty')
+    await flushAsyncTicks(10)
+  })
+
+  it('does not adopt a completed sleeping record on a rebuilt tab', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const transport = createMockTransport('fresh-pty')
+    transportFactoryQueue.push(transport)
+    const previousPaneKey = makePaneKey('tab-1', LEAF_1)
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {},
+      sleepingAgentSessionsByPaneKey: {
+        [previousPaneKey]: {
+          paneKey: previousPaneKey,
+          tabId: 'tab-1',
+          worktreeId: 'wt-1',
+          agent: 'codex',
+          providerSession: { key: 'session_id', id: 'codex-session-1' },
+          prompt: 'finish the task',
+          state: 'done',
+          capturedAt: 1,
+          updatedAt: 1
+        }
+      }
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(10)
+
+    // A completed row is passive history; adopting it would relaunch a finished turn.
+    expect(transport.connect).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: expect.stringContaining('resume') })
+    )
+    expect(mockStoreState.clearSleepingAgentSession).not.toHaveBeenCalledWith(previousPaneKey)
+  })
+
+  it('adopts the unique working record when a completed sibling shares the rebuilt tab', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const spawn = createDeferred<string>()
+    const transport = createMockTransport()
+    transport.connect.mockImplementation(() => spawn.promise)
+    transportFactoryQueue.push(transport)
+    const workingPaneKey = makePaneKey('tab-1', LEAF_1)
+    const completedPaneKey = makePaneKey('tab-1', '33333333-3333-4333-8333-333333333333')
+    const rebuiltPaneKey = makePaneKey('tab-1', LEAF_2)
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {},
+      sleepingAgentSessionsByPaneKey: {
+        [workingPaneKey]: {
+          paneKey: workingPaneKey,
+          tabId: 'tab-1',
+          worktreeId: 'wt-1',
+          agent: 'codex',
+          providerSession: { key: 'session_id', id: 'codex-session-1' },
+          prompt: 'finish the task',
+          state: 'working',
+          capturedAt: 1,
+          updatedAt: 1,
+          origin: 'live'
+        },
+        [completedPaneKey]: {
+          paneKey: completedPaneKey,
+          tabId: 'tab-1',
+          worktreeId: 'wt-1',
+          agent: 'codex',
+          providerSession: { key: 'session_id', id: 'codex-session-2' },
+          prompt: 'already finished',
+          state: 'done',
+          capturedAt: 1,
+          updatedAt: 1
+        }
+      }
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(4)
+
+    // The completed sibling is not an adoption candidate, so the working
+    // record stays unambiguous and resumes in the rebuilt pane.
+    expect(transport.connect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "codex '--dangerously-bypass-approvals-and-sandbox' 'resume' 'codex-session-1'",
+        launchAgent: 'codex',
+        env: expect.objectContaining({
+          ORCA_PANE_KEY: rebuiltPaneKey,
+          ORCA_TAB_ID: 'tab-1',
+          ORCA_WORKTREE_ID: 'wt-1'
+        })
+      })
+    )
+
+    spawn.resolve('fresh-pty')
+    await flushAsyncTicks(10)
+
+    expect(mockStoreState.clearSleepingAgentSession).toHaveBeenCalledWith(workingPaneKey)
+  })
+
+  it('collapses duplicate live rows of one provider session to the freshest for cold restore', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const spawn = createDeferred<string>()
+    const transport = createMockTransport()
+    transport.connect.mockImplementation(() => spawn.promise)
+    transportFactoryQueue.push(transport)
+    const staleLeafPaneKey = makePaneKey('tab-1', LEAF_1)
+    const previousResumePaneKey = makePaneKey('tab-1', '33333333-3333-4333-8333-333333333333')
+    const rebuiltPaneKey = makePaneKey('tab-1', LEAF_2)
+    const makeLiveEntry = (paneKey: string, updatedAt: number) => ({
+      state: 'working',
+      prompt: 'recover from hook cache',
+      agentType: 'codex',
+      paneKey,
+      worktreeId: 'wt-1',
+      tabId: 'tab-1',
+      updatedAt,
+      stateStartedAt: updatedAt,
+      stateHistory: [],
+      providerSession: { key: 'session_id', id: 'codex-session-1' }
+    })
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {
+        [staleLeafPaneKey]: makeLiveEntry(staleLeafPaneKey, 1),
+        [previousResumePaneKey]: makeLiveEntry(previousResumePaneKey, 2)
+      },
+      sleepingAgentSessionsByPaneKey: {}
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(4)
+
+    // Both rows carry the same provider session from a prior crash-adopt
+    // cycle; a second crash must still recover instead of failing closed.
+    expect(transport.connect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "codex '--dangerously-bypass-approvals-and-sandbox' 'resume' 'codex-session-1'",
+        launchAgent: 'codex',
+        resumeProviderSession: { key: 'session_id', id: 'codex-session-1' },
+        env: expect.objectContaining({
+          ORCA_PANE_KEY: rebuiltPaneKey
+        })
+      })
+    )
+
+    spawn.resolve('fresh-pty')
+    await flushAsyncTicks(10)
+  })
+
+  it('fails closed when a stale working row names a different session than a stopped one', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const transport = createMockTransport('fresh-pty')
+    transportFactoryQueue.push(transport)
+    const staleWorkingPaneKey = makePaneKey('tab-1', LEAF_1)
+    const stoppedPaneKey = makePaneKey('tab-1', '33333333-3333-4333-8333-333333333333')
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {
+        [staleWorkingPaneKey]: {
+          state: 'working',
+          prompt: 'old abandoned session',
+          agentType: 'codex',
+          paneKey: staleWorkingPaneKey,
+          worktreeId: 'wt-1',
+          tabId: 'tab-1',
+          updatedAt: 1,
+          stateStartedAt: 1,
+          stateHistory: [],
+          providerSession: { key: 'session_id', id: 'codex-session-old' }
+        },
+        [stoppedPaneKey]: {
+          state: 'done',
+          prompt: 'finished later session',
+          agentType: 'codex',
+          paneKey: stoppedPaneKey,
+          worktreeId: 'wt-1',
+          tabId: 'tab-1',
+          updatedAt: 2,
+          stateStartedAt: 2,
+          stateHistory: [],
+          providerSession: { key: 'session_id', id: 'codex-session-new' }
+        }
+      },
+      sleepingAgentSessionsByPaneKey: {}
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(10)
+
+    // The tab's rows name two distinct sessions; resuming the stale working
+    // one would relaunch a conversation the user already moved past.
+    expect(transport.connect).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: expect.stringContaining('resume') })
+    )
+  })
+
+  it('does not resume a session whose freshest row is stopped', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const transport = createMockTransport('fresh-pty')
+    transportFactoryQueue.push(transport)
+    const workingPaneKey = makePaneKey('tab-1', LEAF_1)
+    const stoppedPaneKey = makePaneKey('tab-1', '33333333-3333-4333-8333-333333333333')
+    const makeEntry = (paneKey: string, state: 'working' | 'done', updatedAt: number) => ({
+      state,
+      prompt: 'same session',
+      agentType: 'codex',
+      paneKey,
+      worktreeId: 'wt-1',
+      tabId: 'tab-1',
+      updatedAt,
+      stateStartedAt: updatedAt,
+      stateHistory: [],
+      providerSession: { key: 'session_id', id: 'codex-session-1' }
+    })
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {
+        [workingPaneKey]: makeEntry(workingPaneKey, 'working', 1),
+        [stoppedPaneKey]: makeEntry(stoppedPaneKey, 'done', 2)
+      },
+      sleepingAgentSessionsByPaneKey: {}
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(10)
+
+    // The freshest row for the session is done: the Stop is authoritative.
+    expect(transport.connect).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: expect.stringContaining('resume') })
+    )
+  })
+
+  it('fails closed when two live rows name distinct sessions', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const transport = createMockTransport('fresh-pty')
+    transportFactoryQueue.push(transport)
+    const firstPaneKey = makePaneKey('tab-1', LEAF_1)
+    const secondPaneKey = makePaneKey('tab-1', '33333333-3333-4333-8333-333333333333')
+    const makeLiveEntry = (paneKey: string, sessionId: string, updatedAt: number) => ({
+      state: 'working',
+      prompt: 'two live sessions on one tab',
+      agentType: 'codex',
+      paneKey,
+      worktreeId: 'wt-1',
+      tabId: 'tab-1',
+      updatedAt,
+      stateStartedAt: updatedAt,
+      stateHistory: [],
+      providerSession: { key: 'session_id', id: sessionId }
+    })
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {},
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {
+        [firstPaneKey]: makeLiveEntry(firstPaneKey, 'codex-session-a', 1),
+        [secondPaneKey]: makeLiveEntry(secondPaneKey, 'codex-session-b', 2)
+      },
+      sleepingAgentSessionsByPaneKey: {}
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(10)
+
+    // Two distinct live sessions are ambiguous; resuming the freshest would
+    // silently bind the wrong conversation to the rebuilt pane.
+    expect(transport.connect).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: expect.stringContaining('resume') })
+    )
+  })
+
+  it('does not adopt a live row whose leaf is still bound in the tab layout', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const transport = createMockTransport('fresh-pty')
+    transportFactoryQueue.push(transport)
+    const siblingPaneKey = makePaneKey('tab-1', LEAF_1)
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {
+        'tab-1': {
+          root: {
+            type: 'split',
+            direction: 'horizontal',
+            first: { type: 'leaf', leafId: LEAF_1 },
+            second: { type: 'leaf', leafId: LEAF_2 }
+          },
+          activeLeafId: LEAF_1,
+          expandedLeafId: null
+        }
+      },
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {
+        [siblingPaneKey]: {
+          state: 'working',
+          prompt: 'still owned by the sibling pane',
+          agentType: 'codex',
+          paneKey: siblingPaneKey,
+          worktreeId: 'wt-1',
+          tabId: 'tab-1',
+          updatedAt: 1,
+          stateStartedAt: 1,
+          stateHistory: [],
+          providerSession: { key: 'session_id', id: 'codex-session-1' }
+        }
+      },
+      sleepingAgentSessionsByPaneKey: {}
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(10)
+
+    // The sibling's leaf survived in the layout, so that pane restores its own
+    // session; adopting its row here would resume the session twice.
+    expect(transport.connect).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: expect.stringContaining('resume') })
+    )
+  })
+
+  it('does not adopt a sleeping record whose leaf is still bound in the tab layout', async () => {
+    const { connectPanePty } = await import('./pty-connection')
+    const transport = createMockTransport('fresh-pty')
+    transportFactoryQueue.push(transport)
+    const siblingPaneKey = makePaneKey('tab-1', LEAF_1)
+    mockStoreState = {
+      ...mockStoreState,
+      tabsByWorktree: {
+        'wt-1': [{ id: 'tab-1', ptyId: null }]
+      },
+      ptyIdsByTabId: {
+        'tab-1': []
+      },
+      terminalLayoutsByTabId: {
+        'tab-1': {
+          root: {
+            type: 'split',
+            direction: 'horizontal',
+            first: { type: 'leaf', leafId: LEAF_1 },
+            second: { type: 'leaf', leafId: LEAF_2 }
+          },
+          activeLeafId: LEAF_1,
+          expandedLeafId: null
+        }
+      },
+      settings: {
+        ...mockStoreState.settings,
+        agentCmdOverrides: {}
+      },
+      agentStatusByPaneKey: {},
+      sleepingAgentSessionsByPaneKey: {
+        [siblingPaneKey]: {
+          paneKey: siblingPaneKey,
+          tabId: 'tab-1',
+          worktreeId: 'wt-1',
+          agent: 'codex',
+          providerSession: { key: 'session_id', id: 'codex-session-1' },
+          prompt: 'still owned by the sibling pane',
+          state: 'working',
+          capturedAt: 1,
+          updatedAt: 1,
+          origin: 'live'
+        }
+      }
+    } as StoreState
+
+    const pane = createPane(2)
+    const manager = createManager(2)
+    const deps = createDeps({ restoredLeafId: undefined, restoredPtyIdByLeafId: {} })
+
+    connectPanePty(pane as never, manager as never, deps as never)
+    await flushAsyncTicks(10)
+
+    expect(transport.connect).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: expect.stringContaining('resume') })
+    )
+    expect(mockStoreState.clearSleepingAgentSession).not.toHaveBeenCalledWith(siblingPaneKey)
+  })
+
   it('does not choose a non-exact legacy record when same-tab provider sessions differ', async () => {
     const { connectPanePty } = await import('./pty-connection')
     const transport = createMockTransport('fresh-pty')

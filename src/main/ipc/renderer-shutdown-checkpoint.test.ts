@@ -1,19 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { syncHandlers, invokeHandlers } = vi.hoisted(() => ({
+const { syncHandlers, invokeHandlers, removeAllListenersMock } = vi.hoisted(() => ({
   syncHandlers: new Map<
     string,
-    (event: { returnValue?: unknown }, args: Record<string, unknown>) => void
+    (event: { returnValue?: unknown; sender?: unknown }, args: unknown) => void
   >(),
-  invokeHandlers: new Map<string, () => Promise<{ ok: boolean }>>()
+  invokeHandlers: new Map<string, () => Promise<{ ok: boolean }>>(),
+  removeAllListenersMock: vi.fn()
 }))
 
 vi.mock('electron', () => ({
   ipcMain: {
+    removeAllListeners: removeAllListenersMock,
     on: vi.fn(
       (
         channel: string,
-        handler: (event: { returnValue?: unknown }, args: Record<string, unknown>) => void
+        handler: (event: { returnValue?: unknown; sender?: unknown }, args: unknown) => void
       ) => {
         syncHandlers.set(channel, handler)
       }
@@ -26,9 +28,11 @@ vi.mock('electron', () => ({
 
 import {
   registerRendererShutdownCheckpointHandler,
+  setTrustedRendererShutdownCheckpointWebContentsId,
   SHUTDOWN_CHECKPOINT_FLUSH_DEADLINE_MS
 } from './renderer-shutdown-checkpoint'
 
+const STAGE_CHANNEL = 'app:stage-before-unload-sync'
 const AWAIT_CHANNEL = 'app:await-before-unload-checkpoint'
 
 describe('registerRendererShutdownCheckpointHandler', () => {
@@ -36,6 +40,20 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     syncHandlers.clear()
     invokeHandlers.clear()
     vi.restoreAllMocks()
+    removeAllListenersMock.mockReset()
+    setTrustedRendererShutdownCheckpointWebContentsId(42)
+  })
+
+  const makeSession = (activeWorktreeId: string) => ({
+    activeRepoId: null,
+    activeWorktreeId,
+    activeTabId: null,
+    tabsByWorktree: {},
+    terminalLayoutsByTabId: {}
+  })
+
+  const makeRendererEvent = (id = 42): { returnValue?: unknown; sender: unknown } => ({
+    sender: { id, isDestroyed: () => false, getType: () => 'window' }
   })
 
   it('stages every shutdown mutation before queueing persistence', () => {
@@ -54,9 +72,9 @@ describe('registerRendererShutdownCheckpointHandler', () => {
 
     const handler = syncHandlers.get('app:stage-before-unload-sync')
     expect(handler).toBeDefined()
-    const event: { returnValue?: unknown } = {}
-    const localSession = { activeWorktreeId: 'local-worktree' }
-    const remoteSession = { activeWorktreeId: 'remote-worktree' }
+    const event = makeRendererEvent()
+    const localSession = makeSession('local-worktree')
+    const remoteSession = makeSession('remote-worktree')
     handler?.(event, {
       sessions: [{ state: localSession }, { state: remoteSession, hostId: 'runtime:host-1' }],
       ui: { activeView: 'settings' }
@@ -92,8 +110,8 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     }
     registerRendererShutdownCheckpointHandler(store as never)
 
-    const handler = syncHandlers.get('app:stage-before-unload-sync')
-    const event: { returnValue?: unknown } = {}
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const event = makeRendererEvent()
     handler?.(event, { sessions: [], ui: { activeView: 'settings' } })
 
     expect(event.returnValue).toEqual({ ok: false })
@@ -110,8 +128,8 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     store.updateUI.mockImplementation(() => {
       throw new Error('invalid state')
     })
-    const handler = syncHandlers.get('app:stage-before-unload-sync')
-    const event: { returnValue?: unknown } = {}
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const event = makeRendererEvent()
     handler?.(event, { sessions: [], ui: { activeView: 'settings' } })
 
     expect(store.flushPendingOrThrowAsync).not.toHaveBeenCalled()
@@ -127,8 +145,8 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     }
     registerRendererShutdownCheckpointHandler(store as never)
 
-    const handler = syncHandlers.get('app:stage-before-unload-sync')
-    const event: { returnValue?: unknown } = {}
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const event = makeRendererEvent()
     handler?.(event, { sessions: [], ui: { activeView: 'settings' } })
 
     expect(event.returnValue).toEqual({ ok: true })
@@ -148,7 +166,7 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     }
     registerRendererShutdownCheckpointHandler(store as never)
 
-    syncHandlers.get('app:stage-before-unload-sync')?.({}, { sessions: [], ui: {} })
+    syncHandlers.get(STAGE_CHANNEL)?.(makeRendererEvent(), { sessions: [], ui: {} })
     const checkpoint = invokeHandlers.get(AWAIT_CHANNEL)?.()
     let settled: unknown = 'pending'
     void checkpoint?.then((result) => {
@@ -171,8 +189,8 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     registerRendererShutdownCheckpointHandler(store as never)
 
-    const event: { returnValue?: unknown } = {}
-    syncHandlers.get('app:stage-before-unload-sync')?.(event, { sessions: [], ui: {} })
+    const event = makeRendererEvent()
+    syncHandlers.get(STAGE_CHANNEL)?.(event, { sessions: [], ui: {} })
 
     expect(event.returnValue).toEqual({ ok: true })
     await expect(invokeHandlers.get(AWAIT_CHANNEL)?.()).resolves.toEqual({ ok: false })
@@ -190,7 +208,7 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     vi.useFakeTimers()
     try {
       registerRendererShutdownCheckpointHandler(store as never)
-      syncHandlers.get('app:stage-before-unload-sync')?.({}, { sessions: [], ui: {} })
+      syncHandlers.get(STAGE_CHANNEL)?.(makeRendererEvent(), { sessions: [], ui: {} })
       const checkpoint = invokeHandlers.get(AWAIT_CHANNEL)?.()
 
       await vi.advanceTimersByTimeAsync(SHUTDOWN_CHECKPOINT_FLUSH_DEADLINE_MS)
@@ -211,5 +229,119 @@ describe('registerRendererShutdownCheckpointHandler', () => {
     registerRendererShutdownCheckpointHandler(store as never)
 
     await expect(invokeHandlers.get(AWAIT_CHANNEL)?.()).resolves.toEqual({ ok: true })
+  })
+
+  it('rejects malformed, unbounded, and untrusted checkpoints before persistence', () => {
+    const store = {
+      stageWorkspaceSessionBeforeUnload: vi.fn(),
+      updateUI: vi.fn(),
+      flushPendingOrThrowAsync: vi.fn(() => Promise.resolve())
+    }
+    registerRendererShutdownCheckpointHandler(store as never)
+
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const malformedEvent = makeRendererEvent()
+    handler?.(malformedEvent, { sessions: 'not-an-array', ui: {} })
+    expect(store.stageWorkspaceSessionBeforeUnload).not.toHaveBeenCalled()
+    expect(store.flushPendingOrThrowAsync).not.toHaveBeenCalled()
+    expect(malformedEvent.returnValue).toEqual({ ok: false })
+
+    const tooManySessions = Array.from({ length: 129 }, (_, index) => ({
+      state: makeSession(`worktree-${index}`)
+    }))
+    handler?.(malformedEvent, { sessions: tooManySessions, ui: {} })
+    expect(store.stageWorkspaceSessionBeforeUnload).not.toHaveBeenCalled()
+    expect(store.flushPendingOrThrowAsync).not.toHaveBeenCalled()
+    expect(malformedEvent.returnValue).toEqual({ ok: false })
+
+    const untrustedEvent = makeRendererEvent(41)
+    handler?.(untrustedEvent, { sessions: [{ state: makeSession('worktree-1') }], ui: {} })
+    expect(store.stageWorkspaceSessionBeforeUnload).not.toHaveBeenCalled()
+    expect(store.flushPendingOrThrowAsync).not.toHaveBeenCalled()
+    expect(untrustedEvent.returnValue).toEqual({ ok: false })
+  })
+
+  it('skips a malformed partition while persisting the valid ones', () => {
+    const store = {
+      stageWorkspaceSessionBeforeUnload: vi.fn(),
+      updateUI: vi.fn(),
+      flushPendingOrThrowAsync: vi.fn(() => Promise.resolve())
+    }
+    registerRendererShutdownCheckpointHandler(store as never)
+
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const event = makeRendererEvent()
+    const validSession = makeSession('worktree-1')
+    handler?.(event, {
+      sessions: [
+        { state: { ...makeSession('worktree-2'), tabsByWorktree: { 'worktree-2': 5 } } },
+        { state: { ...makeSession('worktree-3'), terminalLayoutsByTabId: { 'tab-1': 'oops' } } },
+        { state: validSession, hostId: 'runtime:host-1' }
+      ],
+      ui: { activeView: 'settings' }
+    })
+
+    // One corrupt slice must not discard the other checkpoints or block quit;
+    // the skipped host keeps its last debounced write instead.
+    expect(store.stageWorkspaceSessionBeforeUnload).toHaveBeenCalledTimes(1)
+    expect(store.stageWorkspaceSessionBeforeUnload).toHaveBeenCalledWith(
+      validSession,
+      'runtime:host-1'
+    )
+    expect(store.flushPendingOrThrowAsync).toHaveBeenCalledTimes(1)
+    expect(event.returnValue).toEqual({ ok: true })
+  })
+
+  it('accepts a runtime-host slice that has no tab or layout containers', () => {
+    const store = {
+      stageWorkspaceSessionBeforeUnload: vi.fn(),
+      updateUI: vi.fn(),
+      flushPendingOrThrowAsync: vi.fn(() => Promise.resolve())
+    }
+    registerRendererShutdownCheckpointHandler(store as never)
+
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const event = makeRendererEvent()
+    // A host slice carries only the cloned global fields when no tabs or
+    // layouts routed to that host — the shape splitWorkspaceSessionByHost
+    // emits for a merely-visited SSH/runtime worktree.
+    const hostSlice = {
+      activeRepoId: null,
+      activeWorktreeId: null,
+      activeTabId: null
+    }
+    handler?.(event, {
+      sessions: [
+        { state: makeSession('local-worktree') },
+        { state: hostSlice, hostId: 'runtime:host-1' }
+      ],
+      ui: { activeView: 'settings' }
+    })
+
+    expect(store.stageWorkspaceSessionBeforeUnload).toHaveBeenCalledTimes(2)
+    expect(store.stageWorkspaceSessionBeforeUnload).toHaveBeenCalledWith(
+      hostSlice,
+      'runtime:host-1'
+    )
+    expect(store.flushPendingOrThrowAsync).toHaveBeenCalledTimes(1)
+    expect(event.returnValue).toEqual({ ok: true })
+  })
+
+  it('accepts the latest trusted renderer after the main window is recreated', () => {
+    const store = {
+      stageWorkspaceSessionBeforeUnload: vi.fn(),
+      updateUI: vi.fn(),
+      flushPendingOrThrowAsync: vi.fn(() => Promise.resolve())
+    }
+    registerRendererShutdownCheckpointHandler(store as never)
+    setTrustedRendererShutdownCheckpointWebContentsId(43)
+
+    const handler = syncHandlers.get(STAGE_CHANNEL)
+    const event = makeRendererEvent(43)
+    handler?.(event, { sessions: [{ state: makeSession('worktree-1') }], ui: {} })
+
+    expect(store.stageWorkspaceSessionBeforeUnload).toHaveBeenCalledTimes(1)
+    expect(store.flushPendingOrThrowAsync).toHaveBeenCalledTimes(1)
+    expect(event.returnValue).toEqual({ ok: true })
   })
 })

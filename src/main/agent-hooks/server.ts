@@ -79,6 +79,7 @@ import { parseLegacyNumericPaneKey, parsePaneKey } from '../../shared/stable-pan
 import type { LegacyPaneKeyAliasEntry } from '../../shared/persisted-state-types'
 import {
   getAgentResumeArgv,
+  isResumableTuiAgent,
   normalizeAgentProviderSession,
   type AgentProviderSessionMetadata
 } from '../../shared/agent-session-resume'
@@ -210,6 +211,64 @@ function equivalentInterruptAgentType(
   const normalizedActual = actual === 'unknown' ? undefined : actual
   const normalizedBaseline = baseline === 'unknown' ? undefined : baseline
   return normalizedActual === normalizedBaseline
+}
+
+function hasResumableProviderSession(entry: EnrichedAgentHookEventPayload | undefined): boolean {
+  return Boolean(
+    entry &&
+    entry.payload.state !== 'done' &&
+    isResumableTuiAgent(entry.payload.agentType) &&
+    entry.providerSession
+  )
+}
+
+function hasProviderSessionIdentity(entry: EnrichedAgentHookEventPayload | undefined): boolean {
+  return Boolean(entry && isResumableTuiAgent(entry.payload.agentType) && entry.providerSession)
+}
+
+function providerSessionsEqual(
+  left: EnrichedAgentHookEventPayload | undefined,
+  right: EnrichedAgentHookEventPayload | undefined
+): boolean {
+  if (!left?.providerSession || !right?.providerSession) {
+    return left?.providerSession === right?.providerSession
+  }
+  return (
+    left.providerSession.key === right.providerSession.key &&
+    left.providerSession.id === right.providerSession.id &&
+    left.providerSession.transcriptPath === right.providerSession.transcriptPath
+  )
+}
+
+function needsImmediateResumableStatusCheckpoint(
+  previous: EnrichedAgentHookEventPayload | undefined,
+  next: EnrichedAgentHookEventPayload
+): boolean {
+  // Pi's session_start is deliberately represented as a metadata-only done
+  // row, but its provider session is still the identity needed to resume.
+  if (next.providerSessionOnly && hasProviderSessionIdentity(next)) {
+    return !hasProviderSessionIdentity(previous) || !providerSessionsEqual(previous, next)
+  }
+  // The first live provider session ID is the durable identity needed to
+  // reconstruct a session after both Electron and the PTY daemon disappear.
+  // Persist it before the normal trailing debounce closes that window.
+  if (hasResumableProviderSession(next)) {
+    return !hasResumableProviderSession(previous) || !providerSessionsEqual(previous, next)
+  }
+  // A Stop event must synchronously replace a previously persisted working row;
+  // otherwise an abrupt exit in this interval could relaunch a completed turn.
+  if (next.payload.state !== 'done') {
+    return false
+  }
+  if (hasResumableProviderSession(previous)) {
+    return true
+  }
+  // A done row that first introduces (or changes) the provider identity is
+  // itself the only durable resume ID — it must not wait out the debounce.
+  return (
+    hasProviderSessionIdentity(next) &&
+    (!hasProviderSessionIdentity(previous) || !providerSessionsEqual(previous, next))
+  )
 }
 
 // Why: validate the durable `${tabId}:${leafUuid}` leaf suffix at write/hydrate so legacy numeric rows fail closed.
@@ -627,6 +686,7 @@ export class AgentHookServer {
   private lastStatusFilePath: string | null = null
   // Why: trailing-edge debounce timer, per-instance so test servers in one process don't share state.
   private statusPersistTimer: ReturnType<typeof setTimeout> | null = null
+  private immediateStatusCheckpointPending = false
   private assistantMessageRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private codexSubagentPollTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private promptSentDedupeByPaneKey = new Map<string, AgentPromptSentDedupeEntry>()
@@ -1161,6 +1221,11 @@ export class AgentHookServer {
       this.clearAssistantMessageRetry(enriched.paneKey)
       this.runtimeObservedStatusPaneKeys.delete(enriched.paneKey)
       this.state.lastStatusByPaneKey.set(enriched.paneKey, enriched)
+      if (needsImmediateResumableStatusCheckpoint(previous, enriched)) {
+        this.requestImmediateStatusCheckpoint()
+      }
+      // Why: the sync write is fail-open; the trailing retry stays armed so a
+      // transient filesystem error still gets another persistence attempt.
       this.scheduleStatusPersist()
       this.notifyStatusChangeListeners()
       this.emitEnrichedStatus(enriched)
@@ -1284,6 +1349,11 @@ export class AgentHookServer {
       this.runtimeObservedStatusPaneKeys.add(enriched.paneKey)
     }
     this.state.lastStatusByPaneKey.set(enriched.paneKey, enriched)
+    if (needsImmediateResumableStatusCheckpoint(previous, enriched)) {
+      this.requestImmediateStatusCheckpoint()
+    }
+    // Why: the sync write is fail-open; the trailing retry stays armed so a
+    // transient filesystem error still gets another persistence attempt.
     this.scheduleStatusPersist()
     this.notifyStatusChangeListeners()
     this.emitEnrichedStatus(enriched)
@@ -2499,6 +2569,7 @@ export class AgentHookServer {
       })
     )
     let changedPanes = 0
+    let needsImmediateCheckpoint = false
     for (const [index, candidate] of candidates.entries()) {
       const { paneKey, entry: enriched } = candidate
       if (
@@ -2539,8 +2610,16 @@ export class AgentHookServer {
         payload: { ...enriched.payload, state, subagents }
       }
       this.state.lastStatusByPaneKey.set(paneKey, reconciled)
+      if (needsImmediateResumableStatusCheckpoint(enriched, reconciled)) {
+        needsImmediateCheckpoint = true
+      }
     }
     if (changedPanes > 0) {
+      // Why: a reconciled done row replaces a durable resumable 'working' row;
+      // an abrupt exit before the debounce fires must not relaunch that turn.
+      if (needsImmediateCheckpoint) {
+        this.requestImmediateStatusCheckpoint()
+      }
       this.scheduleStatusPersist()
       this.notifyStatusChangeListeners()
     }
@@ -2835,7 +2914,32 @@ export class AgentHookServer {
     }
   }
 
+  /**
+   * Same-turn durability without per-event write amplification: a relay
+   * reconnect replays every cached pane in one synchronous drain (up to
+   * FRAME_DECODER_MAX_FRAMES_PER_TURN), and a write-per-row would serialize the
+   * whole file N times. One deferred flush still lands far inside the 250ms
+   * debounce window this checkpoint exists to close.
+   */
+  private requestImmediateStatusCheckpoint(): void {
+    if (this.immediateStatusCheckpointPending) {
+      return
+    }
+    this.immediateStatusCheckpointPending = true
+    setImmediate(() => {
+      // Why: a quit-time flush already drained this turn's state.
+      if (!this.immediateStatusCheckpointPending) {
+        return
+      }
+      this.immediateStatusCheckpointPending = false
+      // Why: write without touching the caller's trailing debounce — cancelling
+      // it here would take away the retry a transient write failure needs.
+      this.runStatusPersist()
+    })
+  }
+
   flushStatusPersistSync(): void {
+    this.immediateStatusCheckpointPending = false
     if (this.statusPersistTimer) {
       clearTimeout(this.statusPersistTimer)
       this.statusPersistTimer = null

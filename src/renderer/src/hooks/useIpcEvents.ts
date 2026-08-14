@@ -153,6 +153,7 @@ import { shouldSuppressCodexAutoApprovalStatus } from '@/components/terminal-pan
 import { showTerminalShortcutCaptureNotification } from '@/lib/terminal-shortcut-capture-notification'
 import { resolveAgentStatusTerminalTitle } from '@/lib/agent-status-terminal-title'
 import { titleHasAgentName } from '../../../shared/agent-detection'
+import { registerAgentStatusStartupSnapshotLoader } from '@/lib/agent-status-startup-snapshot'
 import { isDecorativeAgentTitleFrameChange } from '../../../shared/agent-decorative-title-signature'
 import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner'
 import { resolveTerminalWorktreeRoute } from '@/lib/terminal-worktree-route'
@@ -782,11 +783,13 @@ export function useIpcEvents(): void {
       data: AgentStatusIpcPayload
       replay?: boolean
       retry?: boolean
+      allowBeforeWorkspaceReady?: boolean
     }
     type AgentStatusApplyOptions = {
       replay?: boolean
       retry?: boolean
       batch?: AgentStatusBatchContext
+      allowBeforeWorkspaceReady?: boolean
     }
     const pendingAgentStatusEvents: PendingAgentStatusEvent[] = []
     const transientClearWatermarkByConnectionId = new Map<string, number>()
@@ -3162,7 +3165,7 @@ export function useIpcEvents(): void {
       options?: AgentStatusApplyOptions
     ): AgentStatusApplyResult => {
       const store = options?.batch?.transaction.getState() ?? useAppStore.getState()
-      if (!store.workspaceSessionReady) {
+      if (!store.workspaceSessionReady && options?.allowBeforeWorkspaceReady !== true) {
         return 'dropped'
       }
       if (isAgentStatusForRecentlyClosedTab(store, data.paneKey)) {
@@ -3436,7 +3439,76 @@ export function useIpcEvents(): void {
     }
 
     let snapshotRequestedForReadyWindow = false
+    let startupSnapshotBarrierStarted = false
     let snapshotRequestId = 0
+    const loadAgentStatusSnapshot = async (options?: {
+      allowBeforeWorkspaceReady?: boolean
+      requestId?: number
+    }): Promise<void> => {
+      const getSnapshot = window.api.agentStatus.getSnapshot
+      if (typeof getSnapshot !== 'function') {
+        return
+      }
+      const entries = await getSnapshot()
+      if (agentStatusEffectDisposed) {
+        return
+      }
+      if (options?.requestId !== undefined && options.requestId !== snapshotRequestId) {
+        return
+      }
+      const current = useAppStore.getState()
+      if (!current.workspaceSessionReady && options?.allowBeforeWorkspaceReady !== true) {
+        return
+      }
+      applyAgentStatusBatch(
+        entries.map((data) => ({
+          data,
+          replay: true,
+          allowBeforeWorkspaceReady: options?.allowBeforeWorkspaceReady
+        }))
+      )
+
+      const getMigrationUnsupportedSnapshot = window.api.agentStatus.getMigrationUnsupportedSnapshot
+      if (typeof getMigrationUnsupportedSnapshot !== 'function') {
+        return
+      }
+      const unsupportedEntries = await getMigrationUnsupportedSnapshot()
+      if (agentStatusEffectDisposed) {
+        return
+      }
+      // Why: a prior ready-window request can settle after a newer one; its
+      // stale migration rows must not land on the replacement workspace.
+      if (options?.requestId !== undefined && options.requestId !== snapshotRequestId) {
+        return
+      }
+      const unsupportedStore = useAppStore.getState()
+      if (!unsupportedStore.workspaceSessionReady && options?.allowBeforeWorkspaceReady !== true) {
+        return
+      }
+      const unsupportedRoutingIndex = createAgentStatusPaneRoutingIndex(unsupportedStore)
+      for (const entry of unsupportedEntries) {
+        if (
+          entry.paneKey &&
+          resolvePaneKeyFromRoutingIndex(unsupportedRoutingIndex, entry.paneKey).exists
+        ) {
+          unsupportedStore.setMigrationUnsupportedPty(entry)
+        }
+      }
+    }
+
+    unsubs.push(
+      registerAgentStatusStartupSnapshotLoader(() => {
+        startupSnapshotBarrierStarted = true
+        // Why: a barrier response that loses to a later ready-window request
+        // (e.g. after the 5s fail-open) must not land stale rows on the
+        // replacement workspace.
+        return loadAgentStatusSnapshot({
+          allowBeforeWorkspaceReady: true,
+          requestId: ++snapshotRequestId
+        })
+      })
+    )
+
     const requestAgentStatusSnapshotIfReady = (): void => {
       const store = useAppStore.getState()
       if (!store.workspaceSessionReady) {
@@ -3446,50 +3518,12 @@ export function useIpcEvents(): void {
       if (snapshotRequestedForReadyWindow) {
         return
       }
-      const getSnapshot = window.api.agentStatus.getSnapshot
-      if (typeof getSnapshot !== 'function') {
-        return
-      }
       snapshotRequestedForReadyWindow = true
       const requestId = ++snapshotRequestId
-      void getSnapshot()
-        .then((entries) => {
-          if (agentStatusEffectDisposed || requestId !== snapshotRequestId) {
-            return
-          }
-          const current = useAppStore.getState()
-          if (!current.workspaceSessionReady) {
-            return
-          }
-          applyAgentStatusBatch(entries.map((data) => ({ data, replay: true })))
-          const getMigrationUnsupportedSnapshot =
-            window.api.agentStatus.getMigrationUnsupportedSnapshot
-          if (typeof getMigrationUnsupportedSnapshot !== 'function') {
-            return
-          }
-          void getMigrationUnsupportedSnapshot().then((unsupportedEntries) => {
-            if (agentStatusEffectDisposed || requestId !== snapshotRequestId) {
-              return
-            }
-            const unsupportedStore = useAppStore.getState()
-            if (!unsupportedStore.workspaceSessionReady) {
-              return
-            }
-            const unsupportedRoutingIndex = createAgentStatusPaneRoutingIndex(unsupportedStore)
-            for (const entry of unsupportedEntries) {
-              if (
-                entry.paneKey &&
-                resolvePaneKeyFromRoutingIndex(unsupportedRoutingIndex, entry.paneKey).exists
-              ) {
-                unsupportedStore.setMigrationUnsupportedPty(entry)
-              }
-            }
-          })
-        })
-        .catch((err) => {
-          // Why: stay latched on failure; the store subscriber fires on every update, so resetting here would turn a persistent IPC failure into a retry storm (flag clears on workspaceSessionReady toggle).
-          console.warn('[agent-status] failed to load startup snapshot:', err)
-        })
+      void loadAgentStatusSnapshot({ requestId }).catch((err) => {
+        // Why: stay latched on failure; the store subscriber fires on every update, so resetting here would turn a persistent IPC failure into a retry storm (flag clears on workspaceSessionReady toggle).
+        console.warn('[agent-status] failed to load startup snapshot:', err)
+      })
     }
 
     function applyAgentStatusBatch(
@@ -3506,8 +3540,8 @@ export function useIpcEvents(): void {
           tabTitlesByTabId: new Map(),
           notificationEffects: []
         }
-        const results = events.map(({ data, replay, retry }) =>
-          applyAgentStatus(data, { batch, replay, retry })
+        const results = events.map(({ data, replay, retry, allowBeforeWorkspaceReady }) =>
+          applyAgentStatus(data, { batch, replay, retry, allowBeforeWorkspaceReady })
         )
         if (batch.tabTitlesByTabId.size > 0) {
           transaction.afterCommit(() => {
@@ -3525,8 +3559,19 @@ export function useIpcEvents(): void {
       })
     }
 
+    // Why: once the startup barrier applied the hook cache, a live push (e.g. a
+    // remote Stop landing during reconnect) must not be dropped pre-ready, or the
+    // stale working row would drive cold restore. Read the flag at apply time so a
+    // burst queued before the barrier still lands once it opens.
+    const applyLiveAgentStatus = (data: AgentStatusIpcPayload): AgentStatusApplyResult =>
+      applyAgentStatus(
+        data,
+        startupSnapshotBarrierStarted ? { allowBeforeWorkspaceReady: true } : undefined
+      )
+
     function applyLiveAgentStatusBatch(batch: readonly AgentStatusIpcPayload[]): boolean {
-      return applyAgentStatusBatch(batch.map((data) => ({ data }))).some(
+      const allowBeforeWorkspaceReady = startupSnapshotBarrierStarted || undefined
+      return applyAgentStatusBatch(batch.map((data) => ({ data, allowBeforeWorkspaceReady }))).some(
         (result) => result === 'applied'
       )
     }
@@ -3566,7 +3611,7 @@ export function useIpcEvents(): void {
         // Why: only an applied event commits state and costs a render pass —
         // a dropped/pending leading edge must not make its successor pay
         // burst latency (startup replay and unmounted panes stay immediate).
-        if (applyAgentStatus(data) !== 'applied') {
+        if (applyLiveAgentStatus(data) !== 'applied') {
           lastLiveAgentStatusApplyAt = 0
         }
         return

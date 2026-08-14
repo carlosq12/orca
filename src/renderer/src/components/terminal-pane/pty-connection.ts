@@ -179,10 +179,16 @@ import {
 } from '@/lib/pane-manager/terminal-scroll-intent-rebuild'
 import { createTerminalStructuralReplayCoordinator } from '@/lib/pane-manager/terminal-structural-replay-coordinator'
 import { createBrowserUuid } from '@/lib/browser-uuid'
-import { makePaneKey, parseLegacyNumericPaneKey } from '../../../../shared/stable-pane-id'
 import {
+  makePaneKey,
+  parseLegacyNumericPaneKey,
+  parsePaneKey
+} from '../../../../shared/stable-pane-id'
+import {
+  findUniqueAdoptableRebuiltPaneRecord,
   getProviderSessionClaimKey,
-  isPassiveCompletedHibernationEvidence
+  isPassiveCompletedHibernationEvidence,
+  paneKeyLeafIsBoundInLayout
 } from '@/lib/sleeping-agent-pane-ownership'
 import { createTerminalCommandLifecycle } from './terminal-command-lifecycle'
 import { createPaneForegroundAgentTracker } from './pane-foreground-agent-tracker'
@@ -1259,7 +1265,12 @@ export function connectPanePty(
           : oldestLegacyMatch
         : null)
     if (!selectedLegacyMatch) {
-      return null
+      // A crash can remove the persisted terminal layout before the workspace
+      // session is written. On the next launch the tab gets a new stable leaf
+      // UUID, while the sleeping record still points at the old UUID. Adopt
+      // the tab's unique actively-resumable record; completed/interrupted or
+      // ambiguous candidates fail closed rather than resume in the wrong pane.
+      return findUniqueAdoptableRebuiltPaneRecord(state, deps.worktreeId, deps.tabId)
     }
     const [paneKey, record] = selectedLegacyMatch
     return { paneKey, record }
@@ -4987,12 +4998,72 @@ export function connectPanePty(
       sessionRestoredBannerShown = reason
       deps.onShowSessionRestoredBanner(pane.id, reason)
     }
+    const getColdRestoreAgentStatus = (
+      state: ReturnType<typeof useAppStore.getState>
+    ): AgentStatusEntry | undefined => {
+      const exact = state.agentStatusByPaneKey[cacheKey]
+      if (exact) {
+        return exact
+      }
+      // A hard renderer exit can lose the persisted layout before the main
+      // hook cache is replayed. The rebuilt pane then has a new leaf key while
+      // the durable live status still points at the old leaf. Reuse that
+      // status only when the tab/worktree has exactly one resumable live
+      // provider identity; multiple candidates remain ambiguous and fail
+      // closed rather than resuming the wrong split pane.
+      // Why: done rows stay in the candidate set as suppressing evidence — a
+      // stale working row must not win adoption over a fresher stopped
+      // session, and a tab whose rows name distinct sessions stays ambiguous.
+      const candidates = Object.values(state.agentStatusByPaneKey).filter((entry) => {
+        if (
+          !entry.providerSession ||
+          !isResumableTuiAgent(entry.agentType) ||
+          entry.worktreeId !== deps.worktreeId
+        ) {
+          return false
+        }
+        const entryTabId = entry.tabId ?? parsePaneKey(entry.paneKey)?.tabId
+        return entryTabId === deps.tabId
+      })
+      if (candidates.length === 0) {
+        return undefined
+      }
+      // Why: a prior crash-adopt cycle leaves the old leaf's row beside the
+      // resumed leaf's row for the same provider session; that is one recovery
+      // identity, so use the freshest row. Distinct sessions stay ambiguous.
+      const [reference] = candidates
+      const allSameSession = candidates.every(
+        (entry) =>
+          entry.agentType === reference.agentType &&
+          agentProviderSessionsEqual(
+            reference.agentType,
+            entry.providerSession,
+            reference.providerSession
+          )
+      )
+      if (!allSameSession) {
+        return undefined
+      }
+      // Why: a bound row means this identity is already owned by its own pane —
+      // fail closed instead of resuming it a second time in a sibling pane.
+      if (
+        candidates.some((entry) =>
+          paneKeyLeafIsBoundInLayout(entry.paneKey, state.terminalLayoutsByTabId)
+        )
+      ) {
+        return undefined
+      }
+      const freshest = candidates.reduce((best, entry) =>
+        entry.updatedAt > best.updatedAt ? entry : best
+      )
+      return freshest.state === 'done' ? undefined : freshest
+    }
     const buildColdRestoreAgentResumeStartup = (): ColdRestoreAgentResumeStartup | null => {
       if (pendingStartupCommand) {
         return null
       }
       const state = useAppStore.getState()
-      const entry = state.agentStatusByPaneKey[cacheKey]
+      const entry = getColdRestoreAgentStatus(state)
       const sleepingRecordEntry = getSleepingRecordForPane(state)
       const sleepingRecord = sleepingRecordEntry?.record
       if (isLegacyWorkerAutomaticResumeBlocked()) {
@@ -8858,7 +8929,15 @@ export function connectPanePty(
     const existingPtyId = storeSnapshot.tabsByWorktree[deps.worktreeId]?.find(
       (t) => t.id === deps.tabId
     )?.ptyId
-    const hasSleepingAgentSession = Boolean(getSleepingRecordForPane(storeSnapshot))
+    const coldRestoreAgentStatus = getColdRestoreAgentStatus(storeSnapshot)
+    const hasColdRestoreAgentSource = Boolean(
+      coldRestoreAgentStatus &&
+      coldRestoreAgentStatus.state !== 'done' &&
+      coldRestoreAgentStatus.providerSession &&
+      isResumableTuiAgent(coldRestoreAgentStatus.agentType)
+    )
+    const hasSleepingAgentSession =
+      Boolean(getSleepingRecordForPane(storeSnapshot)) || hasColdRestoreAgentSource
 
     // Why: the tab-level fallback must not steal a PTY a setup sibling already published while the main pane waited for split geometry.
     const tabFallbackPtyId =

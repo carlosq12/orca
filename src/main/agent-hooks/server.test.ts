@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -52,6 +53,8 @@ const LEAF_3 = '33333333-3333-4333-8333-333333333333'
 const LEAF_4 = '44444444-4444-4444-8444-444444444444'
 const LEAF_5 = '55555555-5555-4555-8555-555555555555'
 const PANE = makePaneKey('tab-1', LEAF_1)
+// Why: the 250ms trailing debounce plus scheduling slack.
+const STATUS_PERSIST_RETRY_WAIT_MS = 600
 const GOOD_PANE = makePaneKey('tab-good', LEAF_2)
 const OLD_PANE = makePaneKey('tab-old', LEAF_3)
 const FRESH_PANE = makePaneKey('tab-fresh', LEAF_4)
@@ -6832,6 +6835,211 @@ describe('Last-status persistence', () => {
       expect(file.entries[PANE].claudeRunningNonAgentTask).toBeUndefined()
       expect(readFileSync(lastStatusPath(), 'utf8')).not.toContain('claudeRunningNonAgentTask')
       expect(readFileSync(lastStatusPath(), 'utf8')).not.toContain('launch-bearer-must-not-persist')
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('synchronously checkpoints a live provider session before the debounce window', async () => {
+    const server = new AgentHookServer()
+    await server.start({
+      env: 'production',
+      userDataPath
+    })
+    try {
+      await postHookEvent(
+        server,
+        buildBody({
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'resume me after a hard exit',
+          session_id: 'codex-immediate-checkpoint'
+        }),
+        '/hook/codex'
+      )
+
+      // The provider identity must be durable as soon as the hook is accepted;
+      // waiting for the 250ms trailing debounce would leave a hard-exit gap.
+      expect(existsSync(lastStatusPath())).toBe(true)
+      expect(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries[PANE]).toMatchObject({
+        payload: { state: 'working' },
+        providerSession: { key: 'session_id', id: 'codex-immediate-checkpoint' }
+      })
+
+      await postHookEvent(
+        server,
+        buildBody({
+          hook_event_name: 'Stop',
+          session_id: 'codex-immediate-checkpoint'
+        }),
+        '/hook/codex'
+      )
+      expect(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries[PANE]).toMatchObject({
+        payload: { state: 'done' },
+        providerSession: { key: 'session_id', id: 'codex-immediate-checkpoint' }
+      })
+    } finally {
+      server.stop()
+    }
+  })
+
+  // Why runIf: the failure is injected with a read-only directory, which does not
+  // block writes on Windows.
+  it.runIf(process.platform !== 'win32')(
+    'retries the coalesced checkpoint after a transient write failure',
+    async () => {
+      const server = new AgentHookServer()
+      await server.start({ env: 'production', userDataPath })
+      const endpointDir = join(userDataPath, 'agent-hooks')
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        // Deferring the flush moved it AFTER the caller armed the trailing
+        // debounce, and flushing clears that timer — so without a re-arm this
+        // failed write would be the only attempt and the identity is lost.
+        // Why the parent: runStatusPersist chmods endpointDir back to 0o700
+        // itself, so the failure has to be injected one level up.
+        rmSync(endpointDir, { recursive: true, force: true })
+        chmodSync(userDataPath, 0o500)
+        await postHookEvent(
+          server,
+          buildBody({
+            hook_event_name: 'Stop',
+            session_id: 'codex-transient-write-failure'
+          }),
+          '/hook/codex'
+        )
+        expect(existsSync(lastStatusPath())).toBe(false)
+
+        chmodSync(userDataPath, 0o700)
+        await new Promise((resolve) => setTimeout(resolve, STATUS_PERSIST_RETRY_WAIT_MS))
+
+        expect(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries[PANE]).toMatchObject({
+          payload: { state: 'done' },
+          providerSession: { key: 'session_id', id: 'codex-transient-write-failure' }
+        })
+      } finally {
+        chmodSync(userDataPath, 0o700)
+        server.stop()
+      }
+    }
+  )
+
+  it('coalesces a same-turn burst of checkpoints into one durable write', async () => {
+    const server = new AgentHookServer()
+    await server.start({
+      env: 'production',
+      userDataPath
+    })
+    try {
+      // Seed two panes with a live provider identity (each awaited hook is its
+      // own turn, so each checkpoints independently).
+      for (const [paneKey, sessionId] of [
+        [PANE, 'codex-burst-a'],
+        [GOOD_PANE, 'codex-burst-b']
+      ] as const) {
+        await postHookEvent(
+          server,
+          buildBody(
+            {
+              hook_event_name: 'UserPromptSubmit',
+              prompt: 'burst',
+              session_id: sessionId
+            },
+            { paneKey, tabId: paneKey.split(':')[0] }
+          ),
+          '/hook/codex'
+        )
+      }
+      const seeded = JSON.parse(readFileSync(lastStatusPath(), 'utf8'))
+      expect(seeded.entries[PANE].payload.state).toBe('working')
+      expect(seeded.entries[GOOD_PANE].payload.state).toBe('working')
+
+      // Both panes flip to done inside ONE synchronous turn — the shape a relay
+      // reconnect produces when it replays every cached pane in a single drain.
+      for (const [paneKey, tabId] of [
+        [PANE, 'tab-1'],
+        [GOOD_PANE, 'tab-good']
+      ] as const) {
+        server.ingestTerminalStatus({
+          paneKey,
+          tabId,
+          worktreeId: 'wt-1',
+          connectionId: null,
+          payload: { state: 'done', prompt: 'burst', agentType: 'codex' }
+        })
+      }
+
+      // Why: a write-per-event would have serialized the whole file twice
+      // already. Nothing is on disk until the turn ends.
+      const midBurst = JSON.parse(readFileSync(lastStatusPath(), 'utf8'))
+      expect(midBurst.entries[PANE].payload.state).toBe('working')
+      expect(midBurst.entries[GOOD_PANE].payload.state).toBe('working')
+
+      await new Promise((resolve) => setImmediate(resolve))
+
+      // One write carried the whole batch, still far inside the 250ms debounce.
+      const flushed = JSON.parse(readFileSync(lastStatusPath(), 'utf8'))
+      expect(flushed.entries[PANE].payload.state).toBe('done')
+      expect(flushed.entries[GOOD_PANE].payload.state).toBe('done')
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('synchronously checkpoints a first-seen Stop that introduces the provider identity', async () => {
+    const server = new AgentHookServer()
+    await server.start({
+      env: 'production',
+      userDataPath
+    })
+    try {
+      await postHookEvent(
+        server,
+        buildBody({
+          hook_event_name: 'Stop',
+          session_id: 'codex-first-stop-checkpoint'
+        }),
+        '/hook/codex'
+      )
+
+      // Main may have been down for the whole working phase; this done row is
+      // the only durable resume ID and must not wait out the debounce.
+      expect(existsSync(lastStatusPath())).toBe(true)
+      expect(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries[PANE]).toMatchObject({
+        payload: { state: 'done' },
+        providerSession: { key: 'session_id', id: 'codex-first-stop-checkpoint' }
+      })
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('synchronously checkpoints Pi metadata-only session identity', async () => {
+    const server = new AgentHookServer()
+    await server.start({
+      env: 'production',
+      userDataPath
+    })
+    try {
+      await postHookEvent(
+        server,
+        buildBody({
+          hook_event_name: 'session_start',
+          session_id: 'pi-immediate-checkpoint',
+          session_file: '/tmp/pi-immediate-checkpoint.jsonl'
+        }),
+        '/hook/pi'
+      )
+
+      expect(existsSync(lastStatusPath())).toBe(true)
+      expect(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries[PANE]).toMatchObject({
+        providerSessionOnly: true,
+        providerSession: {
+          key: 'session_id',
+          id: 'pi-immediate-checkpoint',
+          transcriptPath: '/tmp/pi-immediate-checkpoint.jsonl'
+        }
+      })
     } finally {
       server.stop()
     }

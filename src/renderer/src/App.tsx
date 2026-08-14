@@ -142,6 +142,7 @@ import {
   createShutdownCheckpointBeforeUnloadHandler,
   createShutdownCheckpointGuard
 } from './lib/shutdown-checkpoint-guard'
+import { requestAgentStatusStartupSnapshot } from './lib/agent-status-startup-snapshot'
 import {
   collectFolderWorkspaceKeysFromSession,
   collectWorktreeHydrationRepoIdsFromSession
@@ -1111,6 +1112,17 @@ function App(): React.JSX.Element {
               collectTerminalProviderSnapshotPtyIds(useAppStore.getState())
             )
           })
+          // Why: the main hook cache survives an Electron crash, but the
+          // renderer must apply it before TerminalPane builds its cold-restore
+          // command. This closes the race with persisted PTY reconnection.
+          await timeRendererStartupStep('agent-status-startup-snapshot', () =>
+            requestAgentStatusStartupSnapshot().catch((err) => {
+              // The normal post-ready snapshot subscriber remains as a
+              // fallback; hook continuity must not prevent the workspace from
+              // opening when the optional cache read fails.
+              console.warn('[agent-status] startup snapshot failed:', err)
+            })
+          )
           reconnectStarted = true
           await timeRendererStartupStep('reconnect-terminals', () =>
             actions.reconnectPersistedTerminals(abortController.signal)
@@ -1199,6 +1211,11 @@ function App(): React.JSX.Element {
               await refreshTerminalProviderSnapshotCapabilities(
                 collectTerminalProviderSnapshotPtyIds(useAppStore.getState())
               )
+              // Why: degraded startup still rebuilds lost-layout tabs; without
+              // the hook-cache barrier they would cold-restore as bare shells.
+              await requestAgentStatusStartupSnapshot().catch((err) => {
+                console.warn('[agent-status] degraded-path startup snapshot failed:', err)
+              })
               await actions.reconnectPersistedTerminals(abortController.signal)
               await window.api.app.recoverLegacyWorkerTerminalsForRendererStartup()
             } catch (reconnectErr) {
