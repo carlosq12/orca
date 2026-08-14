@@ -39,6 +39,7 @@ import { useNativeChatSessionOptionCommand } from './use-native-chat-session-opt
 import { useNativeChatPickerState } from './use-native-chat-picker-state'
 import { useNativeChatPickerCommandDispatch } from './use-native-chat-picker-command-dispatch'
 import { useNativeChatTypedInsertion } from './use-native-chat-typed-insertion'
+import { nativeChatComposerImageLoadContext } from './native-chat-image-load-context'
 import type {
   NativeChatComposerHandle,
   NativeChatComposerProps
@@ -186,7 +187,6 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
       attachResolvedPaths,
       setNotice
     })
-
     const { handlePaste, pasteFromClipboard } = useNativeChatComposerPaste({
       agent,
       disabled,
@@ -397,6 +397,7 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
         activeSuggestion={activeSuggestion}
         notice={notice}
         imageAttachments={imageAttachments}
+        imageLoadContext={nativeChatComposerImageLoadContext(resolveAttachmentOwner())}
         sendButtonDisabled={sendButtonDisabled}
         isWorking={isWorking}
         attachDisabled={disabled}

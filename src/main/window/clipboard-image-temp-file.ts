@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 import { app } from 'electron'
+import { authorizeExternalPath } from '../ipc/filesystem-auth'
 import { requireSshFilesystemProvider } from '../providers/ssh-filesystem-dispatch'
 import { isWindowsAbsolutePathLike } from '../../shared/cross-platform-path'
 import { assertClipboardImageByteLengthWithinLimit } from '../../shared/clipboard-image'
@@ -41,5 +42,6 @@ export async function saveClipboardImageBufferAsTempFile(
 
   const tempPath = path.join(app.getPath('temp'), fileName)
   await fs.writeFile(tempPath, buffer)
+  authorizeExternalPath(tempPath)
   return tempPath
 }

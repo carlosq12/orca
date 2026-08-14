@@ -24,6 +24,7 @@ import { briefToolArg } from '../../../../shared/native-chat-tool-summary'
 import { isSubagentToolName, nativeChatToolLabel } from '../../../../shared/native-chat-tool-name'
 import { NativeChatMessageRow } from './NativeChatMessageRow'
 import { AgentSubagentTurnLink } from '../agent-subagents/AgentSubagentContext'
+import type { NativeChatImageLoadContext } from './NativeChatImageAttachments'
 
 function geometryOf(el: HTMLElement): ScrollGeometry {
   return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
@@ -129,7 +130,8 @@ function AssistantTurnRow({
   onScrollMessageToTop,
   onLinkClick,
   allowFileUriLinks,
-  subagentSourceKey
+  subagentSourceKey,
+  imageLoadContext
 }: {
   item: Extract<NativeChatConversationItem, { kind: 'assistant-turn' }>
   agent: NativeChatLiveSession['agent']
@@ -139,6 +141,7 @@ function AssistantTurnRow({
   onLinkClick?: CommentMarkdownLinkClickHandler
   allowFileUriLinks: boolean
   subagentSourceKey?: string
+  imageLoadContext?: NativeChatImageLoadContext
 }): React.JSX.Element {
   const iconAgent = agentTypeToIconAgent(agent)
   const showActivity = item.activityMessages.length > 0
@@ -184,6 +187,7 @@ function AssistantTurnRow({
             onScrollMessageToTop={onScrollMessageToTop}
             onLinkClick={onLinkClick}
             allowFileUriLinks={allowFileUriLinks}
+            imageLoadContext={imageLoadContext}
           />
         ) : null}
       </div>
@@ -201,7 +205,8 @@ export function NativeChatMessageList({
   allowFileUriLinks = false,
   failedDeliveryMessageIds,
   subagentSourceKey,
-  assistantLabel
+  assistantLabel,
+  imageLoadContext
 }: {
   session: NativeChatLiveSession
   isWorking: boolean
@@ -216,6 +221,7 @@ export function NativeChatMessageList({
   failedDeliveryMessageIds?: ReadonlySet<string>
   subagentSourceKey?: string
   assistantLabel?: string
+  imageLoadContext?: NativeChatImageLoadContext
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -380,6 +386,7 @@ export function NativeChatMessageList({
                 onLinkClick={onLinkClick}
                 allowFileUriLinks={allowFileUriLinks}
                 subagentSourceKey={subagentSourceKey}
+                imageLoadContext={imageLoadContext}
               />
             ) : (
               <NativeChatMessageRow
@@ -390,6 +397,7 @@ export function NativeChatMessageList({
                 onLinkClick={onLinkClick}
                 allowFileUriLinks={allowFileUriLinks}
                 deliveryFailed={failedDeliveryMessageIds?.has(item.message.id) === true}
+                imageLoadContext={imageLoadContext}
               />
             )
           )}

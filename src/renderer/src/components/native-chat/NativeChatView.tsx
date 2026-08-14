@@ -46,12 +46,13 @@ import {
   emptyNativeChatContextMenuActions,
   useNativeChatContextMenu
 } from './use-native-chat-context-menu'
-import { resolveNativeChatFileLinkContext } from './native-chat-file-link'
+import { resolveNativeChatFileLinkContext as resolveFileContext } from './native-chat-file-link'
 import { selectNativeChatRuntimeEnvironmentId } from './native-chat-runtime-owner'
 import { useNativeChatPasteBridge } from './use-native-chat-paste-bridge'
 import { useNativeChatFileLinkClick } from './use-native-chat-file-link-click'
 import type { NativeChatResolvedViewProps, NativeChatViewProps } from './native-chat-view-types'
 import { failedNativeChatLaunchPromptIds } from './native-chat-failed-launch-prompt'
+import { nativeChatImageLoadContext } from './native-chat-image-load-context'
 
 export type { NativeChatViewProps } from './native-chat-view-types'
 
@@ -156,12 +157,10 @@ function NativeChatResolvedView({
   const [questionActive, setQuestionActive] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<NativeChatComposerHandle>(null)
-  // The question card's free-text row; keeps Paste working while the card
-  // replaces the composer.
+  // Keeps Paste working while the question card replaces the composer.
   const questionAnswerInputRef = useRef<HTMLInputElement>(null)
-  const fileLinkContext = useAppStore(
-    useShallow((s) => resolveNativeChatFileLinkContext(s, terminalTabId))
-  )
+  const fileLinkContext = useAppStore(useShallow((s) => resolveFileContext(s, terminalTabId)))
+  const imageLoadContext = nativeChatImageLoadContext(fileLinkContext)
   const pasteClipboardIntoComposer = useNativeChatPasteBridge({
     rootRef,
     composerRef,
@@ -176,8 +175,7 @@ function NativeChatResolvedView({
     }
   })
 
-  // Optimistic "queued" sends (mobile parity): a composer send is echoed
-  // immediately and pruned once its real user turn lands in the transcript, so
+  // Optimistic sends are echoed immediately and pruned once the transcript lands, so
   // the message never vanishes between send and transcript catch-up.
   const commandMarkerScope = useMemo(
     () => ({ paneKey, agent, sessionId }),
@@ -402,6 +400,7 @@ function NativeChatResolvedView({
             onLinkClick={nativeChatFileLinkClick}
             allowFileUriLinks={fileLinkContext !== null}
             failedDeliveryMessageIds={failedLaunchPromptMessageIds}
+            imageLoadContext={imageLoadContext}
           />
         )}
       </div>
