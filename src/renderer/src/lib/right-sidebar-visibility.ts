@@ -3,18 +3,8 @@ import { isFolderRepo } from '../../../shared/repo-kind'
 
 type ActiveView = AppState['activeView']
 
-const RIGHT_SIDEBAR_SUPPRESSED_VIEWS = new Set<ActiveView>([
-  'settings',
-  'tasks',
-  'activity',
-  'automations',
-  'space',
-  'artifacts',
-  'mobile'
-])
-
 export function canShowRightSidebarForView(activeView: ActiveView): boolean {
-  return !RIGHT_SIDEBAR_SUPPRESSED_VIEWS.has(activeView)
+  return activeView === 'terminal'
 }
 
 export function rightSidebarShowsPullRequestData(

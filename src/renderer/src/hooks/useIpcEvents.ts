@@ -1479,6 +1479,7 @@ export function useIpcEvents(): void {
           focus,
           presentation,
           surfaceOwner,
+          preserveSessionOnClose,
           tabId,
           leafId,
           splitFromLeafId,
@@ -1542,6 +1543,7 @@ export function useIpcEvents(): void {
                               }))
                         }
                       : {}),
+                    ...(preserveSessionOnClose ? { preserveSessionOnClose: true } : {}),
                     ...(cwd ? { startupCwd: cwd } : {}),
                     // Why: CLI-spawned PTYs bake the pane key into env; adopt the same tab id so hook-event attribution keeps working.
                     ...(tabId !== undefined ? { id: tabId } : {})
@@ -1565,6 +1567,12 @@ export function useIpcEvents(): void {
               console.warn(
                 `[onCreateTerminal] tabId hint ${tabId} ignored for ptyId ${ptyId}; existing tab ${tab.id} adopted instead (hook attribution will degrade for this terminal)`
               )
+            }
+            if (reusedTab && viewMode) {
+              store.setTabViewMode(tab.id, viewMode)
+            }
+            if (preserveSessionOnClose) {
+              store.setTabPreserveSessionOnClose(worktreeId, tab.id)
             }
             if (shouldActivate) {
               store.setActiveTabType('terminal')
@@ -2015,14 +2023,17 @@ export function useIpcEvents(): void {
     )
 
     unsubs.push(
-      window.api.ui.onCloseTerminal(({ tabId, paneRuntimeId }) => {
+      window.api.ui.onCloseTerminal(({ tabId, paneRuntimeId, preserveSessionOnClose }) => {
         if (paneRuntimeId != null) {
           // Why: route pane closes via the lifecycle hook for sibling promotion (falls through to closeTab on the last pane).
           const detail: CloseTerminalPaneDetail = { tabId, paneRuntimeId }
           window.dispatchEvent(new CustomEvent(CLOSE_TERMINAL_PANE_EVENT, { detail }))
         } else {
           // Why: the CLI/RPC caller is answered immediately, so it cannot wait on a modal.
-          closeTerminalTab(tabId, { skipRunningProcessConfirm: true })
+          closeTerminalTab(tabId, {
+            skipRunningProcessConfirm: true,
+            preserveSessionOnClose: preserveSessionOnClose === true
+          })
         }
       })
     )
@@ -3621,6 +3632,11 @@ export function useIpcEvents(): void {
           }
         }
         const store = useAppStore.getState()
+        if ('rendererSurfaceHidden' in data && data.rendererSurfaceHidden === true) {
+          store.dropAgentStatus(data.paneKey, { rendererOnly: true })
+          store.clearSleepingAgentSession(data.paneKey)
+          return
+        }
         if (store.agentStatusByPaneKey[data.paneKey]?.state === 'done') {
           return
         }

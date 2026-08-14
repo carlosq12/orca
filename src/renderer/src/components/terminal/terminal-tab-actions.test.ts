@@ -453,6 +453,47 @@ describe('closeTerminalTab', () => {
     expect(closeUnifiedTab).not.toHaveBeenCalled()
   })
 
+  it('keeps and activates a room when closing the last terminal', () => {
+    const closeTab = vi.fn()
+    const activateTab = vi.fn()
+    const setActiveView = vi.fn()
+    const setActiveWorktree = vi.fn()
+    getStateMock.mockReturnValue({
+      settings: { activeRuntimeEnvironmentId: null },
+      tabsByWorktree: { 'wt-1': [{ id: 'terminal-entity-1' }] },
+      unifiedTabsByWorktree: {
+        'wt-1': [
+          {
+            id: 'unified-terminal-1',
+            entityId: 'terminal-entity-1',
+            contentType: 'terminal',
+            worktreeId: 'wt-1'
+          },
+          {
+            id: 'room-tab-1',
+            entityId: 'room-1',
+            contentType: 'room',
+            worktreeId: 'wt-1'
+          }
+        ]
+      },
+      activeWorktreeId: 'wt-1',
+      activeTabId: 'terminal-entity-1',
+      openFiles: [],
+      browserTabsByWorktree: {},
+      closeTab,
+      activateTab,
+      setActiveView,
+      setActiveWorktree
+    })
+
+    closeTerminalTab('terminal-entity-1')
+
+    expect(activateTab).toHaveBeenCalledWith('room-tab-1', { worktreeId: 'wt-1' })
+    expect(setActiveView).not.toHaveBeenCalled()
+    expect(setActiveWorktree).not.toHaveBeenCalled()
+  })
+
   it('activates the next unified terminal tab when closing the active unified-only tab', () => {
     const closeTab = vi.fn()
     const closeUnifiedTab = vi.fn()
@@ -492,6 +533,17 @@ describe('closeTerminalTab', () => {
           }
         ]
       },
+      groupsByWorktree: {
+        'wt-1': [
+          {
+            id: 'group-1',
+            worktreeId: 'wt-1',
+            activeTabId: 'unified-tab-1',
+            tabOrder: ['unified-tab-1', 'unified-tab-2']
+          }
+        ]
+      },
+      activeGroupIdByWorktree: { 'wt-1': 'group-1' },
       activeWorktreeId: 'wt-1',
       activeTabId: 'terminal-entity-1',
       openFiles: [],

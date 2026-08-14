@@ -8,9 +8,11 @@ export function reconcileTabOrder(
   terminalIds: string[],
   editorIds: string[],
   browserIds: string[] = [],
-  simulatorIds: string[] = []
+  simulatorIds: string[] = [],
+  roomIds: string[] = []
 ): string[] {
-  const validIds = new Set([...terminalIds, ...editorIds, ...browserIds, ...simulatorIds])
+  const allIds = [...terminalIds, ...editorIds, ...browserIds, ...simulatorIds, ...roomIds]
+  const validIds = new Set(allIds)
   // Why: storedOrder is persisted group tab order and is mutated by many
   // codepaths (drop/move/reorder/hydrate). A stale or racey write can leave
   // the same tab id twice in the list, which surfaces as React's "two
@@ -25,7 +27,7 @@ export function reconcileTabOrder(
       inResult.add(id)
     }
   }
-  for (const id of [...terminalIds, ...editorIds, ...browserIds, ...simulatorIds]) {
+  for (const id of allIds) {
     if (!inResult.has(id)) {
       result.push(id)
       inResult.add(id)

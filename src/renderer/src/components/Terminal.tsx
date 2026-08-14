@@ -287,7 +287,13 @@ function getKeybindingContext(target: EventTarget | null): KeybindingContext {
     : 'app'
 }
 
-function Terminal(): React.JSX.Element | null {
+function Terminal({
+  titlebarTabsTarget,
+  roomInspectorTarget
+}: {
+  titlebarTabsTarget: HTMLDivElement | null
+  roomInspectorTarget: HTMLElement | null
+}): React.JSX.Element | null {
   const mountedWorktreeIdsRef = useRef(new Set<string>())
   // Why an array: browser-guest eviction needs activation order (LRU), not just membership.
   const browserGuestWorktreeRecencyRef = useRef<string[]>([])
@@ -419,9 +425,6 @@ function Terminal(): React.JSX.Element | null {
   )
   useTerminalProviderSnapshotCapability(workspaceSessionReady && hydrationSucceeded)
 
-  // Why: TabBar portals into the titlebar (target created by App.tsx) so tabs share the "Orca" title row.
-  const titlebarTabsTarget = document.getElementById('titlebar-tabs')
-
   useEffect(() => {
     if (!activeWorktreeId) {
       return
@@ -445,6 +448,9 @@ function Terminal(): React.JSX.Element | null {
   const effectiveActiveLayout = renderedActiveWorktreeId
     ? getEffectiveLayoutForWorktree(renderedActiveWorktreeId)
     : undefined
+  const titlebarGroupId = renderedActiveWorktreeId
+    ? (activeGroupIdByWorktree[renderedActiveWorktreeId] ?? renderedActiveWorktreeId)
+    : null
   const activeWorktreeBrowserTabIdsKey = renderedActiveWorktreeId
     ? (browserTabsByWorktree[renderedActiveWorktreeId] ?? []).map((tab) => tab.id).join(',')
     : ''
@@ -2416,16 +2422,21 @@ function Terminal(): React.JSX.Element | null {
     >
       <EditorAutosaveController />
 
-      {/* Why: with split groups each group owns its inline tab strip; this titlebar portal is only a fallback before the root-group layout exists. */}
-      {renderedActiveWorktreeId &&
+      {/* Why: split groups own inline strips; unsplit workspaces keep their strip in the titlebar. */}
+      {activeView === 'terminal' &&
+        renderedActiveWorktreeId &&
         !effectiveActiveLayout &&
         titlebarTabsTarget &&
         createPortal(
           <TabBar
             tabs={tabs}
             activeTabId={activeTabId}
+            groupId={titlebarGroupId ?? undefined}
             worktreeId={renderedActiveWorktreeId}
-            onActivate={handleActivateTab}
+            onActivate={(tabId) => {
+              useAppStore.getState().setActiveView('terminal')
+              handleActivateTab(tabId)
+            }}
             onClose={handleCloseTab}
             onCloseOthers={handleCloseOthers}
             onCloseToRight={handleCloseTabsToRight}
@@ -2451,6 +2462,7 @@ function Terminal(): React.JSX.Element | null {
             }
             activeTabType={activeTabType}
             onActivateFile={(fileId) => {
+              useAppStore.getState().setActiveView('terminal')
               const unifiedTabs =
                 useAppStore.getState().unifiedTabsByWorktree[renderedActiveWorktreeId ?? ''] ?? []
               const unifiedTab = unifiedTabs.find((tab) => tab.id === fileId)
@@ -2463,7 +2475,10 @@ function Terminal(): React.JSX.Element | null {
               setActiveTabType('editor')
             }}
             onCloseFile={handleCloseFile}
-            onActivateBrowserTab={handleActivateBrowserTab}
+            onActivateBrowserTab={(tabId) => {
+              useAppStore.getState().setActiveView('terminal')
+              handleActivateBrowserTab(tabId)
+            }}
             onCloseBrowserTab={handleCloseBrowserTab}
             onDuplicateBrowserTab={handleDuplicateBrowserTab}
             onCloseAllFiles={handleCloseAllFiles}
@@ -2515,6 +2530,7 @@ function Terminal(): React.JSX.Element | null {
                   activationDeferredMountTabIds={
                     activationDeferredMountTabIdsByWorktreeRef.current.get(workspace.id) ?? null
                   }
+                  roomInspectorTarget={roomInspectorTarget}
                 />
               )
             })}
@@ -2775,7 +2791,8 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   isForceParked,
   activityTerminalPortals,
   backgroundMountTabIds,
-  activationDeferredMountTabIds
+  activationDeferredMountTabIds,
+  roomInspectorTarget
 }: {
   worktreeId: string
   worktreePath: string
@@ -2788,6 +2805,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   activityTerminalPortals: ActivityTerminalPortalTarget[]
   backgroundMountTabIds: ReadonlySet<string> | null
   activationDeferredMountTabIds: ReadonlySet<string> | null
+  roomInspectorTarget: HTMLElement | null
 }): React.JSX.Element {
   const browserPageIds = useAppStore(
     useShallow((state) =>
@@ -2819,6 +2837,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
         worktreeId={worktreeId}
         focusedGroupId={focusedGroupId}
         isWorktreeActive={isVisible}
+        roomInspectorTarget={roomInspectorTarget}
       />
       <TerminalPaneOverlayLayer
         worktreeId={worktreeId}

@@ -3,8 +3,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import {
+  type NativeChatHookActivityStore,
+  nativeChatHookActivityStore
+} from '../native-chat/hook-activity-store'
 import { track } from '../telemetry/client'
 import { getCohortAtEmit } from '../telemetry/cohort-classifier'
 import { AGENT_KIND_VALUES, type AgentKind } from '../../shared/telemetry-events'
@@ -47,7 +52,8 @@ import {
 import {
   isAgentHookSource,
   restoreShedStatusFields,
-  type AgentHookSource
+  type AgentHookSource,
+  type AgentHookToolActivity
 } from '../../shared/agent-hook-relay'
 import {
   CLAUDE_STATUSLINE_PATHNAME,
@@ -78,13 +84,27 @@ import {
 import { parseLegacyNumericPaneKey, parsePaneKey } from '../../shared/stable-pane-id'
 import type { LegacyPaneKeyAliasEntry } from '../../shared/persisted-state-types'
 import {
+  agentProviderSessionsEqual,
   getAgentResumeArgv,
   normalizeAgentProviderSession,
   type AgentProviderSessionMetadata
 } from '../../shared/agent-session-resume'
 import { isCommandCodeNewTurnWhileWorking } from '../../shared/command-code-turn-boundary'
+import { readHooksJson } from './hooks-json-read'
 
 export type { AgentHookSource }
+
+const CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'max'])
+
+function resolveClaudeStatusLineEffort(event: ClaudeStatusLineRateLimits): string {
+  if (event.effort) {
+    return event.effort
+  }
+  const configDir =
+    event.configDir ?? join(homedir(), event.agent === 'openclaude' ? '.openclaude' : '.claude')
+  const effort = readHooksJson(join(configDir, 'settings.json'))?.effortLevel
+  return typeof effort === 'string' && CLAUDE_EFFORT_LEVELS.has(effort) ? effort : 'high'
+}
 
 // Why: server-side enrichment — receivedAt = latest event arrival, stateStartedAt = when the current state first appeared; extra fields ride the shared map untouched (it only writes/clears).
 type EnrichedAgentHookEventPayload = AgentHookEventPayload & {
@@ -103,7 +123,11 @@ type NormalizedLocalHook = {
 
 type PersistedAgentHookEventPayload = Omit<
   EnrichedAgentHookEventPayload,
-  'claudeRunningNonAgentTask' | 'launchToken' | 'promptInteractionKey' | 'restoredUnconfirmed'
+  | 'claudeRunningNonAgentTask'
+  | 'launchToken'
+  | 'promptInteractionKey'
+  | 'restoredUnconfirmed'
+  | 'toolActivity'
 > & {
   launchTokenHash?: string
 }
@@ -592,7 +616,27 @@ function attachClaudePermissionToolUseId(
   }
 }
 
+function normalizeRemoteToolActivity(value: unknown): AgentHookToolActivity | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined
+  }
+  const record = value as Record<string, unknown>
+  if (record.output !== undefined && typeof record.output !== 'string') {
+    return undefined
+  }
+  if (record.isError !== undefined && typeof record.isError !== 'boolean') {
+    return undefined
+  }
+  return {
+    ...(Object.hasOwn(record, 'input') ? { input: record.input } : {}),
+    ...(typeof record.output === 'string' ? { output: record.output } : {}),
+    ...(record.isError === true ? { isError: true } : {})
+  }
+}
+
 export class AgentHookServer {
+  constructor(private readonly nativeChatActivity?: NativeChatHookActivityStore) {}
+
   private server: ReturnType<typeof createServer> | null = null
   private port = 0
   private token = ''
@@ -1158,11 +1202,15 @@ export class AgentHookServer {
       // Why: identity-only rows survive replay but must not emit prompt telemetry or a fabricated status.
       onAccepted?.()
       const enriched = this.attachStatusTiming(payload, now)
+      const supersededPaneKeys = this.dropSupersededProviderSessionStatuses(enriched)
       this.clearAssistantMessageRetry(enriched.paneKey)
       this.runtimeObservedStatusPaneKeys.delete(enriched.paneKey)
       this.state.lastStatusByPaneKey.set(enriched.paneKey, enriched)
       this.scheduleStatusPersist()
       this.notifyStatusChangeListeners()
+      for (const paneKey of supersededPaneKeys) {
+        this.emitPaneStatusCleared({ paneKey })
+      }
       this.emitEnrichedStatus(enriched)
       return enriched
     }
@@ -1277,6 +1325,7 @@ export class AgentHookServer {
     }
     const cachedPayload = resolveCachedClaudeCompactOwnership(previous, effectivePayload)
     const enriched = this.attachStatusTiming(cachedPayload, now)
+    const supersededPaneKeys = this.dropSupersededProviderSessionStatuses(enriched)
     // Why: an identity-matched event can still leave the aggregate backed only by another restored child; keep liveness reconciliation eligible.
     if (enriched.restoredUnconfirmed) {
       this.runtimeObservedStatusPaneKeys.delete(enriched.paneKey)
@@ -1286,13 +1335,39 @@ export class AgentHookServer {
     this.state.lastStatusByPaneKey.set(enriched.paneKey, enriched)
     this.scheduleStatusPersist()
     this.notifyStatusChangeListeners()
+    for (const paneKey of supersededPaneKeys) {
+      this.emitPaneStatusCleared({ paneKey })
+    }
     this.emitEnrichedStatus(enriched)
     return enriched
+  }
+
+  // Why: a resumed provider session moves to a new pane; keeping its old pane status
+  // duplicates one real agent in the sidebar and persists that duplicate across restarts.
+  private dropSupersededProviderSessionStatuses(incoming: EnrichedAgentHookEventPayload): string[] {
+    const agentType = incoming.payload.agentType
+    if (!agentType || !incoming.providerSession) {
+      return []
+    }
+    const droppedPaneKeys: string[] = []
+    for (const [paneKey, rawEntry] of this.state.lastStatusByPaneKey) {
+      const entry = rawEntry as EnrichedAgentHookEventPayload
+      if (
+        paneKey !== incoming.paneKey &&
+        entry.payload.agentType === agentType &&
+        agentProviderSessionsEqual(agentType, entry.providerSession, incoming.providerSession)
+      ) {
+        this.deleteStatusEntry(paneKey, { preserveAuthority: true })
+        droppedPaneKeys.push(paneKey)
+      }
+    }
+    return droppedPaneKeys
   }
 
   // Why: every status emit must reach plugins too, so a new early-return path
   // upstream cannot silently leave the plugin tap behind the main-window fanout.
   private emitEnrichedStatus(enriched: EnrichedAgentHookEventPayload): void {
+    this.nativeChatActivity?.ingest(enriched)
     this.onAgentStatus?.(enriched)
     for (const listener of this.enrichedStatusListeners) {
       try {
@@ -1788,13 +1863,18 @@ export class AgentHookServer {
     }
   }
 
-  ingestTerminalStatus(event: {
-    paneKey: string
-    tabId?: string
-    worktreeId?: string
-    connectionId?: string | null
-    payload: ParsedAgentStatusPayload
-  }): void {
+  ingestTerminalStatus(
+    event: {
+      paneKey: string
+      tabId?: string
+      worktreeId?: string
+      connectionId?: string | null
+      /** Runtime-known session identity (e.g. a room-owned harness); wins over the cached one. */
+      providerSession?: AgentProviderSessionMetadata
+      payload: ParsedAgentStatusPayload
+    },
+    options?: { force?: boolean }
+  ): void {
     const physicalPaneKey = event.paneKey.trim()
     const paneKey = this.resolvePaneKeyAlias(physicalPaneKey)
     const parsedPaneKey = parsePaneKey(paneKey)
@@ -1830,11 +1910,15 @@ export class AgentHookServer {
       | EnrichedAgentHookEventPayload
       | undefined
     if (
+      !options?.force &&
       !previous?.restoredUnconfirmed &&
       previous?.connectionId === connectionId &&
       previous.tabId === tabId &&
       previous.worktreeId === worktreeId &&
-      equivalentParsedAgentStatusPayload(previous.payload, event.payload)
+      equivalentParsedAgentStatusPayload(previous.payload, event.payload) &&
+      (!event.providerSession ||
+        (previous.providerSession?.id === event.providerSession.id &&
+          previous.providerSession.transcriptPath === event.providerSession.transcriptPath))
     ) {
       return
     }
@@ -1851,11 +1935,12 @@ export class AgentHookServer {
         ? event.payload.agentType
         : undefined
     const preservedProviderSession =
-      previous?.providerSession &&
+      event.providerSession ??
+      (previous?.providerSession &&
       (claimedAgentType === undefined || claimedAgentType === previous.payload.agentType) &&
       (previous.payload.state !== 'done' || event.payload.state === 'done')
         ? previous.providerSession
-        : undefined
+        : undefined)
     // Why: OSC status is a runtime observation, not a prompt boundary; keep prompt-sent telemetry tied to native hooks.
     this.applyNormalizedStatus({
       paneKey,
@@ -1883,6 +1968,7 @@ export class AgentHookServer {
       providerPromptId?: unknown
       compactTrigger?: unknown
       toolUseId?: string
+      toolActivity?: unknown
       toolAgentId?: string
       toolAgentType?: string
       providerSession?: unknown
@@ -1971,6 +2057,7 @@ export class AgentHookServer {
       typeof envelope.toolUseId === 'string' && envelope.toolUseId.trim().length > 0
         ? envelope.toolUseId.trim()
         : undefined
+    const toolActivity = normalizeRemoteToolActivity(envelope.toolActivity)
     const toolAgentId =
       typeof envelope.toolAgentId === 'string' && envelope.toolAgentId.trim().length > 0
         ? envelope.toolAgentId.trim()
@@ -2060,6 +2147,7 @@ export class AgentHookServer {
       providerPromptId,
       compactTrigger,
       toolUseId,
+      ...(toolActivity ? { toolActivity } : {}),
       toolAgentId,
       toolAgentType,
       providerSession,
@@ -2106,6 +2194,10 @@ export class AgentHookServer {
       this.endpointFilePathCache = join(this.endpointDir, getEndpointFileName())
       this.lastStatusFilePath = join(this.endpointDir, LAST_STATUS_FILE_NAME)
     }
+    this.nativeChatActivity?.reset()
+    this.nativeChatActivity?.setRoot(
+      this.endpointDir ? join(this.endpointDir, 'native-chat-activity') : null
+    )
     this.token = randomUUID()
     this.endpointFileWritten = false
     this.lastWrittenJson = null
@@ -2138,7 +2230,10 @@ export class AgentHookServer {
         if (pathname === CLAUDE_STATUSLINE_PATHNAME) {
           const statusLineEvent = parseClaudeStatusLineBody(body)
           if (statusLineEvent) {
-            this.onClaudeStatusLine?.(statusLineEvent)
+            this.onClaudeStatusLine?.({
+              ...statusLineEvent,
+              effort: resolveClaudeStatusLineEffort(statusLineEvent)
+            })
           }
           res.writeHead(204)
           res.end()
@@ -2231,6 +2326,7 @@ export class AgentHookServer {
     this.endpointFileWritten = false
     this.lastStatusFilePath = null
     this.lastWrittenJson = null
+    this.nativeChatActivity?.reset()
     this.runtimeObservedStatusPaneKeys.clear()
     this.hydratedAuthorityCommitments = Object.freeze([])
     this.hydratedLaunchTokenHashByPaneKey.clear()
@@ -2694,6 +2790,16 @@ export class AgentHookServer {
         dropped += 1
       }
     }
+    const hydratedRows = Array.from(
+      this.state.lastStatusByPaneKey.values()
+    ) as EnrichedAgentHookEventPayload[]
+    hydratedRows.sort((left, right) => left.receivedAt - right.receivedAt)
+    this.state.lastStatusByPaneKey.clear()
+    let prunedSupersededProviderSessions = 0
+    for (const entry of hydratedRows) {
+      prunedSupersededProviderSessions += this.dropSupersededProviderSessionStatuses(entry).length
+      this.state.lastStatusByPaneKey.set(entry.paneKey, entry)
+    }
     for (const [paneKey, rawCommitment] of Object.entries(file.authorityCommitments ?? {})) {
       const resolvedPaneKey = this.resolvePaneKeyAlias(paneKey)
       const commitment = sanitizePersistedAuthorityCommitment(resolvedPaneKey, rawCommitment)
@@ -2716,7 +2822,12 @@ export class AgentHookServer {
         `[agent-hooks] last-status hydrate dropped ${dropped} entries (kept ${hydrated})`
       )
     }
-    if (dropped > 0 || prunedLegacyClaudeSubagents > 0 || scrubbedLegacyLaunchTokens > 0) {
+    if (
+      dropped > 0 ||
+      prunedLegacyClaudeSubagents > 0 ||
+      scrubbedLegacyLaunchTokens > 0 ||
+      prunedSupersededProviderSessions > 0
+    ) {
       // Why: persist load-time pruning and bearer scrubbing once.
       this.runStatusPersist()
     } else if (hydrated > 0) {
@@ -2786,6 +2897,7 @@ export class AgentHookServer {
       const {
         claudeRunningNonAgentTask: _claudeRunningNonAgentTask,
         promptInteractionKey: _promptInteractionKey,
+        toolActivity: _toolActivity,
         // Why: never persisted — hydrate re-stamps it, so a stored copy could only drift.
         restoredUnconfirmed: _restoredUnconfirmed,
         launchToken,
@@ -2895,7 +3007,7 @@ export class AgentHookServer {
   }
 }
 
-export const agentHookServer = new AgentHookServer()
+export const agentHookServer = new AgentHookServer(nativeChatHookActivityStore)
 
 // Why: exported for test coverage of the per-agent field extractors.
 export const _internals = {

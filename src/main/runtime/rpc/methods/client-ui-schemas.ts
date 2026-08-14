@@ -24,21 +24,20 @@ import { TaskResumeState } from './task-resume-state-schema'
 import { WorkspaceCleanup } from './workspace-cleanup-ui-schema'
 import { omitUndefinedValues, tolerateUnknownValues } from './ui-update-value-tolerance'
 
-const NullableString = z.string().nullable()
-const StringArray = z.array(z.string())
+const NullableString = z.string().nullable(),
+  StringArray = z.array(z.string())
 const TaskProviderParam = z.custom<TaskProvider>(isTaskProvider, {
   message: 'Unknown task provider'
 })
 const FeatureTipIds = z.array(z.custom(isFeatureTipId, { message: 'Unknown feature tip id' }))
 const UnknownRecord = z.record(z.string(), z.unknown())
-const UnknownRecordArray = z.array(UnknownRecord)
 type StaticRightSidebarTab = (typeof STATIC_RIGHT_SIDEBAR_TABS)[number]
 // Derived from the shared union so a new card property cannot drift out of the
 // client schema — it previously omitted 'cli' and rejected the whole payload.
 const WorktreeCardPropertyParam = z.enum(WORKTREE_CARD_PROPERTIES)
 const WorktreeCardProperties = z
   .array(WorktreeCardPropertyParam)
-  .transform((value) => normalizeWorktreeCardProperties(value))
+  .transform(normalizeWorktreeCardProperties)
 const STATIC_RIGHT_SIDEBAR_TABS = [
   'explorer',
   'search',
@@ -58,7 +57,6 @@ const RightSidebarTabParam = z.custom<StaticRightSidebarTab | `plugin:${string}`
       isPluginPanelTabKey(value)),
   { message: 'Unknown right sidebar tab' }
 )
-const AgentActivityDisplayMode = z.enum(['compact', 'full'])
 const StatusBarItem = z.enum([
   'claude',
   'codex',
@@ -179,13 +177,15 @@ const UiUpdateFields = z
   .object({
     lastActiveRepoId: NullableString.optional(),
     lastActiveWorktreeId: NullableString.optional(),
-    // Why: sync hydration ignores this persisted startup view, so paired windows stay put.
+    // Why: persisted on every top-level view switch; sync hydration ignores it,
+    // so paired windows stay put while startup still restores the view.
     activeView: TopLevelViewSchema.optional(),
     sidebarWidth: z.number().finite().optional(),
     rightSidebarOpen: z.boolean().optional(),
     rightSidebarTab: RightSidebarTabParam.optional(),
     rightSidebarExplorerView: z.enum(['files', 'search']).optional(),
     rightSidebarWidth: z.number().finite().optional(),
+    subagentSheetWidth: z.number().finite().optional(),
     markdownTocPanelWidth: z.number().finite().optional(),
     combinedDiffFileTreeWidth: z.number().finite().optional(),
     groupBy: z.enum(['none', 'workspace-status', 'repo', 'pr-status']).optional(),
@@ -211,7 +211,7 @@ const UiUpdateFields = z
     editorFontZoomLevel: z.number().finite().optional(),
     worktreeCardProperties: WorktreeCardProperties.optional(),
     _worktreeCardModeDefaulted: z.boolean().optional(),
-    agentActivityDisplayMode: AgentActivityDisplayMode.optional(),
+    agentActivityDisplayMode: z.enum(['compact', 'full']).optional(),
     workspaceStatuses: z.array(WorkspaceStatusDefinition).optional(),
     workspaceBoardOpacity: z.number().finite().optional(),
     workspaceBoardColumnWidth: z.number().finite().optional(),
@@ -276,11 +276,11 @@ const UiUpdateFields = z
     usageEmptyStateDismissed: z.boolean().optional(),
     petVisible: z.boolean().optional(),
     petId: z.string().optional(),
-    customPets: UnknownRecordArray.optional(),
+    customPets: z.array(UnknownRecord).optional(),
     petSize: z.number().finite().optional(),
     sidekickVisible: z.boolean().optional(),
     sidekickId: z.string().optional(),
-    customSidekicks: UnknownRecordArray.optional(),
+    customSidekicks: z.array(UnknownRecord).optional(),
     sidekickSize: z.number().finite().optional(),
     taskResumeState: TaskResumeState.optional(),
     workspaceCleanup: WorkspaceCleanup.optional(),

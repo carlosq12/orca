@@ -51,6 +51,7 @@ export function closeTerminalTab(
     skipRunningProcessConfirm?: boolean
     captureRecentlyClosed?: boolean
     localPtyTeardownOwnedExternally?: boolean
+    preserveSessionOnClose?: boolean
     precomputedRetirementPlan?: TerminalTabRetirementPlan
     precomputedCloseState?: PrecomputedTerminalCloseState
     onClosed?: () => void
@@ -58,6 +59,9 @@ export function closeTerminalTab(
   }
 ): void {
   const state = useAppStore.getState()
+  const explicitPreserveSession = Object.hasOwn(options ?? {}, 'preserveSessionOnClose')
+    ? options?.preserveSessionOnClose === true
+    : null
   const precomputedCloseState = validatePrecomputedTerminalCloseState(
     tabId,
     options?.precomputedRetirementPlan,
@@ -65,6 +69,7 @@ export function closeTerminalTab(
   )
   const target = resolveTerminalCloseTarget(state, tabId, precomputedCloseState)
   if (!target) {
+    const preserveSessionOnClose = explicitPreserveSession === true
     const closeReason = options?.reason ?? options?.hostCloseReason ?? 'user'
     if (closeReason !== 'pty-exit') {
       // Why: late explicit cleanup must still revoke tab-scoped resume authority after PTY exit removed the row.
@@ -73,6 +78,7 @@ export function closeTerminalTab(
         ...(options?.localPtyTeardownOwnedExternally
           ? { localPtyTeardownOwnedExternally: true }
           : {}),
+        ...(preserveSessionOnClose ? { preserveSessionOnClose: true } : {}),
         ...(options?.precomputedRetirementPlan
           ? { precomputedRetirementPlan: options.precomputedRetirementPlan }
           : {})
@@ -82,6 +88,11 @@ export function closeTerminalTab(
     return
   }
   const { worktreeId: owningWorktreeId, terminalTabId } = target
+  const terminalTab = state.tabsByWorktree[owningWorktreeId]?.find(
+    (candidate) => candidate.id === terminalTabId
+  )
+  const preserveSessionOnClose =
+    explicitPreserveSession ?? terminalTab?.preserveSessionOnClose === true
   const worktreeRoute = resolveTerminalWorktreeRoute(state, owningWorktreeId)
   if (!worktreeRoute) {
     options?.onCancel?.()
@@ -113,6 +124,13 @@ export function closeTerminalTab(
       })
       return
     }
+  }
+
+  if (preserveSessionOnClose) {
+    closeLocalTerminalTabState(terminalTabId, { preserveSessionOnClose: true })
+    window.api.ui.notifyTerminalSurfaceClosed(terminalTabId)
+    options?.onClosed?.()
+    return
   }
 
   // Why: the X button, middle-click and the tab menu used to skip the running-process
@@ -199,6 +217,9 @@ export function closeTerminalTab(
   const terminalCountBeforeClose =
     precomputedCloseState?.terminalCountBeforeClose ?? currentTerminalTabIds!.length
   if (terminalCountBeforeClose <= 1) {
+    const remainingUnifiedTabs = (state.unifiedTabsByWorktree?.[owningWorktreeId] ?? []).filter(
+      (tab) => !(tab.contentType === 'terminal' && tab.entityId === terminalTabId)
+    )
     closeLocalTerminalTabState(terminalTabId, {
       reason: options?.reason,
       ...(options?.captureRecentlyClosed !== undefined
@@ -212,6 +233,12 @@ export function closeTerminalTab(
         : {})
     })
     if (state.activeWorktreeId === owningWorktreeId) {
+      const roomTab = remainingUnifiedTabs.find((tab) => tab.contentType === 'room')
+      if (roomTab) {
+        state.activateTab(roomTab.id, { worktreeId: owningWorktreeId })
+        options?.onClosed?.()
+        return
+      }
       // Why: only deactivate the worktree when no tabs of any kind remain.
       // Editor files are a separate tab type; closing the last terminal tab
       // should switch to the editor view instead of tearing down the workspace.
@@ -224,7 +251,7 @@ export function closeTerminalTab(
         if (browserTab) {
           state.setActiveBrowserTab(browserTab.id)
           state.setActiveTabType('browser')
-        } else {
+        } else if (remainingUnifiedTabs.length === 0) {
           state.setActiveWorktree(null)
         }
       }
@@ -233,7 +260,14 @@ export function closeTerminalTab(
     return
   }
 
-  if (state.activeWorktreeId === owningWorktreeId && terminalTabId === state.activeTabId) {
+  const closingUnifiedTab = (state.unifiedTabsByWorktree?.[owningWorktreeId] ?? []).find(
+    (tab) => tab.contentType === 'terminal' && tab.entityId === terminalTabId
+  )
+  const activeGroupId = state.activeGroupIdByWorktree?.[owningWorktreeId]
+  const activeGroup = (state.groupsByWorktree?.[owningWorktreeId] ?? []).find(
+    (group) => group.id === activeGroupId
+  )
+  if (closingUnifiedTab && activeGroup?.activeTabId === closingUnifiedTab.id) {
     const currentIndex = currentTerminalTabIds?.indexOf(terminalTabId) ?? -1
     const nextTabId = precomputedCloseState
       ? precomputedCloseState.nextTerminalTabId

@@ -67,3 +67,53 @@ Source-control and review changes must consider GitLab and other supported git p
 ## GitHub CLI Usage
 
 Be mindful of the user's `gh` CLI API rate limit — batch requests where possible and avoid unnecessary calls. All code, commands, and scripts must be compatible with macOS, Linux, and Windows.
+
+
+### Порядок сборки и деплоя локального приложения для тестирования
+
+Проверки перед сборкой:
+- `pnpm exec oxfmt` только для изменённых файлов либо штатная команда проекта.
+- точечный oxlint для изменённых файлов;
+- typecheck;
+- целевые rooms-тесты;
+- `rtk git diff --check`.
+
+macOS-среда уже подготовлена:
+- Xcode установлен;
+- `xcode-select` переключён на `/Applications/Xcode.app/Contents/Developer`;
+- лицензия принята;
+- `xcodebuild -runFirstLaunch` выполнен.
+
+Штатная локальная сборка:
+ `CSC_IDENTITY_AUTO_DISCOVERY=false pnpm build:mac`
+
+Важно:
+- НЕ использовать Developer ID;
+- НЕ использовать Apple signing certificate;
+- НЕ делать notarization;
+- НЕ ждать release signing;
+- итоговая подпись только быстрая ad-hoc.
+
+После сборки найди актуальный arm64 bundle в `dist/` и обязательно проверь:
+ `file <bundle>/Contents/MacOS/Orca`
+
+Он должен быть arm64 или universal с arm64.
+
+Ad-hoc подпись:
+ `codesign --force --deep --sign - <bundle>`
+
+Проверка:
+ `codesign --verify --deep --strict <bundle>`
+ `codesign -dv --verbose=2 <bundle> 2>&1 | grep -E 'Signature=|Identifier='`
+
+Должно быть:
+ `Signature=adhoc`
+ `Identifier=com.stablyai.orca`
+
+Установка:
+- Orca перед заменой должна быть закрыта.
+- Существующую `/Applications/Orca.app` не удалять без резервной копии.
+- Переместить её в `~/.Trash/Orca-before-<short-commit>.app`.
+- Скопировать новый bundle в `/Applications/Orca.app`.
+- Повторно проверить установленную подпись и архитектуру.
+- Приложение самостоятельно НЕ запускать.

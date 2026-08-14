@@ -8,6 +8,7 @@ import type {
 import type { RuntimeRpcResponse } from '../../shared/runtime-rpc-envelope'
 import type { PublicKnownRuntimeEnvironment } from '../../shared/runtime-environments'
 import type { VerifyAndAddRuntimeEnvironmentResult } from '../../shared/remote-pairing-verification'
+import type { RoomEvent } from '../../shared/rooms'
 
 export type RuntimeEnvironmentSubscriptionHandle = {
   unsubscribe: () => void
@@ -52,6 +53,7 @@ export type RuntimeApi = {
     onNativeChatLaunchDraftResolved?: (
       callback: (event: { tabId: string; text: string; createdAt: number }) => void
     ) => () => void
+    onRoomEvent: (callback: (payload: { roomId: string; event: RoomEvent }) => void) => () => void
     onBrowserDriverChanged: (
       callback: (event: { browserPageId: string; driver: RuntimeBrowserDriverState }) => void
     ) => () => void

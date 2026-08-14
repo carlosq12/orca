@@ -1,101 +1,33 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Image as ImageIcon } from 'lucide-react'
-import CommentMarkdown, {
-  type CommentMarkdownLinkClickHandler
-} from '@/components/sidebar/CommentMarkdown'
+import { ArrowDown, ChevronRight, LoaderCircle } from 'lucide-react'
+import type { CommentMarkdownLinkClickHandler } from '@/components/sidebar/CommentMarkdown'
+import { AgentIcon } from '@/lib/agent-catalog'
+import { agentTypeToIconAgent } from '@/lib/agent-status'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
-import { basename } from '@/lib/path'
-import {
-  isTextBlock,
-  type NativeChatBlock,
-  type NativeChatMessage
-} from '../../../../shared/native-chat-types'
+import type { NativeChatMessage } from '../../../../shared/native-chat-types'
 import type { NativeChatLiveSession } from './use-native-chat-live-session'
-import { orderNativeChatMessages } from './native-chat-message-grouping'
+import {
+  buildNativeChatConversationItems,
+  type NativeChatConversationItem
+} from './native-chat-message-grouping'
 import { stripNoiseMessages } from './native-chat-noise'
-import { foldToolMessages, splitNativeChatBlocks } from './native-chat-tool-fold'
 import { isNearBottom, shouldShowJumpToLatest, type ScrollGeometry } from './native-chat-autoscroll'
-import { isNativeChatPastedImagePath } from './native-chat-image-paste'
-import { NativeChatToolRun } from './NativeChatToolRun'
-import { NativeChatCopyButton } from './NativeChatCopyButton'
 import { NATIVE_CHAT_STREAMING_ID } from '../../../../shared/native-chat-streaming'
+import {
+  ActivityKindIcon,
+  RoomActivityDetails,
+  RoomCompletedActivityTimeline
+} from '../rooms/RoomActivityTimeline'
+import { buildRoomActivitySections } from '../rooms/room-activity-timeline'
+import { briefToolArg } from '../../../../shared/native-chat-tool-summary'
+import { isSubagentToolName, nativeChatToolLabel } from '../../../../shared/native-chat-tool-name'
+import { NativeChatMessageRow } from './NativeChatMessageRow'
+import { AgentSubagentTurnLink } from '../agent-subagents/AgentSubagentContext'
+import type { NativeChatImageLoadContext } from './NativeChatImageAttachments'
 
 function geometryOf(el: HTMLElement): ScrollGeometry {
   return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
-}
-
-function proseToMarkdown(blocks: NativeChatBlock[]): string {
-  return blocks
-    .map((block) => {
-      if (isTextBlock(block)) {
-        return block.text
-      }
-      return ''
-    })
-    .filter((part) => part.length > 0)
-    .join('\n\n')
-}
-
-function ImageAttachmentRefs({ blocks }: { blocks: NativeChatBlock[] }): React.JSX.Element | null {
-  const images = blocks.filter((block) => block.type === 'image-ref')
-  if (images.length === 0) {
-    return null
-  }
-  return (
-    <div className="mb-2 flex flex-wrap gap-1.5">
-      {images.map((image, index) => {
-        const label = image.alt ?? image.path ?? image.url ?? 'Image'
-        const name =
-          image.path && isNativeChatPastedImagePath(image.path)
-            ? translate('components.native-chat.composer.pastedImageLabel', 'Pasted image')
-            : image.path
-              ? basename(image.path)
-              : label
-        return (
-          <div
-            key={`${label}-${index}`}
-            className="flex max-w-full items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs text-muted-foreground"
-            title={label}
-          >
-            <ImageIcon className="size-3.5 shrink-0" />
-            <span className="truncate">{name}</span>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-/** Inline controls for an agent message (mobile AgentControls parity): copy the
- *  message's prose, and scroll so this message's top aligns to the viewport top.
- *  Reveals on hover / keyboard focus like the prior copy affordance. */
-function AgentControls({
-  markdown,
-  onScrollToTop,
-  className
-}: {
-  markdown: string
-  onScrollToTop: () => void
-  className?: string
-}): React.JSX.Element {
-  return (
-    <div className={cn('flex items-center gap-1', className)}>
-      <NativeChatCopyButton text={markdown} />
-      <button
-        type="button"
-        onClick={onScrollToTop}
-        aria-label={translate(
-          'components.native-chat.scrollMessageToTop',
-          'Scroll this message to top'
-        )}
-        title={translate('components.native-chat.scrollMessageToTop', 'Scroll this message to top')}
-        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <ArrowUp className="size-3.5" />
-      </button>
-    </div>
-  )
 }
 
 function TypingIndicatorRow(): React.JSX.Element {
@@ -119,117 +51,147 @@ function TypingIndicatorRow(): React.JSX.Element {
   )
 }
 
-/** One message: its prose first, then a collapsible run folding all of the
- *  turn's tool activity. Monochrome per STYLEGUIDE: user prompts read as a
- *  lifted card, assistant prose as body copy, reasoning de-emphasized. */
-function MessageRow({
-  message,
+function NativeChatLiveActivity({
+  messages,
+  startedAt
+}: {
+  messages: NativeChatMessage[]
+  startedAt: number | null
+}): React.JSX.Element {
+  const [expanded, setExpanded] = useState(true)
+  const [now, setNow] = useState(Date.now())
+  const sections = useMemo(() => buildRoomActivitySections(messages), [messages])
+  const latest = sections.at(-1)
+  const latestTool = latest?.kind === 'tools' ? latest.tools.at(-1) : null
+  const subagentTool = latestTool ? isSubagentToolName(latestTool.call.name) : false
+  const label = latestTool
+    ? subagentTool
+      ? nativeChatToolLabel(latestTool.call.name)
+      : liveActivityLabel(latestTool.kind)
+    : 'Thinking'
+  const detail = latestTool && !subagentTool ? briefToolArg(latestTool.call.input) : null
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  return (
+    <div className="mb-2 border-b border-border/60 pb-2">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((current) => !current)}
+        className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+      >
+        {latestTool ? (
+          <ActivityKindIcon kind={latestTool.kind} />
+        ) : (
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin" />
+        )}
+        <span className="shrink-0">{label}</span>
+        {detail ? <span className="truncate font-mono">· {detail}</span> : null}
+        {startedAt != null ? (
+          <span className="shrink-0 text-muted-foreground/70">
+            · {formatElapsed(startedAt, now)}
+          </span>
+        ) : null}
+        <ChevronRight
+          className={cn('size-3.5 shrink-0 transition-transform', expanded && 'rotate-90')}
+        />
+      </button>
+      {expanded && messages.length > 0 ? <RoomActivityDetails messages={messages} /> : null}
+    </div>
+  )
+}
+
+function liveActivityLabel(kind: Parameters<typeof ActivityKindIcon>[0]['kind']): string {
+  const labels = {
+    editing: 'Editing file',
+    command: 'Running command',
+    reading: 'Reading file',
+    searching: 'Searching code',
+    web: 'Searching the web'
+  } as const
+  return labels[kind] ?? 'Thinking'
+}
+
+function formatElapsed(startedAt: number, completedAt: number): string {
+  const seconds = Math.max(1, Math.round((completedAt - startedAt) / 1_000))
+  const minutes = Math.floor(seconds / 60)
+  return minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`
+}
+
+function AssistantTurnRow({
+  item,
+  agent,
+  assistantLabel,
   expandSignal,
   onScrollMessageToTop,
   onLinkClick,
-  allowFileUriLinks = false,
-  deliveryFailed = false
+  allowFileUriLinks,
+  subagentSourceKey,
+  imageLoadContext
 }: {
-  message: NativeChatMessage
+  item: Extract<NativeChatConversationItem, { kind: 'assistant-turn' }>
+  agent: NativeChatLiveSession['agent']
+  assistantLabel?: string
   expandSignal: boolean
-  /** Align this message's top to the top of the scroll viewport. */
   onScrollMessageToTop: (el: HTMLElement) => void
   onLinkClick?: CommentMarkdownLinkClickHandler
-  allowFileUriLinks?: boolean
-  deliveryFailed?: boolean
-}): React.JSX.Element | null {
-  const rowRef = useRef<HTMLDivElement | null>(null)
-  const { prose, tools } = useMemo(() => splitNativeChatBlocks(message.blocks), [message.blocks])
-  const markdown = proseToMarkdown(prose)
-  const hasImages = prose.some((block) => block.type === 'image-ref')
-  const isUser = message.role === 'user'
-  const isReasoning = message.role === 'reasoning'
-  const isSystem = message.role === 'system'
-
-  const scrollToTop = useCallback(() => {
-    if (rowRef.current) {
-      onScrollMessageToTop(rowRef.current)
-    }
-  }, [onScrollMessageToTop])
-
-  // Skip rows with nothing renderable so the transcript shows no empty/ghost
-  // bubble.
-  // After all hooks, so hook order stays unconditional.
-  if (markdown.length === 0 && !hasImages && tools.length === 0) {
-    return null
-  }
-
-  if (isUser) {
-    // Why: an optimistic echo is rendered identically to a real user turn (no
-    // muting, no "Queued" label) so that when the real transcript turn lands and
-    // replaces it, there is no visible state change — the send just appears and
-    // stays. (A distinct "queued" treatment flickered normal→queued→normal as the
-    // transcript caught up.)
-    return (
-      <div ref={rowRef} className="flex flex-col items-end gap-0.5">
-        {/* User turns get a distinct muted fill (not the card/canvas color) so
-            the prompt reads apart from the assistant's body copy. */}
-        <div className="max-w-[85%] rounded-lg rounded-tr-sm bg-muted px-3.5 py-2.5 text-sm text-foreground">
-          {markdown ? (
-            <>
-              <ImageAttachmentRefs blocks={prose} />
-              <CommentMarkdown
-                content={markdown}
-                variant="document"
-                className="text-sm"
-                onLinkClick={onLinkClick}
-                allowFileUriLinks={allowFileUriLinks}
-              />
-            </>
-          ) : (
-            <ImageAttachmentRefs blocks={prose} />
-          )}
+  allowFileUriLinks: boolean
+  subagentSourceKey?: string
+  imageLoadContext?: NativeChatImageLoadContext
+}): React.JSX.Element {
+  const iconAgent = agentTypeToIconAgent(agent)
+  const showActivity = item.activityMessages.length > 0
+  return (
+    <article className="flex min-w-0 items-start gap-3">
+      <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-card">
+        <AgentIcon agent={iconAgent} size={16} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 text-xs font-semibold text-foreground">
+          {assistantLabel ?? `@${agent}`}
         </div>
-        {deliveryFailed ? (
-          <div className="max-w-[85%] text-[11px] text-destructive/80">
-            {translate(
-              'components.native-chat.launchPromptNotDelivered',
-              'Not delivered — check the terminal'
-            )}
-          </div>
+        {item.working ? (
+          showActivity ? (
+            <NativeChatLiveActivity messages={item.activityMessages} startedAt={item.startedAt} />
+          ) : item.finalMessage ? null : (
+            <TypingIndicatorRow />
+          )
+        ) : showActivity && item.startedAt != null && item.completedAt != null ? (
+          <RoomCompletedActivityTimeline
+            activity={{
+              state: 'completed',
+              messages: item.activityMessages,
+              startedAt: item.startedAt,
+              completedAt: item.completedAt
+            }}
+          />
+        ) : showActivity ? (
+          <RoomActivityDetails messages={item.activityMessages} />
+        ) : null}
+        {subagentSourceKey ? (
+          <AgentSubagentTurnLink
+            sourceKey={subagentSourceKey}
+            startedAt={item.startedAt}
+            completedAt={item.completedAt}
+            messages={item.activityMessages}
+          />
+        ) : null}
+        {item.finalMessage ? (
+          <NativeChatMessageRow
+            message={item.finalMessage}
+            expandSignal={expandSignal}
+            onScrollMessageToTop={onScrollMessageToTop}
+            onLinkClick={onLinkClick}
+            allowFileUriLinks={allowFileUriLinks}
+            imageLoadContext={imageLoadContext}
+          />
         ) : null}
       </div>
-    )
-  }
-
-  // Plain assistant prose is the copyable unit; reasoning/system asides stay
-  // chrome-free. The controls reveal on hover (and on keyboard focus-within).
-  const showControls = !isReasoning && !isSystem && markdown.length > 0
-
-  return (
-    <div
-      ref={rowRef}
-      className={cn(
-        'group relative max-w-full text-sm leading-relaxed text-foreground',
-        // Reasoning is the agent thinking aloud — quieter, italic, like an aside.
-        isReasoning && 'border-l-2 border-border/60 pl-3 italic text-muted-foreground',
-        isSystem && 'text-xs text-muted-foreground'
-      )}
-    >
-      {showControls ? (
-        <AgentControls
-          markdown={markdown}
-          onScrollToTop={scrollToTop}
-          className="absolute -top-8 right-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-        />
-      ) : null}
-      <ImageAttachmentRefs blocks={prose} />
-      {markdown ? (
-        <CommentMarkdown
-          content={markdown}
-          variant="document"
-          className="text-sm"
-          onLinkClick={onLinkClick}
-          allowFileUriLinks={allowFileUriLinks}
-        />
-      ) : null}
-      {tools.length > 0 ? <NativeChatToolRun blocks={tools} expandSignal={expandSignal} /> : null}
-    </div>
+    </article>
   )
 }
 
@@ -238,9 +200,13 @@ export function NativeChatMessageList({
   isWorking,
   expandSignal,
   fontScale,
+  workingStartedAt = null,
   onLinkClick,
   allowFileUriLinks = false,
-  failedDeliveryMessageIds
+  failedDeliveryMessageIds,
+  subagentSourceKey,
+  assistantLabel,
+  imageLoadContext
 }: {
   session: NativeChatLiveSession
   isWorking: boolean
@@ -248,9 +214,14 @@ export function NativeChatMessageList({
   expandSignal: boolean
   /** Chat-only text multiplier (1 = default), driven by the zoom shortcuts. */
   fontScale: number
+  /** Authoritative hook epoch for the current turn, when available. */
+  workingStartedAt?: number | null
   onLinkClick?: CommentMarkdownLinkClickHandler
   allowFileUriLinks?: boolean
   failedDeliveryMessageIds?: ReadonlySet<string>
+  subagentSourceKey?: string
+  assistantLabel?: string
+  imageLoadContext?: NativeChatImageLoadContext
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -265,17 +236,21 @@ export function NativeChatMessageList({
 
   const { hasMore, loadingEarlier, loadEarlier } = session
 
-  // Strip harness noise (task-notifications, system reminders, slash-command
-  // envelopes) before folding so they don't render as the user's own bubbles —
-  // matching the mobile chat. Then fold each turn's tool activity into the
-  // assistant message it belongs to, ordered stably, so a turn's tools collapse
-  // under one run.
-  const messages = useMemo(
-    () => foldToolMessages(orderNativeChatMessages(stripNoiseMessages(session.messages))),
-    [session.messages]
+  // Strip harness noise before grouping every assistant generation into one
+  // chronological activity + final-answer turn.
+  const conversationItems = useMemo(
+    () =>
+      buildNativeChatConversationItems(
+        stripNoiseMessages(session.messages),
+        isWorking,
+        workingStartedAt
+      ),
+    [session.messages, isWorking, workingStartedAt]
   )
   const showTypingIndicator =
-    isWorking && !messages.some((message) => message.id === NATIVE_CHAT_STREAMING_ID)
+    isWorking &&
+    !session.messages.some((message) => message.id === NATIVE_CHAT_STREAMING_ID) &&
+    !conversationItems.some((item) => item.kind === 'assistant-turn' && item.working)
 
   // When an older page prepends, the scroll content grows above the viewport.
   // Capture the pre-render scroll height so the layout effect can restore the
@@ -340,7 +315,7 @@ export function NativeChatMessageList({
     if (stuckToBottomRef.current) {
       scrollToBottom()
     }
-  }, [messages.length, isWorking, showTypingIndicator, scrollToBottom])
+  }, [conversationItems.length, isWorking, showTypingIndicator, scrollToBottom])
 
   // Content growing without a message-count change (a streaming assistant turn
   // extends its own message in place) never re-fires the layout effect above.
@@ -399,17 +374,33 @@ export function NativeChatMessageList({
               </button>
             </div>
           ) : null}
-          {messages.map((message) => (
-            <MessageRow
-              key={message.id}
-              message={message}
-              expandSignal={expandSignal}
-              onScrollMessageToTop={scrollMessageToTop}
-              onLinkClick={onLinkClick}
-              allowFileUriLinks={allowFileUriLinks}
-              deliveryFailed={failedDeliveryMessageIds?.has(message.id) === true}
-            />
-          ))}
+          {conversationItems.map((item) =>
+            item.kind === 'assistant-turn' ? (
+              <AssistantTurnRow
+                key={item.id}
+                item={item}
+                agent={session.agent}
+                assistantLabel={assistantLabel}
+                expandSignal={expandSignal}
+                onScrollMessageToTop={scrollMessageToTop}
+                onLinkClick={onLinkClick}
+                allowFileUriLinks={allowFileUriLinks}
+                subagentSourceKey={subagentSourceKey}
+                imageLoadContext={imageLoadContext}
+              />
+            ) : (
+              <NativeChatMessageRow
+                key={item.id}
+                message={item.message}
+                expandSignal={expandSignal}
+                onScrollMessageToTop={scrollMessageToTop}
+                onLinkClick={onLinkClick}
+                allowFileUriLinks={allowFileUriLinks}
+                deliveryFailed={failedDeliveryMessageIds?.has(item.message.id) === true}
+                imageLoadContext={imageLoadContext}
+              />
+            )
+          )}
           {showTypingIndicator ? <TypingIndicatorRow /> : null}
         </div>
       </div>

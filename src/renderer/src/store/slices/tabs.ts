@@ -416,6 +416,9 @@ function collapseGroupLayout(
 }
 
 function toVisibleTabType(contentType: TabContentType): WorkspaceVisibleTabType {
+  if (contentType === 'room') {
+    return 'terminal'
+  }
   if (contentType === 'browser' || contentType === 'terminal' || contentType === 'simulator') {
     return contentType
   }
@@ -703,6 +706,9 @@ export function projectWorktreeTabModelReconciliation(
   )
 
   const isRenderableTab = (tab: Tab): boolean => {
+    if (tab.contentType === 'room') {
+      return true
+    }
     if (tab.contentType === 'terminal') {
       return liveTerminalIds.has(tab.entityId)
     }
@@ -889,6 +895,9 @@ export const createTabsSlice: StateCreator<AppState, [], [], TabsSlice> = (set, 
         ? pushRecentTabId(sanitizedRecent, created.id)
         : sanitizedRecent
       return {
+        ...(shouldActivate && state.activeWorktreeId === worktreeId
+          ? { activeView: 'terminal' as const }
+          : {}),
         unifiedTabsByWorktree: {
           ...state.unifiedTabsByWorktree,
           [worktreeId]: [...nextTabs, created]
@@ -986,6 +995,9 @@ export const createTabsSlice: StateCreator<AppState, [], [], TabsSlice> = (set, 
         : state.activeGroupIdByWorktree
       moved = true
       return {
+        ...(shouldActivate && state.activeWorktreeId === worktreeId
+          ? { activeView: 'terminal' as const }
+          : {}),
         unifiedTabsByWorktree: nextUnifiedTabsByWorktree,
         groupsByWorktree: nextGroupsByWorktree,
         layoutByWorktree: nextLayoutByWorktree,
@@ -1065,6 +1077,7 @@ export const createTabsSlice: StateCreator<AppState, [], [], TabsSlice> = (set, 
             })()
           : state.unreadTerminalTabs
       return {
+        ...(state.activeWorktreeId === worktreeId ? { activeView: 'terminal' as const } : {}),
         unifiedTabsByWorktree: opts?.preservePreview
           ? state.unifiedTabsByWorktree
           : {

@@ -1876,6 +1876,7 @@ describe('useIpcEvents updater integration', () => {
     const setActiveTab = vi.fn()
     const revealWorktreeInSidebar = vi.fn()
     const setTabCustomTitle = vi.fn()
+    const setTabViewMode = vi.fn()
     const queueTabStartupCommand = vi.fn()
     const registerAgentLaunchConfig = vi.fn()
     const clearAgentLaunchConfig = vi.fn()
@@ -1904,6 +1905,7 @@ describe('useIpcEvents updater integration', () => {
       setActiveTab,
       revealWorktreeInSidebar,
       setTabCustomTitle,
+      setTabViewMode,
       queueTabStartupCommand,
       registerAgentLaunchConfig,
       clearAgentLaunchConfig,
@@ -2882,13 +2884,15 @@ describe('useIpcEvents updater integration', () => {
     createTerminalListenerRef.current({
       worktreeId: 'wt-2',
       ptyId: 'pty-bg',
-      title: 'Runtime title'
+      title: 'Runtime title',
+      viewMode: 'chat'
     })
 
     expect(createTab).not.toHaveBeenCalled()
     expect(setActiveTab).not.toHaveBeenCalled()
     expect(revealWorktreeInSidebar).toHaveBeenCalledWith('wt-2')
     expect(setTabCustomTitle).not.toHaveBeenCalled()
+    expect(setTabViewMode).toHaveBeenCalledWith('tab-existing', 'chat')
 
     createTerminalListenerRef.current({
       requestId: 'req-reveal',
@@ -3448,6 +3452,7 @@ describe('useIpcEvents browser tab close routing', () => {
 
     // The CLI/RPC caller is answered immediately, so this close must never raise a modal.
     expect(closeTerminalTabMock).toHaveBeenCalledWith('terminal-1', {
+      preserveSessionOnClose: false,
       skipRunningProcessConfirm: true
     })
   })
@@ -8117,6 +8122,8 @@ describe('useIpcEvents agent status snapshot integration', () => {
   it('clears a worktree-attributed live row when main reports pane teardown', async () => {
     const setAgentStatus = vi.fn()
     const removeAgentStatus = vi.fn()
+    const dropAgentStatus = vi.fn()
+    const clearSleepingAgentSession = vi.fn()
     const onSetListenerRef: { current: ((data: AgentStatusSetData) => void) | null } = {
       current: null
     }
@@ -8129,6 +8136,8 @@ describe('useIpcEvents agent status snapshot integration', () => {
     const storeState: StoreLike = buildStoreState({
       setAgentStatus,
       removeAgentStatus,
+      dropAgentStatus,
+      clearSleepingAgentSession,
       workspaceSessionReady: true,
       settings: { terminalFontSize: 13, notifications: { enabled: false } },
       repos: [{ id: 'repo-1', connectionId: null }],
@@ -8210,6 +8219,14 @@ describe('useIpcEvents agent status snapshot integration', () => {
 
     expect(removeAgentStatus).toHaveBeenCalledTimes(1)
     expect(removeAgentStatus).toHaveBeenCalledWith(FUTURE_PANE_KEY)
+
+    onClearListenerRef.current({
+      paneKey: FUTURE_PANE_KEY,
+      rendererSurfaceHidden: true
+    })
+
+    expect(dropAgentStatus).toHaveBeenCalledWith(FUTURE_PANE_KEY, { rendererOnly: true })
+    expect(clearSleepingAgentSession).toHaveBeenCalledWith(FUTURE_PANE_KEY)
   })
 
   it('blocks cleared snapshots across remount and accepts newer reconnect replay', async () => {

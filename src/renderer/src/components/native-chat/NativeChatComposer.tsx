@@ -32,37 +32,26 @@ import { useNativeChatComposerPaste } from './use-native-chat-composer-paste'
 import { useNativeChatExternalAttachments } from './use-native-chat-external-attachments'
 import { useNativeChatComposerKeyDown } from './use-native-chat-composer-keydown'
 import { useNativeChatSendLifecycle } from './use-native-chat-send-lifecycle'
-import { useNativeChatSessionOptions } from './use-native-chat-session-options'
+import { useNativeChatComposerSessionControl } from './use-native-chat-composer-session-control'
 import { useNativeChatFileAttachmentActions } from './use-native-chat-file-attachment-actions'
 import { useNativeChatDictationActions } from './use-native-chat-dictation-actions'
 import { useNativeChatSessionOptionCommand } from './use-native-chat-session-option-command'
 import { useNativeChatPickerState } from './use-native-chat-picker-state'
 import { useNativeChatPickerCommandDispatch } from './use-native-chat-picker-command-dispatch'
 import { useNativeChatTypedInsertion } from './use-native-chat-typed-insertion'
+import { nativeChatComposerImageLoadContext } from './native-chat-image-load-context'
 import type {
   NativeChatComposerHandle,
   NativeChatComposerProps
 } from './native-chat-composer-types'
+import { useNativeChatDraftFieldEvents } from './use-native-chat-draft-field-events'
 
 export type {
   NativeChatComposerHandle,
   NativeChatComposerProps
 } from './native-chat-composer-types'
 
-// Why: a plain ESC byte is what the agent TUIs read as the interrupt key over a
-// PTY (matching how xterm forwards Escape). The richer interrupt-intent
-// inference (agent-interrupt-intent.ts) is driven by the existing PTY input
-// observers, so writing ESC through the same send path feeds that machinery.
-const ESC = '\x1b'
-
-/**
- * Rich native input for the chat view. Sends prompts into the running agent
- * through the same verified runtime path as typed input (KTD4), so the agent
- * cannot distinguish native input from keystrokes. Enter sends; Shift+Enter
- * inserts a newline; multi-line is bracketed-paste wrapped; Esc interrupts.
- * Slash-command and `@file` autocomplete are agent-aware; image paste persists a
- * temp file and injects the agent-appropriate path (or reports unsupported).
- */
+/** Agent-aware native composer backed by the same PTY input path as the TUI. */
 export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeChatComposerProps>(
   function NativeChatComposer(
     {
@@ -70,6 +59,11 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
       paneKey,
       targetPtyId,
       agent,
+      reportedModel,
+      reportedEffort,
+      context,
+      onCompactionRequested,
+      restartSession,
       canSend = true,
       isWorking = false,
       onStop,
@@ -83,10 +77,7 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
     },
     ref
   ): React.JSX.Element {
-    // Scope key shared with image attachments so an unsent draft + its attached
-    // images survive both TUI/GUI toggles and PTY replacement on reconnect.
-    // Why: local, SSH, and runtime reconnects can replace or temporarily clear
-    // the PTY id. Pane identity is the stable ownership key for unsent input.
+    // Why: pane identity survives TUI/GUI toggles and PTY replacement on reconnect.
     const draftScopeKey = paneKey
     const { draft, setDraft } = useNativeChatDraft(draftScopeKey)
     const [caret, setCaret] = useState(draft.length)
@@ -196,7 +187,6 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
       attachResolvedPaths,
       setNotice
     })
-
     const { handlePaste, pasteFromClipboard } = useNativeChatComposerPaste({
       agent,
       disabled,
@@ -226,15 +216,21 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
         setHistory
       })
 
-    const { surface: sessionOptionsSurface, snapshot: sessionOptionsSnapshot } =
-      useNativeChatSessionOptions({
-        agent,
-        terminalTabId,
-        targetPtyId,
-        dispatchCommand: dispatchSessionOptionCommand,
-        onAgentPicker: onSwitchToTerminal,
-        readTerminalScreen
-      })
+    const sessionControl = useNativeChatComposerSessionControl({
+      agent,
+      commands: agentCommands,
+      terminalTabId,
+      targetPtyId,
+      dispatchCommand: dispatchSessionOptionCommand,
+      restartSession,
+      reportedModel,
+      reportedEffort,
+      context,
+      onCompactionRequested,
+      onAgentPicker: onSwitchToTerminal,
+      readTerminalScreen
+    })
+    const { sessionOptionsSurface } = sessionControl
 
     const send = useCallback(() => {
       const text = draft
@@ -343,7 +339,7 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
       if (!target) {
         return
       }
-      sendRuntimePtyInput(target.settings, target.ptyId, ESC)
+      sendRuntimePtyInput(target.settings, target.ptyId, '\x1b')
     }, [cancelPendingSends, isWorking, onStop, resolveTarget])
 
     const dispatchPickerCommand = useNativeChatPickerCommandDispatch({
@@ -380,16 +376,15 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
       setHistory
     })
 
-    const handleDraftChange = useCallback(
-      (value: string, element: HTMLTextAreaElement) => {
-        setDraft(value)
-        setHistory((prev) => ({ entries: prev.entries, index: null }))
-        syncCaret(element)
-        handleDraftOrCaretChange(value, element.selectionStart ?? value.length)
-        setActiveSuggestion(0)
-      },
-      [handleDraftOrCaretChange, setDraft, syncCaret]
-    )
+    const draftFieldEvents = useNativeChatDraftFieldEvents({
+      draft,
+      isComposingRef,
+      setDraft,
+      setHistory,
+      setActiveSuggestion,
+      syncCaret,
+      handleDraftOrCaretChange
+    })
 
     return (
       <NativeChatComposerField
@@ -402,28 +397,18 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
         activeSuggestion={activeSuggestion}
         notice={notice}
         imageAttachments={imageAttachments}
+        imageLoadContext={nativeChatComposerImageLoadContext(resolveAttachmentOwner())}
         sendButtonDisabled={sendButtonDisabled}
         isWorking={isWorking}
         attachDisabled={disabled}
         dictationDisabled={dictationDisabled}
         isDictating={isDictating}
         isDictationHoldMode={isDictationHoldMode}
-        onDraftChange={handleDraftChange}
-        onTextareaSelect={(element) => {
-          syncCaret(element)
-          handleDraftOrCaretChange(element.value, element.selectionStart ?? element.value.length)
-          setActiveSuggestion(0)
-        }}
+        onDraftChange={draftFieldEvents.onDraftChange}
+        onTextareaSelect={draftFieldEvents.onTextareaSelect}
         onKeyDown={handleKeyDown}
-        onCompositionStart={() => {
-          isComposingRef.current = true
-        }}
-        onCompositionEnd={(event) => {
-          isComposingRef.current = false
-          if (event.currentTarget.value !== draft) {
-            handleDraftChange(event.currentTarget.value, event.currentTarget)
-          }
-        }}
+        onCompositionStart={draftFieldEvents.onCompositionStart}
+        onCompositionEnd={draftFieldEvents.onCompositionEnd}
         onPaste={handlePaste}
         pickerListboxId={picker.listboxId}
         onChoosePickerItem={completeItem}
@@ -446,8 +431,7 @@ export const NativeChatComposer = forwardRef<NativeChatComposerHandle, NativeCha
         onDictationHoldEnd={stopHoldDictation}
         onSend={send}
         onStop={interrupt}
-        sessionOptionsSurface={sessionOptionsSurface}
-        sessionOptionsSnapshot={sessionOptionsSnapshot}
+        {...sessionControl}
       />
     )
   }

@@ -12,6 +12,10 @@ import {
   migrateMobilePairingDataToCanonicalUserDataPath
 } from './persistence'
 import { initSessionParseCachePersistence } from './ai-vault/session-parse-cache-persistence'
+import {
+  ingestAgentSessionCompactionHook,
+  ingestAgentSessionStatusLine
+} from './native-chat/session-context-reader'
 import { ensureActiveOrcaProfile, initOrcaProfilePaths } from './orca-profiles/profile-index-store'
 import { getOrcaCloudAuthConfig } from './orca-profiles/profile-cloud-auth-config'
 import { getProfileUserDataPath } from './orca-profiles/profile-storage-paths'
@@ -1534,6 +1538,9 @@ function openMainWindow(options: { revealOnDidFinishLoad?: boolean } = {}): Brow
       if (mainWindow?.isDestroyed()) {
         return
       }
+      if (runtime?.shouldPublishAgentStatusToRenderer(paneKey) === false) {
+        return
+      }
       if (providerSessionOnly) {
         // Why: session_start just refreshes durable resume identity while Pi is idle; forward it without titles, telemetry, or status UI.
         mainWindow?.webContents.send('agentStatus:set', {
@@ -2304,6 +2311,11 @@ void app.whenReady().then(async () => {
   // would keep the pane's last projection until an unrelated PTY touch came along.
   const hookStatusChangedSessionTabs = createHookStatusSessionTabsInvalidator()
   const unsubscribeHookStatusSessionTabs = agentHookServer.subscribeEnrichedStatus((enriched) => {
+    ingestAgentSessionCompactionHook({
+      ...enriched,
+      model: enriched.payload.model
+    })
+    runtime?.ingestRoomAgentStatus(enriched)
     if (hookStatusChangedSessionTabs(enriched)) {
       runtime?.touchMobileSessionTabsForPane(enriched.paneKey, enriched.worktreeId ?? null)
     }
@@ -2426,7 +2438,11 @@ void app.whenReady().then(async () => {
   )
   // Why: live Claude sessions stream usage windows through their statusLine command; feeding them here avoids OAuth usage-endpoint polling (and its 429s).
   agentHookServer.setClaudeStatusLineListener((event) => {
-    rateLimits?.ingestLiveClaudeRateLimits(event)
+    ingestAgentSessionStatusLine(event)
+    if ((event.agent ?? 'claude') === 'claude') {
+      rateLimits?.ingestLiveClaudeRateLimits(event)
+    }
+    runtime?.ingestRoomClaudeStatusLine(event)
   })
   rateLimits.setOpenCodeGoConfigResolver(() => {
     const settings = store!.getSettings()
@@ -2518,7 +2534,7 @@ void app.whenReady().then(async () => {
     getSshProvider: (connectionId) => getSshPtyProvider(connectionId),
     onPtyStopped: clearProviderPtyState,
     onTerminalAgentStatus: (event) => {
-      agentHookServer.ingestTerminalStatus(event)
+      agentHookServer.ingestTerminalStatus(event, { force: event.force })
     },
     // Why: serve can be promoted in place, so wire the listener from startup; runtime enables desktop-only scanners only for a ready renderer.
     onTerminalSideEffects: (batch: TerminalSideEffectBatch) => {
@@ -2529,7 +2545,13 @@ void app.whenReady().then(async () => {
     getDesktopWindowStatus: getDesktopWindowStatus,
     // Why: worktree.ps pulls hook-reported agent status (same source as the desktop sidebar) at query time so mobile shows the same agents.
     getAgentStatusSnapshot: () =>
-      agentHookServer.getStatusSnapshot().filter((entry) => entry.providerSessionOnly !== true),
+      agentHookServer
+        .getStatusSnapshot()
+        .filter(
+          (entry) =>
+            entry.providerSessionOnly !== true &&
+            runtime?.shouldPublishAgentStatusToRenderer(entry.paneKey) !== false
+        ),
     // Why: the filter above hides resume-identity rows from the live-agent views, but
     // those rows carry the provider session mobile native chat addresses transcripts
     // by — Pi publishes identity that way and would otherwise be unreachable.
@@ -2557,6 +2579,10 @@ void app.whenReady().then(async () => {
   })
   runtime = runtimeService
   runtimeService.prepareLegacyWorkerTerminalRecovery()
+  // Rooms own agent lifecycles beyond any open UI: recovery of pending
+  // deliveries and idle-agent hibernation must run from app start, not from
+  // the first time a room happens to be opened.
+  runtimeService.getRoomService()
   publishProviderSessionChanges(agentHookServer.getProviderSessionIdentities())
   browserManager.setBrowserGuestStateChangedListener((worktreeId) => {
     runtimeService.notifyMobileSessionTabsChanged(worktreeId)
@@ -3233,6 +3259,7 @@ app.on('will-quit', (e) => {
   const codexBackfillRecoveryShutdown = stopCodexStateDbBackfillRecoveries()
   pluginService = null
   setUnreadDockBadgeCount(0)
+  runtime?.closeRoomService()
   agentHookServer.stop()
   // Why: cancels relay restart/reinstall timers and kills wsl.exe children deterministically, not via stdio-pipe teardown.
   wslHookRelayManager.disposeAll()

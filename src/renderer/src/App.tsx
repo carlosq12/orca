@@ -524,6 +524,26 @@ function App(): React.JSX.Element {
     activeTabCanExpand,
     effectiveActiveTabExpanded
   } = useAppStore(useShallow(selectActiveTerminalChromeState))
+  const activeGroupId = useAppStore((state) =>
+    activeWorktreeId
+      ? (state.activeGroupIdByWorktree[activeWorktreeId] ??
+        state.groupsByWorktree[activeWorktreeId]?.[0]?.id ??
+        null)
+      : null
+  )
+  const activeWorkspaceTabType = useAppStore((state) => {
+    if (!activeWorktreeId || !activeGroupId) {
+      return null
+    }
+    const activeTabId = state.groupsByWorktree[activeWorktreeId]?.find(
+      (group) => group.id === activeGroupId
+    )?.activeTabId
+    return (
+      state.unifiedTabsByWorktree[activeWorktreeId]?.find((tab) => tab.id === activeTabId)
+        ?.contentType ?? null
+    )
+  })
+  const roomMode = activeView === 'terminal' && activeWorkspaceTabType === 'room'
   const activePendingCreationId = useAppStore((s) => s.activePendingCreationId)
   // Why: the creation surface owns the tab strip from the first pending frame; gating on the delayed loader flag swapped the tab bar mid-create.
   const activePendingCreationExists = useAppStore(
@@ -570,6 +590,8 @@ function App(): React.JSX.Element {
     activeWorktreeId !== null ||
     backgroundTerminalMountRequested ||
     hasMountedTerminalWorkbenchRef.current
+  const [titlebarTabsTarget, setTitlebarTabsTarget] = useState<HTMLDivElement | null>(null)
+  const [roomInspectorTarget, setRoomInspectorTarget] = useState<HTMLDivElement | null>(null)
   // Why: visible worktree creation owns its faux tab strip start to finish; keep the previous workspace mounted for retention without real chrome.
   const creationLayoutActive = shouldShowWorktreeCreationSurface({
     activeView,
@@ -706,6 +728,7 @@ function App(): React.JSX.Element {
   const shouldMountSetupGuideTelemetryObserver = persistedUIReady
   const shouldMountUpdateCard = shouldMountUpdateCardForStatus(updateStatus)
   const rightSidebarWidth = useAppStore((s) => s.rightSidebarWidth)
+  const subagentSheetWidth = useAppStore((s) => s.subagentSheetWidth)
   const markdownTocPanelWidth = useAppStore((s) => s.markdownTocPanelWidth)
   const combinedDiffFileTreeWidth = useAppStore((s) => s.combinedDiffFileTreeWidth)
   const rightSidebarOpen = useAppStore((s) => s.rightSidebarOpen)
@@ -1421,6 +1444,7 @@ function App(): React.JSX.Element {
         rightSidebarTab,
         rightSidebarExplorerView,
         rightSidebarWidth,
+        subagentSheetWidth,
         markdownTocPanelWidth,
         combinedDiffFileTreeWidth,
         groupBy,
@@ -1460,6 +1484,7 @@ function App(): React.JSX.Element {
     rightSidebarTab,
     rightSidebarExplorerView,
     rightSidebarWidth,
+    subagentSheetWidth,
     markdownTocPanelWidth,
     combinedDiffFileTreeWidth,
     groupBy,
@@ -2218,6 +2243,7 @@ function App(): React.JSX.Element {
       ) : creationLayoutActive ? null : (
         <div
           id="titlebar-tabs"
+          ref={setTitlebarTabsTarget}
           className={`flex flex-1 min-w-0 self-stretch${!workspaceChromeActive ? ' invisible pointer-events-none' : ''}`}
         />
       )}
@@ -2404,7 +2430,10 @@ function App(): React.JSX.Element {
                                     'Terminal, browser, or editor rendering failed in this workspace. Retry to remount it.'
                                   )}
                                 >
-                                  <Terminal />
+                                  <Terminal
+                                    titlebarTabsTarget={titlebarTabsTarget}
+                                    roomInspectorTarget={roomInspectorTarget}
+                                  />
                                 </RecoverableRenderErrorBoundary>
                               </Suspense>
                             </div>
@@ -2471,7 +2500,11 @@ function App(): React.JSX.Element {
                       'Retry the sidebar or switch tabs to reload this surface.'
                     )}
                   >
-                    <RightSidebar />
+                    <RightSidebar
+                      key={roomMode ? 'room' : 'workspace'}
+                      roomMode={roomMode}
+                      roomPanelRef={setRoomInspectorTarget}
+                    />
                   </RecoverableRenderErrorBoundary>
                 ) : null}
               </div>

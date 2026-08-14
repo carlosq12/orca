@@ -2442,6 +2442,11 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
           s.rightSidebarWidth,
           MAX_RIGHT_SIDEBAR_WIDTH
         ),
+        subagentSheetWidth: sanitizePersistedSidebarWidth(
+          ui.subagentSheetWidth,
+          s.subagentSheetWidth,
+          MAX_RIGHT_SIDEBAR_WIDTH
+        ),
         markdownTocPanelWidth: clampMarkdownTocPanelWidth(
           ui.markdownTocPanelWidth,
           undefined,

@@ -28,7 +28,7 @@ export type CommitMessageModel = {
   thinkingLevels?: ThinkingLevel[]
   /** Required when thinkingLevels is present. */
   defaultThinkingLevel?: string
-  /** Whether the model exposes Claude's mid-session Fast mode toggle. */
+  /** Whether the model exposes a mid-session Fast mode toggle. */
   supportsFastMode?: boolean
   /** Set when the listing marks this as the id the CLI runs with no --model flag.
    *  Optional so an older remote host that never reports it simply omits it. */
@@ -176,6 +176,7 @@ export function parseCodexModels(stdout: string): CommitMessageModel[] {
         display_name?: string
         supported_reasoning_levels?: { effort?: string }[]
         default_reasoning_level?: string
+        additional_speed_tiers?: string[]
       }[]
     }
     return uniqueModels(
@@ -195,7 +196,8 @@ export function parseCodexModels(stdout: string): CommitMessageModel[] {
                   })),
                 defaultThinkingLevel: model.default_reasoning_level ?? 'low'
               }
-            : {})
+            : {}),
+          ...(model.additional_speed_tiers?.includes('fast') ? { supportsFastMode: true } : {})
         }))
     )
   } catch {

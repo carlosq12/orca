@@ -192,6 +192,23 @@ describe('shared agent-hook-listener', () => {
     }
   })
 
+  it('keeps OpenClaude attribution on its Claude-compatible hook wire format', () => {
+    const event = normalizeHookPayload(
+      state,
+      'claude',
+      {
+        paneKey: PANE_KEY,
+        agent: 'openclaude',
+        payload: { hook_event_name: 'UserPromptSubmit', prompt: 'hello' }
+      },
+      'production',
+      { allowUnanchoredPreCompact: true }
+    )
+
+    expect(event?.hookEventName).toBe('UserPromptSubmit')
+    expect(event?.payload.agentType).toBe('openclaude')
+  })
+
   it('normalizes Gemini BeforeTool to working with tool fields', () => {
     const event = normalizeHookPayload(
       state,
@@ -3336,6 +3353,45 @@ describe('shared agent-hook-listener', () => {
     )
     expect(working?.payload.state).toBe('working')
     expect(working?.payload.interactivePrompt).toBeUndefined()
+  })
+
+  it('preserves native Codex tool arguments and result under tool_use_id', () => {
+    const input = { cmd: 'git status --short', workdir: '/repo' }
+    const started = normalizeHookPayload(
+      state,
+      'codex',
+      {
+        paneKey: PANE_KEY,
+        payload: {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'exec_command',
+          tool_input: input,
+          tool_use_id: 'call_native'
+        }
+      },
+      'production'
+    )
+    const completed = normalizeHookPayload(
+      state,
+      'codex',
+      {
+        paneKey: PANE_KEY,
+        payload: {
+          hook_event_name: 'PostToolUse',
+          tool_name: 'exec_command',
+          tool_input: input,
+          tool_response: { text_result_for_llm: 'clean' },
+          tool_use_id: 'call_native'
+        }
+      },
+      'production'
+    )
+
+    expect(started).toMatchObject({ toolUseId: 'call_native', toolActivity: { input } })
+    expect(completed).toMatchObject({
+      toolUseId: 'call_native',
+      toolActivity: { input, output: 'clean' }
+    })
   })
 
   it('clears stale Droid tool input when a same-tool update has explicit unpreviewable input', () => {

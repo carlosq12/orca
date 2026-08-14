@@ -23,6 +23,7 @@ export type TabContentType =
   | 'check-details'
   | 'browser'
   | 'simulator'
+  | 'room'
 
 export type WorkspaceVisibleTabType = 'terminal' | 'editor' | 'browser' | 'simulator'
 export type CtrlTabOrderMode = 'mru' | 'sequential'

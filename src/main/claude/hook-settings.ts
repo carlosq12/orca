@@ -48,6 +48,10 @@ export const CLAUDE_EVENTS = [
   { eventName: 'SubagentStart', definition: { hooks: [{ type: 'command', command: '' }] } },
   { eventName: 'SubagentStop', definition: { hooks: [{ type: 'command', command: '' }] } },
   { eventName: 'TeammateIdle', definition: { hooks: [{ type: 'command', command: '' }] } },
+  // Why: Rooms exposes provider-authored compaction state; both hooks are
+  // additive and leave user handlers in the same event arrays untouched.
+  { eventName: 'PreCompact', definition: { hooks: [{ type: 'command', command: '' }] } },
+  { eventName: 'PostCompact', definition: { hooks: [{ type: 'command', command: '' }] } },
   // Why: PreToolUse gives the dashboard a live readout of the in-flight tool
   // (name + input preview) before it completes.
   {
@@ -201,17 +205,23 @@ export function getStatusLineInstallMarkerPath(settings = CLAUDE_HOOK_SETTINGS):
   return getSharedManagedScriptPath(`${getStatusLineScriptBaseName(settings)}.installed`)
 }
 
-// Why: statusLine is a single settings slot, not a hooks array — never overwrite a
-// user-owned status line; the usage feed then simply falls back to the OAuth poll.
+export function getStatusLineBackupPath(settings = CLAUDE_HOOK_SETTINGS): string {
+  return getSharedManagedScriptPath(`${getStatusLineScriptBaseName(settings)}.user.json`)
+}
+
+// Why: statusLine is a single slot. On POSIX the managed script can wrap the user's
+// command; Windows keeps the existing user-owned slot unchanged.
 export function applyManagedStatusLine(
   config: HooksConfig,
   command: string,
-  scriptFileName = getStatusLineScriptFileName()
+  scriptFileName = getStatusLineScriptFileName(),
+  wrapUser = false
 ): HooksConfig {
-  if (getStatusLineSlotState(config, scriptFileName) === 'user') {
+  if (getStatusLineSlotState(config, scriptFileName) === 'user' && !wrapUser) {
     return config
   }
-  return { ...config, statusLine: { type: 'command', command } }
+  const current = isPlainObject(config.statusLine) ? config.statusLine : {}
+  return { ...config, statusLine: { ...current, type: 'command', command } }
 }
 
 export function removeManagedStatusLine(

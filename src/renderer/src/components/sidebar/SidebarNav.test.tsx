@@ -255,6 +255,12 @@ describe('SidebarNav', () => {
     expect(mocks.getAgentBucketCounts).not.toHaveBeenCalled()
   })
 
+  it('does not expose rooms as a global sidebar destination', async () => {
+    const container = await renderSidebarNav()
+
+    expect(queryButtonByText(container, 'Rooms')).toBeNull()
+  })
+
   it('mounts the Agent Dashboard row after opt-in', async () => {
     setSidebarState({
       settings: {

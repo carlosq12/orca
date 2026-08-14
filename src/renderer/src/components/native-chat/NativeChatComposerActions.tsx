@@ -1,12 +1,15 @@
-import { ArrowUp, Mic, Plus, Square } from 'lucide-react'
+import { Mic, Plus, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ComposerRunButton } from '@/components/ComposerRunButton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { translate } from '@/i18n/i18n'
 import type {
   SessionOptionDescriptor,
   SessionOptionsSurface
 } from '../../../../shared/native-chat-session-options'
-import { NativeChatSessionOptionPickers } from './NativeChatSessionOptionPickers'
+import type { AgentSessionContextSnapshot } from '../../../../shared/agent-session-context'
+import { EMPTY_AGENT_SESSION_CONTEXT } from '../../../../shared/agent-session-context'
+import { AgentSessionControls } from '../agent-session-controls/AgentSessionControls'
 
 export type NativeChatComposerActionsProps = {
   attachDisabled: boolean
@@ -23,6 +26,9 @@ export type NativeChatComposerActionsProps = {
   onStop?: () => void
   sessionOptionsSurface: SessionOptionsSurface | null
   sessionOptionsSnapshot: SessionOptionDescriptor[]
+  context?: AgentSessionContextSnapshot
+  canCompact?: boolean
+  onCompact?: () => Promise<void>
 }
 
 export function NativeChatComposerActions({
@@ -39,7 +45,10 @@ export function NativeChatComposerActions({
   onSend,
   onStop,
   sessionOptionsSurface,
-  sessionOptionsSnapshot
+  sessionOptionsSnapshot,
+  context = EMPTY_AGENT_SESSION_CONTEXT,
+  canCompact = false,
+  onCompact
 }: NativeChatComposerActionsProps): React.JSX.Element {
   const dictationLabel = isDictating
     ? translate('components.native-chat.composer.stopDictation', 'Stop dictation')
@@ -69,10 +78,13 @@ export function NativeChatComposerActions({
       <div className="ml-auto flex items-center gap-1.5">
         {/* Why: keep session controls beside the actions they affect; the
         model trigger is ordered last so it sits directly next to dictation. */}
-        <NativeChatSessionOptionPickers
+        <AgentSessionControls
           surface={sessionOptionsSurface}
           snapshot={sessionOptionsSnapshot}
           isWorking={isWorking}
+          context={context}
+          canCompact={canCompact}
+          onCompact={onCompact}
         />
         <Tooltip>
           <TooltipTrigger asChild>
@@ -118,25 +130,16 @@ export function NativeChatComposerActions({
             {dictationLabel}
           </TooltipContent>
         </Tooltip>
-        <Button
-          type="button"
-          aria-label={
+        <ComposerRunButton
+          mode={isWorking ? 'stop' : 'send'}
+          label={
             isWorking
               ? translate('components.native-chat.stop', 'Stop the agent')
               : translate('components.native-chat.composer.send', 'Send')
           }
           disabled={sendDisabled}
           onClick={isWorking ? onStop : onSend}
-          variant={isWorking ? 'secondary' : 'default'}
-          size="icon"
-          className="size-8 rounded-full pointer-coarse:size-10"
-        >
-          {isWorking ? (
-            <Square className="size-3.5 fill-current" />
-          ) : (
-            <ArrowUp className="size-4" />
-          )}
-        </Button>
+        />
       </div>
     </div>
   )

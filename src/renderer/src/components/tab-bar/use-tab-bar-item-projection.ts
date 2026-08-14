@@ -25,7 +25,8 @@ export function useTabBarItemProjection({
   unifiedTabs,
   unifiedTabByVisibleId,
   generatedTabTitlesEnabled,
-  statusByRelativePath
+  statusByRelativePath,
+  activeGroupTabId
 }: {
   props: TabBarProps
   resolvedGroupId: string
@@ -33,20 +34,10 @@ export function useTabBarItemProjection({
   unifiedTabByVisibleId: Map<string, Tab>
   generatedTabTitlesEnabled: boolean
   statusByRelativePath: Map<string, GitFileStatus>
+  activeGroupTabId: string | null
 }): TabBarItemProjection {
-  const {
-    tabs,
-    editorFiles,
-    browserTabs,
-    tabBarOrder,
-    hoveredTabInsertion,
-    activeTabId,
-    activeFileId,
-    activeBrowserTabId,
-    activeSimulatorTabId,
-    activeTabType,
-    expandedPaneByTabId
-  } = props
+  const { tabs, editorFiles, browserTabs, tabBarOrder, hoveredTabInsertion, expandedPaneByTabId } =
+    props
   const terminalMap = useMemo(() => new Map(tabs.map((tab) => [tab.id, tab])), [tabs])
   const editorMap = useMemo(
     () => new Map((editorFiles ?? []).map((file) => [file.tabId ?? file.id, file])),
@@ -69,6 +60,13 @@ export function useTabBarItemProjection({
         .map((tab) => tab.id),
     [unifiedTabs, resolvedGroupId]
   )
+  const roomTabIds = useMemo(
+    () =>
+      unifiedTabs
+        .filter((tab) => tab.groupId === resolvedGroupId && tab.contentType === 'room')
+        .map((tab) => tab.id),
+    [resolvedGroupId, unifiedTabs]
+  )
   const orderedItems = useMemo(
     () =>
       buildOrderedTabItems({
@@ -77,6 +75,7 @@ export function useTabBarItemProjection({
         editorFileIds,
         browserTabIds,
         simulatorTabIds,
+        roomTabIds,
         terminalMap,
         editorMap,
         browserMap,
@@ -88,6 +87,7 @@ export function useTabBarItemProjection({
       editorFileIds,
       browserTabIds,
       simulatorTabIds,
+      roomTabIds,
       terminalMap,
       editorMap,
       browserMap,
@@ -102,22 +102,8 @@ export function useTabBarItemProjection({
     [activeIndicator, orderedItems]
   )
   const activeVisibleTabId = useMemo(
-    () =>
-      findActiveVisibleTabId(orderedItems, {
-        activeTabId,
-        activeFileId,
-        activeBrowserTabId,
-        activeSimulatorTabId,
-        activeTabType
-      }),
-    [
-      activeBrowserTabId,
-      activeFileId,
-      activeSimulatorTabId,
-      activeTabId,
-      activeTabType,
-      orderedItems
-    ]
+    () => findActiveVisibleTabId(orderedItems, activeGroupTabId),
+    [activeGroupTabId, orderedItems]
   )
   const tabStripLayoutKey = useMemo(
     () =>

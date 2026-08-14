@@ -258,6 +258,7 @@ import type {
 import type { AiVaultSessionTitlesArgs } from '../shared/ai-vault-session-title'
 import type { AiVaultPrepareSessionResumeArgs } from '../shared/ai-vault-resume-preparation'
 import type { AgentType } from '../shared/native-chat-types'
+import type { RoomEvent } from '../shared/rooms'
 import { ORCA_UPDATER_QUIT_AND_INSTALL_ABORTED_EVENT } from '../shared/updater-renderer-events'
 import {
   ORCA_INTERNAL_FILE_DRAG_TYPE,
@@ -431,6 +432,17 @@ document.addEventListener(
   (e) => {
     // Let in-app drags (e.g. file explorer → terminal) through to React handlers
     if (e.dataTransfer?.types.includes(ORCA_INTERNAL_FILE_DRAG_TYPE)) {
+      return
+    }
+    // Rooms need browser File bytes; path IPC would discard them before upload.
+    if (
+      e
+        .composedPath()
+        .some(
+          (entry) =>
+            entry instanceof HTMLElement && entry.dataset.roomAttachmentDropTarget === 'true'
+        )
+    ) {
       return
     }
 
@@ -3465,6 +3477,7 @@ const api = {
       agentId: string
       worktreePath?: string
       connectionId?: string
+      includeSessionDefaults?: boolean
     }): Promise<unknown> => ipcRenderer.invoke('git:discoverCommitMessageModels', args),
     cancelGenerateCommitMessage: (args: {
       worktreePath: string
@@ -3887,6 +3900,7 @@ const api = {
         focus?: boolean
         presentation?: RuntimeTerminalPresentation
         surfaceOwner?: false
+        preserveSessionOnClose?: boolean
         tabId?: string
         leafId?: string
         splitFromLeafId?: string
@@ -3913,6 +3927,7 @@ const api = {
           focus?: boolean
           presentation?: RuntimeTerminalPresentation
           surfaceOwner?: false
+          preserveSessionOnClose?: boolean
           tabId?: string
           leafId?: string
           splitFromLeafId?: string
@@ -4086,14 +4101,21 @@ const api = {
       ipcRenderer.send('ui:mobileMarkdownResponse', response)
     },
     onCloseTerminal: (
-      callback: (data: { tabId: string; paneRuntimeId?: number }) => void
+      callback: (data: {
+        tabId: string
+        paneRuntimeId?: number
+        preserveSessionOnClose?: boolean
+      }) => void
     ): (() => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
-        data: { tabId: string; paneRuntimeId?: number }
+        data: { tabId: string; paneRuntimeId?: number; preserveSessionOnClose?: boolean }
       ) => callback(data)
       ipcRenderer.on('ui:closeTerminal', listener)
       return () => ipcRenderer.removeListener('ui:closeTerminal', listener)
+    },
+    notifyTerminalSurfaceClosed: (tabId: string): void => {
+      ipcRenderer.send('ui:terminalSurfaceClosed', { tabId })
     },
     onTerminalTabCloseRequest: (callback) => {
       const listener = (
@@ -4128,6 +4150,10 @@ const api = {
       ipcRenderer.invoke('clipboard:readText', options),
     readSelectionClipboardText: (options?: ReadClipboardTextOptions): Promise<string> =>
       ipcRenderer.invoke('clipboard:readSelectionText', options),
+    readClipboardImage: (): Promise<{
+      content: ArrayBuffer
+      mimeType: 'image/png'
+    } | null> => ipcRenderer.invoke('clipboard:readImage'),
     saveClipboardImageAsTempFile: (args?: {
       connectionId?: string | null
       runtimeEnvironmentId?: string | null
@@ -4295,9 +4321,16 @@ const api = {
       agent: AgentType,
       sessionId: string,
       limit?: number,
-      transcriptPath?: string
+      transcriptPath?: string,
+      paneKey?: string
     ): Promise<NativeChatReadSessionResult> =>
-      ipcRenderer.invoke('nativeChat:readSession', { agent, sessionId, limit, transcriptPath }),
+      ipcRenderer.invoke('nativeChat:readSession', {
+        agent,
+        sessionId,
+        limit,
+        transcriptPath,
+        paneKey
+      }),
     /** Start live tailing; onAppended fires with only newly-appended messages. Returns an unsubscribe fn that closes the watcher. */
     subscribe: (
       args: {
@@ -4305,6 +4338,7 @@ const api = {
         agent: AgentType
         sessionId: string
         transcriptPath?: string
+        paneKey?: string
         limit?: number
       },
       onFrame: (frame: NativeChatSubscriptionFrame) => void
@@ -4392,6 +4426,16 @@ const api = {
       ) => callback(data)
       ipcRenderer.on('runtime:nativeChatLaunchDraftResolved', listener)
       return () => ipcRenderer.removeListener('runtime:nativeChatLaunchDraftResolved', listener)
+    },
+    onRoomEvent: (
+      callback: (payload: { roomId: string; event: RoomEvent }) => void
+    ): (() => void) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        payload: { roomId: string; event: RoomEvent }
+      ) => callback(payload)
+      ipcRenderer.on('runtime:roomEvent', listener)
+      return () => ipcRenderer.removeListener('runtime:roomEvent', listener)
     },
     onBrowserDriverChanged: (
       callback: (event: { browserPageId: string; driver: RuntimeBrowserDriverState }) => void

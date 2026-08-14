@@ -8,6 +8,7 @@ import {
   clearNativeChatModelEnrichmentForTests,
   ensureNativeChatModelEnrichment,
   readNativeChatEnrichedModels,
+  readNativeChatEnrichedReportedValues,
   resolveNativeChatLaunchSessionOptions,
   subscribeNativeChatEnrichedModels
 } from './native-chat-session-option-enrichment'
@@ -28,10 +29,18 @@ describe('native chat session option enrichment', () => {
   })
 
   it('keeps reads synchronous while one host-scoped probe is in flight', async () => {
-    let resolveDiscovery: ((models: CatalogModel[]) => void) | undefined
+    let resolveDiscovery:
+      | ((value: {
+          models: CatalogModel[]
+          reportedValues: { model: string; effort: string }
+        }) => void)
+      | undefined
     const discover = vi.fn(
       () =>
-        new Promise<CatalogModel[]>((resolve) => {
+        new Promise<{
+          models: CatalogModel[]
+          reportedValues: { model: string; effort: string }
+        }>((resolve) => {
           resolveDiscovery = resolve
         })
     )
@@ -44,10 +53,13 @@ describe('native chat session option enrichment', () => {
     expect(readNativeChatEnrichedModels('cursor', 'ssh:one')).toBeNull()
     expect(discover).toHaveBeenCalledOnce()
 
-    resolveDiscovery?.([
-      { id: 'gpt-5.3-codex', label: 'GPT 5.3 live', options: [] },
-      { id: 'account-model', label: 'Account model', options: [] }
-    ])
+    resolveDiscovery?.({
+      models: [
+        { id: 'gpt-5.3-codex', label: 'GPT 5.3 live', options: [] },
+        { id: 'account-model', label: 'Account model', options: [] }
+      ],
+      reportedValues: { model: 'account-model', effort: 'high' }
+    })
     await vi.waitFor(() => expect(listener).toHaveBeenCalledOnce())
 
     const models = readNativeChatEnrichedModels('cursor', 'ssh:one')!
@@ -56,6 +68,10 @@ describe('native chat session option enrichment', () => {
       options: expect.arrayContaining([expect.objectContaining({ id: 'effort' })])
     })
     expect(models.at(-1)).toMatchObject({ id: 'account-model' })
+    expect(readNativeChatEnrichedReportedValues('cursor', 'ssh:one')).toEqual({
+      model: 'account-model',
+      effort: 'high'
+    })
     expect(readNativeChatEnrichedModels('cursor', 'ssh:two')).toBeNull()
   })
 
@@ -74,6 +90,12 @@ describe('native chat session option enrichment', () => {
     const discover = vi.fn()
     ensureNativeChatModelEnrichment({ agent: 'gemini', hostKey: 'local', discover })
     expect(discover).not.toHaveBeenCalled()
+  })
+
+  it('uses the shared capability discovery for Claude too', () => {
+    const discover = vi.fn().mockResolvedValue(null)
+    ensureNativeChatModelEnrichment({ agent: 'claude', hostKey: 'local', discover })
+    expect(discover).toHaveBeenCalledOnce()
   })
 
   it('keeps WSL discovery separate from the Windows host and other distros', () => {
@@ -316,5 +338,32 @@ describe('native chat session option enrichment', () => {
         worktreePath: '/worktree'
       })
     ).resolves.toBeNull()
+  })
+
+  it('publishes Codex Fast mode only for models that advertise it', async () => {
+    mocks.discoverRuntimeCommitMessageModels.mockResolvedValue({
+      success: true,
+      catalogOrigin: 'probe',
+      defaultModelId: 'gpt-5.6-sol',
+      models: [
+        {
+          id: 'gpt-5.6-sol',
+          label: 'GPT-5.6 Sol',
+          thinkingLevels: [{ id: 'high', label: 'High' }],
+          defaultThinkingLevel: 'high',
+          supportsFastMode: true
+        },
+        { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' }
+      ]
+    })
+
+    const result = await discoverNativeChatCatalogModels('codex', {
+      settings: {},
+      worktreeId: 'repo::/worktree',
+      worktreePath: '/worktree'
+    })
+
+    expect(result?.models[0].options.map(({ id }) => id)).toEqual(['effort', 'fastMode'])
+    expect(result?.models[1].options).toEqual([])
   })
 })

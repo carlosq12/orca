@@ -184,6 +184,7 @@ import {
   getProviderSessionClaimKey,
   isPassiveCompletedHibernationEvidence
 } from '@/lib/sleeping-agent-pane-ownership'
+import { closeFailedAutomaticAgentResumeTab } from '@/lib/sleeping-agent-session-launch'
 import { createTerminalCommandLifecycle } from './terminal-command-lifecycle'
 import { createPaneForegroundAgentTracker } from './pane-foreground-agent-tracker'
 import { parseAppSshPtyId } from '../../../../shared/ssh-pty-id'
@@ -1148,7 +1149,6 @@ export function connectPanePty(
   let terminalBellNotificationTimer: ReturnType<typeof setTimeout> | null = null
   let pendingTerminalBellNotification = false
   let reattachIdleAgentCursorResetTimer: ReturnType<typeof setTimeout> | null = null
-  let alternateScreenBackgroundRepaintTimer: ReturnType<typeof setTimeout> | null = null
   let shiftEnterReconfirmTimer: ReturnType<typeof setTimeout> | null = null
   let synchronizedForegroundOutputActive = false
   // Why: carries up to one marker-length-1 of trailing bytes so a ConPTY-split DEC 2026 marker is still detected (#8754).
@@ -3853,6 +3853,7 @@ export function connectPanePty(
     onPtyExit: onExit,
     onPtySpawn,
     onPtyRebind,
+    onProviderSessionResumeFailure: () => closeFailedAutomaticAgentResumeTab(deps.tabId),
     ...(mainSideEffectAuthority
       ? {}
       : {
@@ -7202,23 +7203,8 @@ export function connectPanePty(
       if (cols <= 2 || rows <= 0) {
         return
       }
-      // Why: a hidden alt-screen TUI can miss the same-size restore SIGWINCH; a one-column pulse makes the repaint observable to the child.
       transport.resize(cols - 1, rows)
       transport.resize(cols, rows)
-    }
-
-    function skipBackgroundAlternateScreenOutput(data: string): void {
-      writeHiddenStartupRendererQueries(data)
-      hiddenRendererStateDirty = true
-      recordHiddenRendererSkip(data.length)
-      const ptyId = transport.getPtyId()
-      if (!ptyId || alternateScreenBackgroundRepaintTimer !== null) {
-        return
-      }
-      pulseVisibleLocalPtySizeForTuiRepaint(ptyId)
-      alternateScreenBackgroundRepaintTimer = setTimeout(() => {
-        alternateScreenBackgroundRepaintTimer = null
-      }, 100)
     }
 
     function resetHiddenOutputRestoreIfPtyChanged(): void {
@@ -7835,7 +7821,13 @@ export function connectPanePty(
         pane.terminal.buffer.active.type === 'alternate' &&
         !containsStatefulRendererQuery(orderedRendererData)
       if (skipBackgroundAlternateScreenFrame) {
-        skipBackgroundAlternateScreenOutput(orderedRendererData)
+        // Why: an idle TUI may not repaint after a resize pulse; rebuild from the authoritative model.
+        const restoreWasInFlight = hiddenOutputRestoreInFlight !== null
+        writeHiddenStartupRendererQueries(orderedRendererData)
+        markHiddenOutputRestoreNeeded()
+        if (restoreWasInFlight) {
+          hiddenOutputRestoreFreshSnapshotNeeded = true
+        }
       } else if (shouldSkipHiddenRendererOutput(foreground, orderedRendererData)) {
         skipHiddenRendererOutput(orderedRendererData)
       } else if (
@@ -9419,10 +9411,6 @@ export function connectPanePty(
       pendingTerminalBellNotification = false
       clearTerminalBellNotificationTimer()
       clearReattachIdleAgentCursorResetTimer()
-      if (alternateScreenBackgroundRepaintTimer !== null) {
-        clearTimeout(alternateScreenBackgroundRepaintTimer)
-        alternateScreenBackgroundRepaintTimer = null
-      }
       cleanupHiddenOutputRestoreDeferredRetry()
       cleanupHiddenOutputRestoreForegroundDeadline()
       cleanupHiddenOutputRestoreFloodRepaint()

@@ -8,6 +8,7 @@ import {
 import { isRuntimeCompatBlockError } from '@/runtime/runtime-protocol-compat'
 import {
   parseRuntimeNativeChatReadSessionResult,
+  parseRuntimeAgentSessionContext,
   parseRuntimeNativeChatTurnLifecycle,
   RUNTIME_NATIVE_CHAT_READ_ERROR
 } from './native-chat-runtime-contract'
@@ -43,8 +44,8 @@ export function toRuntimeNativeChatErrorMessage(err: unknown): string {
  *  using this adapter (R3). Preserves whatever `subscribe` returns (sync fn on
  *  desktop, promise on the web bridge) — the hook's teardown handles both (R6). */
 const localNativeChatTransport: NativeChatSessionTransport = {
-  readSession: (agent, sessionId, limit, transcriptPath) =>
-    window.api.nativeChat.readSession(agent, sessionId, limit, transcriptPath),
+  readSession: (agent, sessionId, limit, transcriptPath, paneKey) =>
+    window.api.nativeChat.readSession(agent, sessionId, limit, transcriptPath, paneKey),
   subscribe: (args, onFrame) => window.api.nativeChat.subscribe(args, onFrame)
 }
 
@@ -52,12 +53,12 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
   const target: RuntimeClientTarget = { kind: 'environment', environmentId }
 
   return {
-    readSession: async (agent, sessionId, limit, transcriptPath) => {
+    readSession: async (agent, sessionId, limit, transcriptPath, paneKey) => {
       try {
         const result = await callRuntimeRpc<unknown>(
           target,
           'nativeChat.readSession',
-          { agent, sessionId, limit, transcriptPath },
+          { agent, sessionId, limit, transcriptPath, paneKey },
           { timeoutMs: 15_000 }
         )
         return parseRuntimeNativeChatReadSessionResult(result)
@@ -66,7 +67,7 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
       }
     },
     subscribe: (args, onFrame) => {
-      const { subscriptionId, agent, sessionId, transcriptPath, limit } = args
+      const { subscriptionId, agent, sessionId, transcriptPath, paneKey, limit } = args
       let cancelled = false
       let receivedInitial = false
       let handleUnsubscribe: (() => void) | null = null
@@ -105,7 +106,7 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
             {
               selector: environmentId,
               method: 'nativeChat.subscribe',
-              params: { subscriptionId, agent, sessionId, transcriptPath, limit },
+              params: { subscriptionId, agent, sessionId, transcriptPath, paneKey, limit },
               timeoutMs: 15_000
             },
             {
@@ -134,8 +135,10 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
                   hasMore?: boolean
                   error?: string
                   lifecycle?: unknown
+                  context?: unknown
                 }
                 const lifecycle = parseRuntimeNativeChatTurnLifecycle(frame?.lifecycle)
+                const context = parseRuntimeAgentSessionContext(frame?.context)
                 if (
                   (frame?.type === 'appended' ||
                     frame?.type === 'snapshot' ||
@@ -149,7 +152,8 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
                       messages: frame.messages,
                       hasMore: frame.hasMore ?? frame.messages.length >= (limit ?? 300),
                       ...(frame.error ? { error: frame.error } : {}),
-                      ...(lifecycle ? { lifecycle } : {})
+                      ...(lifecycle ? { lifecycle } : {}),
+                      ...(context ? { context } : {})
                     })
                   } else if (frame.type === 'snapshot') {
                     onFrame({
@@ -157,7 +161,8 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
                       messages: frame.messages,
                       hasMore: frame.hasMore ?? false,
                       ...(frame.error ? { error: frame.error } : {}),
-                      ...(lifecycle ? { lifecycle } : {})
+                      ...(lifecycle ? { lifecycle } : {}),
+                      ...(context ? { context } : {})
                     })
                   } else {
                     onFrame(
@@ -166,12 +171,14 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
                             type: 'replacement',
                             messages: frame.messages,
                             hasMore: frame.hasMore ?? false,
-                            ...(lifecycle ? { lifecycle } : {})
+                            ...(lifecycle ? { lifecycle } : {}),
+                            ...(context ? { context } : {})
                           }
                         : {
                             type: 'appended',
                             messages: frame.messages,
-                            ...(lifecycle ? { lifecycle } : {})
+                            ...(lifecycle ? { lifecycle } : {}),
+                            ...(context ? { context } : {})
                           }
                     )
                   }
@@ -185,7 +192,8 @@ function createRuntimeNativeChatTransport(environmentId: string): NativeChatSess
                     type: 'snapshot',
                     messages: [],
                     hasMore: false,
-                    ...(frame?.error ? { error: frame.error } : {})
+                    ...(frame?.error ? { error: frame.error } : {}),
+                    ...(context ? { context } : {})
                   })
                 }
               },

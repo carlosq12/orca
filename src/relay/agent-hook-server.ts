@@ -321,6 +321,7 @@ export class RelayAgentHookServer {
       providerPromptId: event.providerPromptId,
       compactTrigger: event.compactTrigger,
       toolUseId: event.toolUseId,
+      toolActivity: event.toolActivity,
       toolAgentId: event.toolAgentId,
       toolAgentType: event.toolAgentType,
       claudeRunningNonAgentTask: event.claudeRunningNonAgentTask,

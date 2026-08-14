@@ -13,6 +13,7 @@ import {
 } from '../ai-vault/session-scanner-values'
 import { claudeContentBlocks } from './transcript-record-blocks'
 import { claudeInterruptedMessageId } from './transcript-turn-markers'
+import { isKnownHarnessInjectedUserTurnText } from '../../shared/harness-injected-user-turns'
 
 export function decodeClaudeTranscriptLine(
   line: string,
@@ -44,6 +45,15 @@ export function decodeClaudeTranscriptLine(
   if (decodedBlocks.length === 0) {
     return null
   }
+  if (
+    role === 'assistant' &&
+    message?.model === '<synthetic>' &&
+    decodedBlocks.some(
+      (block) => block.type === 'text' && isKnownHarnessInjectedUserTurnText(block.text)
+    )
+  ) {
+    return null
+  }
   // Why: Claude structurally marks injected turns, but tool-result records are
   // genuine output and must remain visible even when the containing turn is meta.
   const isInjectedUserTurn =
@@ -61,7 +71,8 @@ export function decodeClaudeTranscriptLine(
     role: claudeMessageRole(role, blocks),
     blocks,
     timestamp,
-    source: 'transcript'
+    source: 'transcript',
+    ...(record.isApiErrorMessage === true ? { providerError: true } : {})
   }
 }
 

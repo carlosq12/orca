@@ -148,6 +148,23 @@ describe('AgentHookServer listener replay', () => {
     })
   })
 
+  it('reconciles a remote Codex SessionStart as an idle boundary', () => {
+    const server = new AgentHookServer()
+    server.ingestRemote(
+      {
+        paneKey: PANE,
+        hookEventName: 'SessionStart',
+        payload: { state: 'working', prompt: '', agentType: 'codex' }
+      },
+      'conn-1'
+    )
+
+    expect(server.getStatusSnapshot()[0]).toMatchObject({
+      state: 'done',
+      sessionBoundary: true
+    })
+  })
+
   it('does not carry a remote Codex roster across connection cleanup', () => {
     const server = new AgentHookServer()
     const child = (id: string) => ({
@@ -5136,7 +5153,7 @@ describe('Codex hook normalization', () => {
       buildBody({ hook_event_name: 'SessionStart' }),
       'production'
     )
-    expect(result?.payload.state).toBe('working')
+    expect(result?.payload).toMatchObject({ state: 'done', sessionBoundary: true })
     expect(result?.payload.lastAssistantMessage).toBeUndefined()
   })
 
@@ -5154,7 +5171,7 @@ describe('Codex hook normalization', () => {
       buildBody({ hook_event_name: 'SessionStart' }),
       'production'
     )
-    expect(result?.payload.state).toBe('working')
+    expect(result?.payload).toMatchObject({ state: 'done', sessionBoundary: true })
     expect(result?.payload.prompt).toBe('')
   })
 })
@@ -6832,6 +6849,60 @@ describe('Last-status persistence', () => {
       expect(file.entries[PANE].claudeRunningNonAgentTask).toBeUndefined()
       expect(readFileSync(lastStatusPath(), 'utf8')).not.toContain('claudeRunningNonAgentTask')
       expect(readFileSync(lastStatusPath(), 'utf8')).not.toContain('launch-bearer-must-not-persist')
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('keeps one pane status when a provider session moves to a new pane', async () => {
+    mkdirSync(join(userDataPath, 'agent-hooks'), { recursive: true })
+    const older = recentTs()
+    const newer = recentTs(1_000)
+    const persistedEntry = (paneKey: string, tabId: string, receivedAt: number) => ({
+      paneKey,
+      tabId,
+      worktreeId: 'wt-1',
+      connectionId: null,
+      providerSession: { key: 'session_id', id: 'shared-session' },
+      receivedAt,
+      stateStartedAt: receivedAt,
+      payload: { state: 'done', prompt: 'room turn', agentType: 'claude' }
+    })
+    writeFileSync(
+      lastStatusPath(),
+      JSON.stringify({
+        version: 2,
+        entries: {
+          [OLD_PANE]: persistedEntry(OLD_PANE, 'tab-old', older),
+          [FRESH_PANE]: persistedEntry(FRESH_PANE, 'tab-fresh', newer)
+        }
+      }),
+      'utf8'
+    )
+
+    const server = new AgentHookServer()
+    const cleared = vi.fn()
+    server.setPaneStatusClearListener(cleared)
+    await server.start({ env: 'production', userDataPath })
+    try {
+      expect(server.getStatusSnapshot().map((entry) => entry.paneKey)).toEqual([FRESH_PANE])
+
+      const response = await postHookEvent(
+        server,
+        buildBody({
+          hook_event_name: 'Stop',
+          session_id: 'shared-session',
+          prompt: 'room turn'
+        })
+      )
+
+      expect(response.status).toBe(204)
+      expect(server.getStatusSnapshot().map((entry) => entry.paneKey)).toEqual([PANE])
+      expect(cleared).toHaveBeenCalledWith({ paneKey: FRESH_PANE })
+      server.flushStatusPersistSync()
+      expect(Object.keys(JSON.parse(readFileSync(lastStatusPath(), 'utf8')).entries)).toEqual([
+        PANE
+      ])
     } finally {
       server.stop()
     }
@@ -9077,6 +9148,20 @@ describe('AgentHookServer ingestTerminalStatus', () => {
         expect.objectContaining({
           paneKey: PANE,
           receivedAt: 1_000,
+          stateStartedAt: 1_000,
+          state: 'working',
+          prompt: 'same turn'
+        })
+      ])
+
+      vi.setSystemTime(1_500)
+      server.ingestTerminalStatus(event, { force: true })
+
+      expect(listener).toHaveBeenCalledTimes(2)
+      expect(server.getStatusSnapshot()).toEqual([
+        expect.objectContaining({
+          paneKey: PANE,
+          receivedAt: 1_500,
           stateStartedAt: 1_000,
           state: 'working',
           prompt: 'same turn'

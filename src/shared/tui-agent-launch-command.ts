@@ -11,6 +11,7 @@ import {
   type AgentStartupShell
 } from './tui-agent-startup-shell'
 import type { TuiAgent } from './tui-agent'
+import { getAgentSessionOptionCatalog } from './agent-session-option-catalog'
 
 export type ResolvedAgentLaunchCommand =
   | {
@@ -20,6 +21,22 @@ export type ResolvedAgentLaunchCommand =
       appliedSessionOptions: Record<string, SessionOptionValue>
     }
   | { ok: false; error: string }
+
+export function sleepingAgentCommand(
+  agent: TuiAgent,
+  command: Pick<
+    Extract<ResolvedAgentLaunchCommand, { ok: true }>,
+    'command' | 'commandWithoutSessionOptions'
+  >
+): string {
+  return getAgentSessionOptionCatalog(agent)?.capturesOptionsInLaunchCommand
+    ? command.command
+    : command.commandWithoutSessionOptions
+}
+
+export function appliedSessionOptionProps(values: Record<string, SessionOptionValue>) {
+  return Object.keys(values).length > 0 ? { sessionOptions: { ...values } } : {}
+}
 
 export function resolveAgentLaunchCommand(args: {
   agent: TuiAgent

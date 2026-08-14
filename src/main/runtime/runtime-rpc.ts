@@ -185,6 +185,7 @@ const MOBILE_RPC_METHOD_ALLOWLIST = new Set([
   'accounts.unsubscribe',
   'aiVault.listSessions',
   'aiVault.resolveSessionTitles',
+  'aiVault.listSubagentSessions',
   'aiVault.prepareSessionResume',
   'browser.back',
   'browser.dialogAccept',
