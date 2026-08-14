@@ -14,6 +14,7 @@ import {
   type WorktreeDragGroup
 } from '../worktree-manual-order'
 import { buildWorkspaceKanbanSidebarDropUpdates } from '../workspace-kanban-sidebar-drop'
+import { useWorkspaceStatusProviderSync } from '../use-workspace-status-provider-sync'
 import type { SortBy } from '../smart-sort'
 import type { WorktreeStatusDropAtIndexArgs } from './virtualized-worktree-viewport-props'
 
@@ -43,6 +44,7 @@ export function useWorktreeStatusMutations(args: {
   const updateWorktreeMeta = useAppStore((s) => s.updateWorktreeMeta)
   const updateWorktreesMeta = useAppStore((s) => s.updateWorktreesMeta)
   const setSortBy = useAppStore((s) => s.setSortBy)
+  const syncWorkspaceStatusToProviders = useWorkspaceStatusProviderSync()
   const setWorktreesPinnedAndReveal = useAppStore((s) => s.setWorktreesPinnedAndReveal)
 
   const moveWorktreeToStatus = useCallback(
@@ -184,8 +186,23 @@ export function useWorktreeStatusMutations(args: {
       }
       useAppStore.getState().recordFeatureInteraction('workspace-board-actions')
       void updateWorktreesMeta(result.updates)
+      // Manual-order-only entries carry no status change, so only the ones that
+      // actually moved lane are worth pushing to the task providers.
+      const movedIds = [...result.updates]
+        .filter(([, update]) => update.workspaceStatus !== undefined)
+        .map(([worktreeId]) => worktreeId)
+      if (movedIds.length > 0) {
+        syncWorkspaceStatusToProviders(movedIds, dropArgs.status)
+      }
     },
-    [setSortBy, sortBy, updateWorktreesMeta, worktreeMap, workspaceStatuses]
+    [
+      setSortBy,
+      sortBy,
+      syncWorkspaceStatusToProviders,
+      updateWorktreesMeta,
+      worktreeMap,
+      workspaceStatuses
+    ]
   )
 
   return {
