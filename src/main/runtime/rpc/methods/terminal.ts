@@ -1696,9 +1696,13 @@ export const TERMINAL_METHODS: RpcAnyMethod[] = [
         }
         return true
       }
-      const sendStreamError = (streamId: number, message: string): void => {
+      const sendStreamError = (
+        streamId: number,
+        message: string,
+        diagnostics?: Record<string, number>
+      ): void => {
         sendFrame(streamId, TerminalStreamOpcode.Error, encodeTerminalStreamText(message))
-        emit({ type: 'error', streamId, message })
+        emit({ type: 'error', streamId, message, ...diagnostics })
       }
       const notifyStreamWriteUnavailable = (
         stream: TerminalMultiplexStream,
@@ -2425,7 +2429,11 @@ export const TERMINAL_METHODS: RpcAnyMethod[] = [
             pendingPtyWaitControllers.size >=
             TERMINAL_MULTIPLEX_MAX_PENDING_PTY_WAITS_PER_CONNECTION
           ) {
-            sendStreamError(request.streamId, TERMINAL_MULTIPLEX_STREAM_LIMIT_ERROR)
+            sendStreamError(request.streamId, TERMINAL_MULTIPLEX_STREAM_LIMIT_ERROR, {
+              active_stream_count: streams.size,
+              pending_pty_wait_count: pendingPtyWaitControllers.size,
+              max_stream_count: TERMINAL_MULTIPLEX_MAX_PENDING_PTY_WAITS_PER_CONNECTION
+            })
             emit({ type: 'end', streamId: request.streamId })
             return
           }
@@ -2480,7 +2488,11 @@ export const TERMINAL_METHODS: RpcAnyMethod[] = [
         // Why: a competing subscribe may own this streamId after the PTY await; detach it so an orphaned view subscriber can't silence the model responder (terminal-query-authority.md).
         detachStream(request.streamId, false)
         if (streams.size >= TERMINAL_MULTIPLEX_MAX_ACTIVE_STREAMS_PER_CONNECTION) {
-          sendStreamError(request.streamId, TERMINAL_MULTIPLEX_STREAM_LIMIT_ERROR)
+          sendStreamError(request.streamId, TERMINAL_MULTIPLEX_STREAM_LIMIT_ERROR, {
+            active_stream_count: streams.size,
+            pending_pty_wait_count: pendingPtyWaitControllers.size,
+            max_stream_count: TERMINAL_MULTIPLEX_MAX_ACTIVE_STREAMS_PER_CONNECTION
+          })
           emit({ type: 'end', streamId: request.streamId })
           return
         }
