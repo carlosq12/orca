@@ -681,6 +681,12 @@ import { pickPreferredGitRemote } from '../../shared/preferred-git-remote'
 import { getWorkItemDetails, getPRFileContents } from '../github/work-item-details'
 import { getRateLimit } from '../github/rate-limit'
 import {
+  listGhAccountBindingInventory,
+  validateGhAccountBinding
+} from '../github/gh-account-binding-inventory'
+import { githubHostFromIdentityKey } from '../../shared/github/repository-identity-key'
+import type { GhAccountBinding } from '../../shared/github/account-binding'
+import {
   closeMR as closeGitLabMR,
   createIssue as createGitLabIssue,
   diagnoseAuth as diagnoseGitLabAuthClient,
@@ -730,11 +736,13 @@ import {
 } from '../source-control/hosted-review-creation'
 import { createStackedHostedReview as createStackedHostedReviewFromRepo } from '../source-control/stacked-hosted-review-creation'
 import {
+  getLocalProjectGhExecOptions,
   getLocalProjectGitExecOptions,
   getLocalProjectWorktreeGitOptions,
   getLocalProjectWorktreeGitOptionsForRuntime,
   resolveLocalProjectRuntimeForRepo,
-  resolveLocalProjectRuntimesForRepos
+  resolveLocalProjectRuntimesForRepos,
+  type LocalProjectGhExecOptions
 } from '../project-runtime-git-options'
 import { resolveLocalProjectRuntimeForWorktreeId } from '../local-project-runtime-resolution'
 import type { ProjectExecutionRuntimeResolution } from '../../shared/project-execution-runtime'
@@ -19527,6 +19535,7 @@ export class OrcaRuntimeService {
       externalWorktreeVisibility?: Repo['externalWorktreeVisibility'] | null
       sourceControlAi?: Repo['sourceControlAi'] | null
       externalWorktreeDiscoverySuppressedAt?: Repo['externalWorktreeDiscoverySuppressedAt'] | null
+      ghAccount?: GhAccountBinding | null
     }
   ): Promise<Repo> {
     if (!this.store) {
@@ -19536,6 +19545,10 @@ export class OrcaRuntimeService {
     const sanitizedUpdates = omitUndefinedProperties(updates)
     if ('worktreeBasePath' in updates && updates.worktreeBasePath === undefined) {
       sanitizedUpdates.worktreeBasePath = undefined
+    }
+    // Why: only `null` clears; present-but-undefined is a malformed strip (do not unbind).
+    if ('ghAccount' in updates && updates.ghAccount === null) {
+      sanitizedUpdates.ghAccount = null
     }
     if ('externalWorktreeVisibility' in updates && updates.externalWorktreeVisibility === null) {
       sanitizedUpdates.externalWorktreeVisibility = undefined
@@ -19780,15 +19793,15 @@ export class OrcaRuntimeService {
 
   private getHostedReviewExecutionOptions(
     repo: Repo
-  ): { localGitExecOptions: { wslDistro?: string } } | undefined {
+  ): { localGitExecOptions: LocalProjectGhExecOptions } | undefined {
     const localGitOptions = this.getLocalGitExecutionOptionArgs(repo)[0] ?? {}
     return Object.keys(localGitOptions).length > 0
       ? { localGitExecOptions: localGitOptions }
       : undefined
   }
 
-  private getLocalGitExecutionOptionArgs(repo: Repo): [] | [{ wslDistro?: string }] {
-    const localGitOptions = getLocalProjectWorktreeGitOptions(this.requireStore(), repo)
+  private getLocalGitExecutionOptionArgs(repo: Repo): [] | [LocalProjectGhExecOptions] {
+    const localGitOptions = getLocalProjectGhExecOptions(this.requireStore(), repo)
     return Object.keys(localGitOptions).length > 0 ? [localGitOptions] : []
   }
 
@@ -19998,6 +20011,31 @@ export class OrcaRuntimeService {
     force?: boolean
   }): Promise<Awaited<ReturnType<typeof getRateLimit>>> {
     return getRateLimit(options)
+  }
+
+  async listGitHubBindableAccounts(
+    repoSelector: string,
+    options?: { refreshCapability?: boolean }
+  ): Promise<Awaited<ReturnType<typeof listGhAccountBindingInventory>>> {
+    const repo = await this.resolveRepoSelector(repoSelector)
+    const requiredHost = githubHostFromIdentityKey(repo.gitRemoteIdentity?.canonicalKey)
+    return listGhAccountBindingInventory(this.getLocalGitExecutionOptionArgs(repo)[0] ?? {}, {
+      refreshCapability: options?.refreshCapability === true,
+      ...(requiredHost ? { requiredHost } : {})
+    })
+  }
+
+  async validateGitHubAccountBinding(
+    repoSelector: string,
+    binding: { host: string; user: string }
+  ): Promise<Awaited<ReturnType<typeof validateGhAccountBinding>>> {
+    const repo = await this.resolveRepoSelector(repoSelector)
+    const requiredHost = githubHostFromIdentityKey(repo.gitRemoteIdentity?.canonicalKey)
+    return validateGhAccountBinding(
+      binding,
+      this.getLocalGitExecutionOptionArgs(repo)[0] ?? {},
+      requiredHost ? { requiredHost } : {}
+    )
   }
 
   async getRepoPRForBranch(

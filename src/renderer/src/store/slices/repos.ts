@@ -46,6 +46,8 @@ import {
 import { isGitRepoKind } from '../../../../shared/repo-kind'
 import { sanitizeRepoIcon } from '../../../../shared/repo-icon'
 import { normalizeRepoBadgeColor } from '../../../../shared/repo-badge-color'
+import { normalizeGhAccountBinding } from '../../../../shared/github/account-binding'
+import type { GhAccountBinding } from '../../../../shared/github/account-binding'
 import { applyManualRepoOrder, getManualRepoOrder } from '../../../../shared/manual-repo-order'
 import { getProjectGroupSubtreeIds } from '../../../../shared/project-groups'
 import { isPathInsideOrEqual } from '../../../../shared/cross-platform-path'
@@ -152,6 +154,7 @@ export type RepoUpdate = Partial<
   agentWorktreeVisibility?: Repo['agentWorktreeVisibility'] | null
   sourceControlAi?: Repo['sourceControlAi'] | null
   externalWorktreeDiscoverySuppressedAt?: Repo['externalWorktreeDiscoverySuppressedAt'] | null
+  ghAccount?: GhAccountBinding | null
 }
 
 type ProjectUpdate = ProjectUpdateArgs['updates']
@@ -284,6 +287,18 @@ function sanitizeRepoUpdate(updates: RepoUpdate): RepoUpdate {
     sanitized.forkSyncMode !== 'off'
   ) {
     delete sanitized.forkSyncMode
+  }
+  if ('ghAccount' in sanitized) {
+    if (sanitized.ghAccount === null || sanitized.ghAccount === undefined) {
+      sanitized.ghAccount = null
+    } else {
+      const normalized = normalizeGhAccountBinding(sanitized.ghAccount)
+      if (!normalized) {
+        delete sanitized.ghAccount
+      } else {
+        sanitized.ghAccount = normalized
+      }
+    }
   }
   if ('customWorktreeVisibilitySources' in sanitized) {
     const sources = normalizeCustomWorktreeVisibilitySources(
@@ -3889,6 +3904,7 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
             const {
               sourceControlAi,
               externalWorktreeDiscoverySuppressedAt,
+              ghAccount,
               externalWorktreeVisibility,
               agentWorktreeVisibility,
               ...updatesWithoutClearSentinels
@@ -3923,6 +3939,12 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
               mergedRepo = repoWithoutSuppression
             } else if (externalWorktreeDiscoverySuppressedAt !== undefined) {
               mergedRepo = { ...mergedRepo, externalWorktreeDiscoverySuppressedAt }
+            }
+            if (ghAccount === null) {
+              const { ghAccount: _ghAccount, ...repoWithoutGhAccount } = mergedRepo
+              mergedRepo = repoWithoutGhAccount
+            } else if (ghAccount !== undefined) {
+              mergedRepo = { ...mergedRepo, ghAccount }
             }
             return mergedRepo
           })
