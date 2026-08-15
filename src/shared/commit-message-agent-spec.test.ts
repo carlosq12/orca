@@ -78,6 +78,7 @@ describe('COMMIT_MESSAGE_AGENT_SPECS', () => {
     const spec = COMMIT_MESSAGE_AGENT_SPECS.kimi!
     const model = spec.models.find((candidate) => candidate.id === 'kimi-code/kimi-for-coding')
 
+    expect(model).toBeDefined()
     expect(model?.thinkingLevels).toBeUndefined()
     expect(model?.defaultThinkingLevel).toBeUndefined()
     for (const thinkingLevel of ['on', 'off']) {
