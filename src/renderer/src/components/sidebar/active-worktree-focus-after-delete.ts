@@ -1,6 +1,7 @@
 import { useAppStore } from '@/store'
 import { getRepoMapFromState, getWorktreeMapFromState } from '@/store/selectors'
 import { activateAndRevealWorktree } from '@/lib/worktree-activation'
+import { getWorktreeIdsWithLiveAgent, isInactiveWorkspace } from '@/lib/worktree-activity-state'
 import { isRuntimeOwnedSshTargetId, parseExecutionHostId } from '../../../../shared/execution-host'
 import type { Repo, Worktree } from '../../../../shared/types'
 
@@ -36,6 +37,12 @@ function isHostedOnRuntimeOwnedSshTarget(
 // so a delete behaves like closing a tab — prefer another non-base/primary
 // workspace of the same project (most-recently-visited first), and fall back to
 // the project's base/primary workspace when no other workspace remains.
+//
+// Only already-awake siblings qualify: activating a slept workspace respawns its
+// PTYs and resumes its agent sessions, so an unattended delete would otherwise
+// revive a session the user deliberately put to sleep. When every survivor is
+// asleep the selection stays empty, exactly as it does after sleeping the
+// focused workspace. #10205
 function pickNextWorktreeIdAfterDelete(
   state: AppStoreState,
   repoId: string,
@@ -43,12 +50,24 @@ function pickNextWorktreeIdAfterDelete(
 ): string | null {
   const deleteState = state.deleteStateByWorktreeId
   const repoById = getRepoMapFromState(state)
+  const worktreeIdsWithLiveAgent = getWorktreeIdsWithLiveAgent(
+    state.agentStatusByPaneKey,
+    state.tabsByWorktree,
+    Date.now()
+  )
   const siblings = (state.worktreesByRepo[repoId] ?? []).filter(
     (worktree) =>
       worktree.id !== deletedWorktreeId &&
       !deleteState[worktree.id]?.isDeleting &&
       // Skip siblings hosted on the now-destroyed runtime-owned SSH target (see helper).
-      !isHostedOnRuntimeOwnedSshTarget(worktree, repoById)
+      !isHostedOnRuntimeOwnedSshTarget(worktree, repoById) &&
+      !isInactiveWorkspace(
+        worktree.id,
+        state.tabsByWorktree,
+        state.ptyIdsByTabId,
+        state.browserTabsByWorktree,
+        worktreeIdsWithLiveAgent
+      )
   )
   const others = siblings.filter((worktree) => !worktree.isMainWorktree)
   if (others.length > 0) {
