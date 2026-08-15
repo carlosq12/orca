@@ -1,5 +1,8 @@
+import type { GhAccountBinding } from '../../shared/github/account-binding'
+
 export type HostedReviewLocalGitOptions = {
   wslDistro?: string
+  ghAccount?: GhAccountBinding
 }
 
 export type HostedReviewExecutionOptions = {
@@ -14,7 +17,11 @@ export function getHostedReviewLocalGitOptions(
   options: HostedReviewExecutionOptions = {}
 ): HostedReviewLocalGitOptions {
   const wslDistro = options.localGitExecOptions?.wslDistro
-  return wslDistro ? { wslDistro } : {}
+  const ghAccount = options.localGitExecOptions?.ghAccount
+  return {
+    ...(wslDistro ? { wslDistro } : {}),
+    ...(ghAccount ? { ghAccount } : {})
+  }
 }
 
 export function hasHostedReviewLocalGitOptions(

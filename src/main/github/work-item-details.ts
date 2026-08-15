@@ -750,8 +750,8 @@ async function getIssueBodyAndComments(
       return { body: issue.body ?? '', comments, assignees, timelineItems }
     }
     if (connectionId) {
-      // Why: connection-backed gh has no cwd. A bare issue lookup could honor
-      // process GH_REPO/GH_HOST and return an unrelated repository's issue.
+      // Why: connection-backed gh must not fall through to ambient
+      // GH_REPO/GH_HOST — that would return an unrelated repository's issue.
       return { body: '', comments: [], assignees: [], timelineItems: [] }
     }
     // Fallback: non-GitHub remote

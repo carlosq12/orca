@@ -43,6 +43,15 @@ const RateLimit = z.object({
   force: z.boolean().optional()
 })
 
+const BindableAccounts = RepoSelector.extend({
+  refreshCapability: z.boolean().optional()
+})
+
+const ValidateAccountBinding = RepoSelector.extend({
+  host: requiredString('Missing host'),
+  user: requiredString('Missing user')
+})
+
 const SlugRepo = z.object({
   owner: requiredString('Missing owner'),
   repo: requiredString('Missing repo'),
@@ -350,6 +359,23 @@ export const GITHUB_METHODS: RpcMethod[] = [
     name: 'github.rateLimit',
     params: RateLimit,
     handler: async (params, { runtime }) => runtime.getGitHubRateLimit(params)
+  }),
+  defineMethod({
+    name: 'github.listBindableAccounts',
+    params: BindableAccounts,
+    handler: async (params, { runtime }) =>
+      runtime.listGitHubBindableAccounts(params.repo, {
+        refreshCapability: params.refreshCapability
+      })
+  }),
+  defineMethod({
+    name: 'github.validateAccountBinding',
+    params: ValidateAccountBinding,
+    handler: async (params, { runtime }) =>
+      runtime.validateGitHubAccountBinding(params.repo, {
+        host: params.host,
+        user: params.user
+      })
   }),
   defineMethod({
     name: 'github.listWorkItems',

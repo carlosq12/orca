@@ -934,8 +934,7 @@ async function fetchIssueWorkItem(
   }
 
   if (connectionId) {
-    // Why: SSH-backed gh has no repository cwd. A bare lookup could honor the
-    // local process GH_REPO/GH_HOST and return an unrelated repository item.
+    // Why: SSH-backed gh must not fall through to ambient GH_REPO/GH_HOST.
     return null
   }
 
@@ -1040,8 +1039,8 @@ async function fetchPullRequestWorkItem(
   }
 
   if (connectionId) {
-    // Why: connection-backed gh cannot infer a repository from cwd. Refuse a
-    // bare call so process-level GH_REPO/GH_HOST cannot redirect the lookup.
+    // Why: connection-backed gh cannot infer a repository from cwd.
+    // Refuse a bare call so ambient GH_REPO/GH_HOST cannot redirect the lookup.
     return null
   }
 
@@ -1862,7 +1861,8 @@ async function findOpenPRByHeadBase(args: {
   connectionId?: string | null
   options?: HostedReviewExecutionOptions
 }): Promise<{ number: number; url: string } | null> {
-  const context = githubRepoContext(args.repoPath, args.connectionId)
+  const localGitOptions = getHostedReviewLocalGitOptions(args.options)
+  const context = githubRepoContext(args.repoPath, args.connectionId, localGitOptions)
   const { stdout } = await ghExecFileAsync(
     [
       'pr',
@@ -1882,7 +1882,7 @@ async function findOpenPRByHeadBase(args: {
     ],
     {
       ...ghRepoExecOptions(context),
-      ...(args.connectionId ? {} : getHostedReviewLocalGitOptions(args.options)),
+      ...(args.connectionId ? {} : localGitOptions),
       ...githubHostExecOptions(args.repo)
     }
   )
@@ -2004,10 +2004,11 @@ export async function createGitHubPullRequest(
       createArgs.push('--draft')
     }
     try {
-      const context = githubRepoContext(repoPath, connectionId)
+      const localGitOptions = getHostedReviewLocalGitOptions(options)
+      const context = githubRepoContext(repoPath, connectionId, localGitOptions)
       const { stdout } = await ghExecFileAsync(createArgs, {
         ...ghRepoExecOptions(context),
-        ...(connectionId ? {} : getHostedReviewLocalGitOptions(options)),
+        ...(connectionId ? {} : localGitOptions),
         ...githubHostExecOptions(ownerRepo),
         timeout: 60_000,
         idempotent: false

@@ -161,7 +161,11 @@ import type {
 import type { WorkspaceSpaceScanProgress } from '../shared/workspace-space-types'
 import type { WorkspaceCleanupScanProgress } from '../shared/workspace-cleanup'
 import type { WorkspacePortAdvertisedUrlChangedEvent } from '../shared/workspace-ports'
-import type { GhAuthDiagnostic } from '../shared/github/auth-types'
+import type {
+  GhAccountBindingInventory,
+  GhAccountBindingValidationResult,
+  GhAuthDiagnostic
+} from '../shared/github/auth-types'
 import type { TaskSourceContext } from '../shared/task-source-context'
 import type {
   AddIssueCommentBySlugArgs,
@@ -1673,6 +1677,20 @@ const api = {
 
     diagnoseAuth: (args?: { host?: string }): Promise<GhAuthDiagnostic> =>
       ipcRenderer.invoke('gh:diagnoseAuth', args),
+
+    listBindableAccounts: (args: {
+      repoPath: string
+      repoId?: string
+      refreshCapability?: boolean
+    }): Promise<GhAccountBindingInventory> => ipcRenderer.invoke('gh:listBindableAccounts', args),
+
+    validateAccountBinding: (args: {
+      repoPath: string
+      repoId?: string
+      host: string
+      user: string
+    }): Promise<GhAccountBindingValidationResult> =>
+      ipcRenderer.invoke('gh:validateAccountBinding', args),
 
     // ── ProjectV2 (GitHub Projects) ───────────────────────────────────
     listAccessibleProjects: (

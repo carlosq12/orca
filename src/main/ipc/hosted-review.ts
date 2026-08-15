@@ -17,7 +17,10 @@ import { createStackedHostedReview } from '../source-control/stacked-hosted-revi
 import { getHostedReviewForBranch } from '../source-control/hosted-review'
 import { resolveRegisteredWorktreePath } from './filesystem-auth'
 import { listRepoWorktrees } from '../repo-worktrees'
-import { getLocalProjectWorktreeGitOptions } from '../project-runtime-git-options'
+import {
+  getLocalProjectGhExecOptions,
+  getLocalProjectWorktreeGitOptions
+} from '../project-runtime-git-options'
 import { getWorktreeSharedLinkPaths } from '../git/worktree-shared-directories'
 
 function assertRegisteredRepo(repoPath: string, store: Store, repoId?: string): Repo {
@@ -81,7 +84,7 @@ function normalizeRemoteHostedReviewPath(remotePath: string): string {
 export function registerHostedReviewHandlers(store: Store, stats: StatsCollector): void {
   ipcMain.handle('hostedReview:forBranch', async (_event, args: HostedReviewForBranchArgs) => {
     const repo = assertRegisteredRepo(args.repoPath, store, args.repoId)
-    const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
+    const localGitOptions = getLocalProjectGhExecOptions(store, repo)
     const review = await getHostedReviewForBranch({
       repoPath: repo.path,
       connectionId: repo.connectionId,
@@ -112,7 +115,7 @@ export function registerHostedReviewHandlers(store: Store, stats: StatsCollector
     async (_event, args: HostedReviewCreationEligibilityArgs) => {
       const repo = assertRegisteredRepo(args.repoPath, store, args.repoId)
       const worktreePath = await resolveHostedReviewWorktreePath(repo, store, args.worktreePath)
-      const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
+      const localGitOptions = getLocalProjectGhExecOptions(store, repo)
       return getHostedReviewCreationEligibility({
         ...args,
         repoPath: worktreePath,
@@ -125,7 +128,7 @@ export function registerHostedReviewHandlers(store: Store, stats: StatsCollector
   ipcMain.handle('hostedReview:create', async (_event, args: CreateHostedReviewArgs) => {
     const repo = assertRegisteredRepo(args.repoPath, store, args.repoId)
     const worktreePath = await resolveHostedReviewWorktreePath(repo, store, args.worktreePath)
-    const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
+    const localGitOptions = getLocalProjectGhExecOptions(store, repo)
     // Why: the dirty preflight must not count Orca's own shared symlinks as user work (issue #10451).
     // Remote creation never materializes them, and `repo.path` is a path on the
     // remote host — reading it locally would resolve an unrelated `orca.yaml`.
@@ -168,7 +171,7 @@ export function registerHostedReviewHandlers(store: Store, stats: StatsCollector
     async (_event, args: CreateStackedHostedReviewArgs) => {
       const repo = assertRegisteredRepo(args.repoPath, store, args.repoId)
       const worktreePath = await resolveHostedReviewWorktreePath(repo, store, args.worktreePath)
-      const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
+      const localGitOptions = getLocalProjectGhExecOptions(store, repo)
       const sharedLinkPaths = repo.connectionId ? [] : getWorktreeSharedLinkPaths(repo)
       const executionOptions = {
         ...(Object.keys(localGitOptions).length > 0

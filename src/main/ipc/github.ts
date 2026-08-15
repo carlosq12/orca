@@ -19,6 +19,7 @@ import type {
 } from '../../shared/issue-mutation-types'
 import type { Repo } from '../../shared/repo-types'
 import { getRepoExecutionHostId } from '../../shared/execution-host'
+import { githubHostFromIdentityKey } from '../../shared/github/repository-identity-key'
 import type { TaskSourceContext } from '../../shared/task-source-context'
 import type { Store } from '../persistence'
 import type { StatsCollector } from '../stats/collector'
@@ -68,10 +69,17 @@ import { getWorkItemDetails, getPRFileContents } from '../github/work-item-detai
 import { getRateLimit } from '../github/rate-limit'
 import { diagnoseGhAuth } from '../github/auth-diagnose'
 import {
+  listGhAccountBindingInventory,
+  validateGhAccountBinding
+} from '../github/gh-account-binding-inventory'
+import {
   notePRRefreshValidationDenial,
   type PRRefreshValidationDenialReason
 } from '../github/pr-refresh-validation-backoff'
-import { getLocalProjectWorktreeGitOptions } from '../project-runtime-git-options'
+import {
+  getLocalProjectGhExecOptions,
+  type LocalProjectGhExecOptions
+} from '../project-runtime-git-options'
 import { dispatchWorkItem, type WorkItemArgs } from './github-work-item-args'
 import {
   getProjectViewTable,
@@ -191,8 +199,8 @@ function repoConnectionId(repo: Repo): string | null {
   return repo.connectionId ?? null
 }
 
-function localGitOptionArgs(store: Store, repo: Repo): [] | [{ wslDistro?: string }] {
-  const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
+function localGitOptionArgs(store: Store, repo: Repo): [] | [LocalProjectGhExecOptions] {
+  const localGitOptions = getLocalProjectGhExecOptions(store, repo)
   return Object.keys(localGitOptions).length > 0 ? [localGitOptions] : []
 }
 
@@ -276,8 +284,11 @@ export function registerGitHubHandlers(store: Store, stats: StatsCollector): voi
     ) => {
       const repo = assertRegisteredRepo(args, store)
       const localGitOptions = localGitOptionArgs(store, repo)[0]
-      const hostedReviewOptionArgs: [] | [{ localGitExecOptions: { wslDistro?: string } }] =
-        localGitOptions ? [{ localGitExecOptions: localGitOptions }] : []
+      const hostedReviewOptionArgs:
+        | []
+        | [{ localGitExecOptions: NonNullable<typeof localGitOptions> }] = localGitOptions
+        ? [{ localGitExecOptions: localGitOptions }]
+        : []
       const currentHeadOid =
         typeof args.currentHeadOid === 'string' && args.currentHeadOid.trim().length > 0
           ? args.currentHeadOid.trim()
@@ -1230,6 +1241,31 @@ export function registerGitHubHandlers(store: Store, stats: StatsCollector): voi
 
   ipcMain.handle('gh:diagnoseAuth', (_event, args?: { host?: string }) =>
     diagnoseGhAuth(args?.host)
+  )
+
+  ipcMain.handle(
+    'gh:listBindableAccounts',
+    (_event, args: { repoPath: string; repoId?: string; refreshCapability?: boolean }) => {
+      const repo = assertRegisteredRepo(args, store)
+      const requiredHost = githubHostFromIdentityKey(repo.gitRemoteIdentity?.canonicalKey)
+      return listGhAccountBindingInventory(localGitOptionArgs(store, repo)[0] ?? {}, {
+        refreshCapability: args.refreshCapability === true,
+        ...(requiredHost ? { requiredHost } : {})
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'gh:validateAccountBinding',
+    (_event, args: { repoPath: string; repoId?: string; host: string; user: string }) => {
+      const repo = assertRegisteredRepo(args, store)
+      const requiredHost = githubHostFromIdentityKey(repo.gitRemoteIdentity?.canonicalKey)
+      return validateGhAccountBinding(
+        { host: args.host, user: args.user },
+        localGitOptionArgs(store, repo)[0] ?? {},
+        requiredHost ? { requiredHost } : {}
+      )
+    }
   )
 
   // ── GitHub ProjectV2 view handlers ─────────────────────────────────

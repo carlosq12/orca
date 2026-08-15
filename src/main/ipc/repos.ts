@@ -31,6 +31,8 @@ import { isFolderRepo } from '../../shared/repo-kind'
 import { DEFAULT_REPO_BADGE_COLOR } from '../../shared/constants'
 import { normalizeRepoBadgeColor } from '../../shared/repo-badge-color'
 import { sanitizeRepoIcon } from '../../shared/repo-icon'
+import { normalizeGhAccountBinding } from '../../shared/github/account-binding'
+import type { GhAccountBinding } from '../../shared/github/account-binding'
 import { normalizeRepoSourceControlAiOverrides } from '../../shared/source-control-ai'
 import {
   isRuntimePathAbsolute,
@@ -2138,6 +2140,7 @@ export function registerRepoHandlers(mainWindow: BrowserWindow, store: Store): v
           externalWorktreeDiscoverySuppressedAt?:
             | Repo['externalWorktreeDiscoverySuppressedAt']
             | null
+          ghAccount?: GhAccountBinding | null
         }
       }
     ) => {
@@ -2151,6 +2154,18 @@ export function registerRepoHandlers(mainWindow: BrowserWindow, store: Store): v
         updates.issueSourcePreference !== 'auto'
       ) {
         delete updates.issueSourcePreference
+      }
+      if ('ghAccount' in updates) {
+        if (updates.ghAccount === null || updates.ghAccount === undefined) {
+          updates.ghAccount = null
+        } else {
+          const normalized = normalizeGhAccountBinding(updates.ghAccount)
+          if (!normalized) {
+            delete updates.ghAccount
+          } else {
+            updates.ghAccount = normalized
+          }
+        }
       }
       if (
         'forkSyncMode' in updates &&

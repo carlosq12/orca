@@ -233,6 +233,9 @@ import {
 } from '../shared/external-worktree-visibility'
 import { sanitizeRepoIcon } from '../shared/repo-icon'
 import { normalizeRepoBadgeColor } from '../shared/repo-badge-color'
+import { normalizeGhAccountBinding } from '../shared/github/account-binding'
+import type { GhAccountBinding } from '../shared/github/account-binding'
+import { invalidateGhAccountTokenCache } from './github/gh-account-token'
 import {
   clearMissingProjectGroupMemberships,
   createProjectGroup,
@@ -1494,7 +1497,9 @@ function sanitizeRepoUpdatesForPersistence<
       | 'customWorktreeVisibilitySources'
       | 'worktreeVisibilitySourcePreferences'
     >
-  >
+  > & {
+    ghAccount?: GhAccountBinding | null
+  }
 >(updates: T): T {
   const sanitized = { ...updates }
   if ('badgeColor' in sanitized) {
@@ -1551,6 +1556,18 @@ function sanitizeRepoUpdatesForPersistence<
       delete sanitized.forkSyncMode
     } else {
       sanitized.forkSyncMode = forkSyncMode
+    }
+  }
+  if ('ghAccount' in sanitized) {
+    if (sanitized.ghAccount === null || sanitized.ghAccount === undefined) {
+      // Clear sentinel preserved for updateRepo; do not normalize away.
+    } else {
+      const ghAccount = normalizeGhAccountBinding(sanitized.ghAccount)
+      if (!ghAccount) {
+        delete sanitized.ghAccount
+      } else {
+        sanitized.ghAccount = ghAccount
+      }
     }
   }
   if ('customWorktreeVisibilitySources' in sanitized) {
@@ -5034,6 +5051,7 @@ export class Store {
       agentWorktreeVisibility?: Repo['agentWorktreeVisibility'] | null
       sourceControlAi?: Repo['sourceControlAi'] | null
       externalWorktreeDiscoverySuppressedAt?: Repo['externalWorktreeDiscoverySuppressedAt'] | null
+      ghAccount?: GhAccountBinding | null
     },
     hostId?: ExecutionHostId
   ): Repo | null {
@@ -5044,6 +5062,7 @@ export class Store {
     if (!repo) {
       return null
     }
+    const previousGhAccount = repo.ghAccount
     const sanitizedUpdates = sanitizeRepoUpdatesForPersistence(updates)
     if (
       'agentWorktreeVisibility' in sanitizedUpdates &&
@@ -5088,6 +5107,13 @@ export class Store {
     ) {
       delete repo.issueSourcePreference
       delete sanitizedUpdates.issueSourcePreference
+    }
+    if (
+      'ghAccount' in sanitizedUpdates &&
+      (sanitizedUpdates.ghAccount === undefined || sanitizedUpdates.ghAccount === null)
+    ) {
+      delete repo.ghAccount
+      delete sanitizedUpdates.ghAccount
     }
     if ('worktreeBasePath' in sanitizedUpdates && sanitizedUpdates.worktreeBasePath === undefined) {
       delete repo.worktreeBasePath
@@ -5138,6 +5164,17 @@ export class Store {
         delete sanitizedUpdates.sourceControlAi
       } else {
         sanitizedUpdates.sourceControlAi = normalizedSourceControlAi
+      }
+    }
+    if ('ghAccount' in updates || 'ghAccount' in sanitizedUpdates) {
+      // Why: capture before clear — repo.ghAccount is deleted above on unbind.
+      invalidateGhAccountTokenCache(previousGhAccount)
+      if (
+        sanitizedUpdates.ghAccount &&
+        sanitizedUpdates.ghAccount !== null &&
+        typeof sanitizedUpdates.ghAccount === 'object'
+      ) {
+        invalidateGhAccountTokenCache(sanitizedUpdates.ghAccount)
       }
     }
     Object.assign(repo, sanitizedUpdates)
@@ -5240,6 +5277,7 @@ export class Store {
       sourceControlAi: rawSourceControlAi,
       projectHostSetupMethod: rawProjectHostSetupMethod,
       forkSyncMode: rawForkSyncMode,
+      ghAccount: rawGhAccount,
       customWorktreeVisibilitySources: rawCustomWorktreeVisibilitySources,
       worktreeVisibilitySourcePreferences: rawWorktreeVisibilitySourcePreferences,
       ...repoWithoutIcon
@@ -5250,6 +5288,7 @@ export class Store {
     const sourceControlAi = normalizeRepoSourceControlAiOverrides(rawSourceControlAi)
     const projectHostSetupMethod = sanitizeRepoProjectHostSetupMethod(rawProjectHostSetupMethod)
     const forkSyncMode = sanitizeForkSyncMode(rawForkSyncMode)
+    const ghAccount = normalizeGhAccountBinding(rawGhAccount)
     const customWorktreeVisibilitySources = normalizeCustomWorktreeVisibilitySources(
       rawCustomWorktreeVisibilitySources
     )
@@ -5269,6 +5308,7 @@ export class Store {
       ...(sourceControlAi !== undefined ? { sourceControlAi } : {}),
       ...(projectHostSetupMethod !== undefined ? { projectHostSetupMethod } : {}),
       ...(forkSyncMode !== undefined ? { forkSyncMode } : {}),
+      ...(ghAccount ? { ghAccount } : {}),
       ...(customWorktreeVisibilitySources !== undefined ? { customWorktreeVisibilitySources } : {}),
       ...(worktreeVisibilitySourcePreferences !== undefined
         ? { worktreeVisibilitySourcePreferences }
