@@ -1,4 +1,4 @@
-import type { CheckStatus } from '../../shared/types'
+import type { CheckStatus } from '../../shared/github/pull-request-types'
 import { cancelUnreadResponseBody } from '../lib/unread-response-body'
 import type { BitbucketAuthStatus } from './client'
 import type { BitbucketPullRequestInfo } from './pull-request-mappers'
