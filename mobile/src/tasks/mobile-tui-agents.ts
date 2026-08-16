@@ -27,6 +27,9 @@ export const MOBILE_TUI_AGENT_AUTO_PICK_ORDER = [
   'crush',
   'aug',
   'autohand',
+  // Why: mirrors the desktop order, which keeps IBM Bob out of the head because the
+  // `bob` binary collides with the Neovim version manager.
+  'bob',
   'cline',
   'codebuff',
   'command-code',
@@ -49,6 +52,7 @@ export const MOBILE_TUI_AGENT_LABELS: Record<TuiAgent, string> = {
   codex: 'Codex',
   grok: 'Grok',
   copilot: 'GitHub Copilot',
+  bob: 'IBM Bob',
   opencode: 'OpenCode',
   'mimo-code': 'MiMo Code',
   ante: 'Ante',
@@ -85,6 +89,7 @@ export const MOBILE_TUI_AGENT_FAVICON_DOMAINS: Partial<Record<TuiAgent, string>>
   openclaude: 'openclaude.gitlawb.com',
   grok: 'x.ai',
   copilot: 'github.com',
+  bob: 'bob.ibm.com',
   opencode: 'opencode.ai',
   'mimo-code': 'mimo.xiaomi.com',
   ante: 'antigma.ai',
