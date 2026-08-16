@@ -22083,6 +22083,10 @@ export class OrcaRuntimeService {
         const terminal = await this.createTerminal(worktreeSelector, {
           ...(template.title ? { title: template.title } : {}),
           ...(command && defaultTabs.runCommands ? { command } : {}),
+          // Why: same trust gate as the command — runtime-owned worktrees suppress the
+          // renderer launch, so without this their committed env vanishes instead of
+          // reaching the tab (docs promise literal refs there, not a missing variable).
+          ...(template.env && defaultTabs.runCommands ? { env: template.env } : {}),
           ...surfacing
         })
         handles.push(terminal.handle)

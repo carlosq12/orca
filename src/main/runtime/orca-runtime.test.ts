@@ -49935,3 +49935,82 @@ describe('resolveWorktreeScanCacheTtlMs', () => {
     }
   })
 })
+
+describe('runtime-owned default tabs forward committed env (Codex final gate)', () => {
+  const makeRuntimeWithSpawn = () => {
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setPtyController({
+      livePtyIds: new Set<string>(),
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null,
+      hasPty: () => false,
+      listProcesses: async () => [],
+      spawn: async () => ({ ptyId: 'pty-1' })
+    } as never)
+    return runtime
+  }
+
+  const createDefaultTabs = async (
+    runtime: OrcaRuntimeService,
+    defaultTabs: unknown
+  ): Promise<ReturnType<typeof vi.spyOn>> => {
+    const createTerminal = vi.spyOn(runtime, 'createTerminal').mockResolvedValue({
+      handle: 'term-1',
+      tabId: 'tab-1',
+      paneKey: 'pane-1',
+      ptyId: 'pty-1',
+      worktreeId: TEST_WORKTREE_ID,
+      title: null,
+      surface: 'background'
+    } as never)
+    await (
+      runtime as unknown as {
+        createDefaultTabTerminals: (
+          selector: string,
+          worktreeId: string,
+          tabs: unknown
+        ) => Promise<string[]>
+      }
+    ).createDefaultTabTerminals(`id:${TEST_WORKTREE_ID}`, TEST_WORKTREE_ID, defaultTabs)
+    return createTerminal
+  }
+
+  it('passes committed env through when the shared commands are trusted', async () => {
+    const runtime = makeRuntimeWithSpawn()
+    const createTerminal = await createDefaultTabs(runtime, {
+      runCommands: true,
+      tabs: [{ title: 'Claude', command: 'claude', env: { ANTHROPIC_API_KEY: 'op://V/I/F' } }]
+    })
+
+    expect(createTerminal).toHaveBeenCalledWith(
+      `id:${TEST_WORKTREE_ID}`,
+      expect.objectContaining({ env: { ANTHROPIC_API_KEY: 'op://V/I/F' }, command: 'claude' })
+    )
+  })
+
+  it('withholds env when the setup decision skipped the shared commands', async () => {
+    const runtime = makeRuntimeWithSpawn()
+    const createTerminal = await createDefaultTabs(runtime, {
+      runCommands: false,
+      tabs: [{ title: 'Claude', command: 'claude', env: { ANTHROPIC_API_KEY: 'op://V/I/F' } }]
+    })
+
+    const opts = (createTerminal.mock.calls[0] as unknown[])[1] as Record<string, unknown>
+    expect(opts.env).toBeUndefined()
+    expect(opts.command).toBeUndefined()
+  })
+
+  it('forwards env for an env-only tab that carries no command', async () => {
+    const runtime = makeRuntimeWithSpawn()
+    const createTerminal = await createDefaultTabs(runtime, {
+      runCommands: true,
+      tabs: [{ title: 'Shell', env: { TOKEN: 'op://V/I/F' } }]
+    })
+
+    expect(createTerminal).toHaveBeenCalledWith(
+      `id:${TEST_WORKTREE_ID}`,
+      expect.objectContaining({ env: { TOKEN: 'op://V/I/F' } })
+    )
+  })
+})
