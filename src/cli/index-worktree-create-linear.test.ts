@@ -89,6 +89,7 @@ describe('orca cli worktree awareness', () => {
       name: 'feature',
       baseBranch: undefined,
       linkedIssue: undefined,
+      linkedPR: undefined,
       linkedLinearIssue: 'STA-335',
       linkedLinearIssueWorkspaceId: null,
       linkedLinearIssueOrganizationUrlKey: 'stably',
@@ -139,6 +140,7 @@ describe('orca cli worktree awareness', () => {
       name: 'feature',
       baseBranch: undefined,
       linkedIssue: undefined,
+      linkedPR: undefined,
       linkedLinearIssue: 'STA-335',
       linkedLinearIssueWorkspaceId: null,
       // Why: a bare identifier carries no org, and the two scoping fields
