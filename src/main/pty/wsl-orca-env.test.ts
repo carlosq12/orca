@@ -244,3 +244,15 @@ describe('addWorktreeSetupWslInteropEnv', () => {
     expect(env.WSLENV).toBe('ORCA_ROOT_PATH/u:ORCA_WORKTREE_PATH/p:ORCA_WORKSPACE_NAME/u')
   })
 })
+
+describe('op:// secret references cross into WSL (Codex review)', () => {
+  it('registers op:// bearing keys in WSLENV untranslated so op run resolves them in the guest', () => {
+    const env: Record<string, string> = {
+      ANTHROPIC_API_KEY: 'op://Private/Anthropic/api-key',
+      PLAIN: 'not-a-reference'
+    }
+    addOrcaWslInteropEnv(env)
+    expect(env.WSLENV?.split(':')).toContain('ANTHROPIC_API_KEY/u')
+    expect(env.WSLENV).not.toContain('PLAIN')
+  })
+})

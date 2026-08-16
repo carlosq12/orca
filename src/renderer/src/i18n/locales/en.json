@@ -6535,7 +6535,9 @@
           "3ba07f933b": "Connect issue trackers Orca can use to browse tasks and start workspaces with linked context.",
           "70e885705b": "Task providers",
           "1683acbac4": "Connect the source hosts Orca can use for pull requests, merge requests, checks, and review status.",
-          "298c65ecac": "Review providers"
+          "298c65ecac": "Review providers",
+          "secretsHeading": "Secrets",
+          "secretsDescription": "Source credentials for terminal tabs from a secrets manager instead of plaintext files."
         },
         "KagiSessionLinkForm": {
           "92f0b4e472": "Clear",
@@ -8829,7 +8831,9 @@
             "7166b9090c": "GitHub authentication via the gh CLI.",
             "f16e41cc72": "GitHub Integration",
             "760e2446e0": "Bitbucket Cloud authentication with a saved API token or environment variables.",
-            "af5ae87847": "access token"
+            "af5ae87847": "access token",
+            "onePasswordTitle": "1Password Integration",
+            "onePasswordDescription": "Resolve op:// secret references in tab environment variables via the 1Password CLI."
           }
         },
         "jira": {
@@ -10748,6 +10752,18 @@
         },
         "shortcutDefinitionCatalog": {
           "missionControlConflict": "Blocked by Mission Control. Remap here or change it in System Settings."
+        },
+        "one": {
+          "password": {
+            "integration": {
+              "card": {
+                "description": "Resolve op:// secret references in tab environment variables through the 1Password CLI (op) at launch. Requires the op CLI and its desktop-app integration.",
+                "statusOn": "Enabled",
+                "statusOff": "Disabled",
+                "toggleLabel": "Enable 1Password secret resolution"
+              }
+            }
+          }
         }
       },
       "right": {
