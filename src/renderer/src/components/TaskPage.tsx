@@ -127,11 +127,11 @@ import {
   getLinearStatePillStyle
 } from '@/components/linear-state-pill-style'
 import { parseTaskQuery, stripRepoQualifiers, withQualifier } from '../../../shared/task-query'
-import { githubProjectHost } from '../../../shared/github-project-identity'
+import { githubProjectHost } from '../../../shared/github/project-identity'
 import {
   buildLinearTeamUrl,
   getLinearOrganizationUrlKeyFromIssueUrl
-} from '../../../shared/linear-links'
+} from '../../../shared/linear/links'
 import PRFilterDropdowns, { type PRFilterChange } from '@/components/github/PRFilterDropdowns'
 import { GitHubMarkdownComposer } from '@/components/github/GitHubMarkdownComposer'
 import { GitHubUserAvatar } from '@/components/github/github-user-avatar'
@@ -287,7 +287,7 @@ import {
 import {
   linearIssueAttributeFilterSignature,
   type LinearIssueAttributeFilter
-} from '../../../shared/linear-issue-attribute-filter'
+} from '../../../shared/linear/issue-attribute-filter'
 import {
   DEFAULT_LINEAR_GROUP_BY,
   DEFAULT_LINEAR_ORDER_BY,
@@ -296,7 +296,7 @@ import {
   selectLinearWorkspaceIssueFilter,
   serializeLinearIssueViewResumeState,
   setLinearWorkspaceIssueFilter
-} from '../../../shared/linear-issue-view-resume-state'
+} from '../../../shared/linear/issue-view-resume-state'
 import { loadLinearIssueView, saveLinearIssueView } from './linear-issue-view-storage'
 import {
   isNewIssueDraftContentful,
@@ -349,40 +349,44 @@ import { presentGitHubPRMergeState } from '@/components/github-pr-merge-state'
 import {
   GITHUB_PR_MERGE_METHOD_LABELS,
   resolveGitHubPRMergeMethods
-} from '../../../shared/github-pr-merge-methods'
+} from '../../../shared/github/pull-request-merge-methods'
 import type {
-  GitHubOwnerRepo,
   GitHubAssignableUser,
-  GitHubPRMergeMethod,
-  GitHubIssueUpdate,
-  GitHubWorkItem,
-  GitLabTodo,
-  GitLabWorkItem,
+  GitHubOwnerRepo,
+  GitHubPRMergeMethod
+} from '../../../shared/github/pull-request-types'
+import type { GitHubWorkItem } from '../../../shared/github/work-item-types'
+import type { GitLabProjectRef, GitLabTodo, GitLabWorkItem } from '../../../shared/gitlab-types'
+import type { GitHubIssueUpdate } from '../../../shared/issue-mutation-types'
+import type {
   JiraCreateField,
-  LinearCollectionResult,
-  LinearCustomViewModel,
-  LinearCustomViewSummary,
   JiraIssue,
   JiraIssueType,
-  JiraProject,
-  JiraProjectStatusOrder,
   JiraPriority,
-  LinearIssue,
+  JiraProject,
+  JiraProjectStatusOrder
+} from '../../../shared/jira-types'
+import type { LinearIssue } from '../../../shared/linear/issue-types'
+import type {
+  LinearCustomViewModel,
+  LinearCustomViewSummary,
   LinearProjectDetail,
-  LinearProjectSummary,
+  LinearProjectSummary
+} from '../../../shared/linear/project-types'
+import type {
+  LinearCollectionResult,
   LinearTeam,
-  LinearWorkspaceSelection,
   LinearWorkflowState,
-  Repo,
-  TaskProvider,
-  TaskViewPresetId
-} from '../../../shared/types'
+  LinearWorkspaceSelection
+} from '../../../shared/linear/workspace-types'
+import type { Repo } from '../../../shared/repo-types'
+import type { TaskProvider } from '../../../shared/task-providers'
+import type { TaskViewPresetId } from '../../../shared/ui-chrome-types'
 import type { PreflightStatus } from '../../../preload/api-types'
-import type { GitLabProjectRef } from '../../../shared/gitlab-types'
 import {
   LINEAR_ISSUE_LIST_MAX,
   clampLinearIssueListLimit
-} from '../../../shared/linear-issue-read-limits'
+} from '../../../shared/linear/issue-read-limits'
 import { shouldSuppressEnterSubmit } from '@/lib/new-workspace-enter-guard'
 import { useContextualTour } from '@/components/contextual-tours/use-contextual-tour'
 import { getScreenSubmitShortcutLabel, isScreenSubmitShortcut } from '@/lib/screen-submit-shortcut'
@@ -468,6 +472,7 @@ import {
 } from '@/components/task-page-jira-create-fields'
 import { formatPRDelta } from '@/components/task-page-pr-delta-summary'
 import { getPageNumbers } from '@/components/task-page-pagination-page-numbers'
+import { getGitLabIssueTotalPages } from '@/components/task-page-gitlab-issue-pages'
 
 function isGitLabMRFilter(value: GitLabTaskFilter | GitLabIssueFilter): value is GitLabTaskFilter {
   return value === 'opened' || value === 'merged' || value === 'closed' || value === 'all'
@@ -3644,8 +3649,7 @@ export default function TaskPage(): React.JSX.Element {
   // Why: GitLab issues used a single page of 50 with no pager (#13357); 0-based UI maps to GitLab's 1-based page.
   const GITLAB_ISSUE_PAGE_SIZE = 50
   const [gitlabIssuePage, setGitlabIssuePage] = useState(0)
-  // Why: multi-repo merges can exceed 50 without any repo having a next page; key has-next off a full per-repo page (#13538).
-  const [gitlabIssueHasNextPage, setGitlabIssueHasNextPage] = useState(false)
+  const [gitlabIssueTotalPages, setGitlabIssueTotalPages] = useState(1)
   const [gitlabIssueLoadingTargetPage, setGitlabIssueLoadingTargetPage] = useState<number | null>(
     null
   )
@@ -4928,6 +4932,7 @@ export default function TaskPage(): React.JSX.Element {
   // Why: filter/view/repo changes start at page 0 so a deep page from another chip is not reused (#13357).
   useEffect(() => {
     setGitlabIssuePage(0)
+    setGitlabIssueTotalPages(1)
     setGitlabIssueLoadingTargetPage(null)
   }, [taskSource, gitlabView, activeGitlabFilter, selectedReposKey, gitlabRefreshNonce])
 
@@ -4978,11 +4983,12 @@ export default function TaskPage(): React.JSX.Element {
               .then((result) => {
                 const typed = result as {
                   items: GitLabWorkItem[]
+                  totalPages?: number
                   error?: { type?: string; message: string }
                 }
                 // Why: not_found just means the repo isn't a GitLab project (mixed selection); drop it so the list shows no false errors.
                 const error = typed.error?.type === 'not_found' ? undefined : typed.error
-                return { repoId: repo.id, items: typed.items, error }
+                return { repoId: repo.id, items: typed.items, totalPages: typed.totalPages, error }
               })
           }
         : (repo: (typeof eligibleRepos)[0]) =>
@@ -5011,15 +5017,13 @@ export default function TaskPage(): React.JSX.Element {
         }
         const merged: GitLabWorkItem[] = []
         const errs: string[] = []
-        let anyRepoFullPage = false
+        const pageResults: { items: GitLabWorkItem[]; totalPages?: number }[] = []
         for (const r of results) {
           if (r.status !== 'fulfilled') {
             errs.push(r.reason instanceof Error ? r.reason.message : String(r.reason))
             continue
           }
-          if (r.value.items.length >= GITLAB_ISSUE_PAGE_SIZE) {
-            anyRepoFullPage = true
-          }
+          pageResults.push(r.value)
           for (const item of r.value.items) {
             merged.push({ ...item, repoId: r.value.repoId })
           }
@@ -5030,12 +5034,12 @@ export default function TaskPage(): React.JSX.Element {
         // Why: exact multiples of page size advertise Next; clamp back instead of parking on an empty page.
         if (merged.length === 0 && gitlabIssuePage > 0) {
           setGitlabIssuePage((page) => Math.max(0, page - 1))
-          setGitlabIssueHasNextPage(false)
+          setGitlabIssueTotalPages(Math.max(1, gitlabIssuePage))
           return
         }
         merged.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
         setGitlabItems(merged)
-        setGitlabIssueHasNextPage(anyRepoFullPage)
+        setGitlabIssueTotalPages(getGitLabIssueTotalPages(pageResults))
         // Why: only banner when every eligible repo failed; a partial one would hide working rows in a mixed (non-GitLab) selection.
         if (errs.length > 0 && merged.length === 0) {
           setGitlabError(errs[0])
@@ -6994,7 +6998,7 @@ export default function TaskPage(): React.JSX.Element {
     const authorityPage = pages.findIndex((page) =>
       page?.some((item) => authorityItemKeys.has(taskPageGitHubItemKey(item.repoId, item.id)))
     )
-    const quietPage = authorityPage >= 0 ? authorityPage : currentPage
+    const quietPage = authorityPage !== -1 ? authorityPage : currentPage
     const visiblePage = currentPage > quietPage ? currentPage : undefined
     const pageItemKeys = (page: number): Set<string> =>
       new Set((pages[page] ?? []).map((item) => taskPageGitHubItemKey(item.repoId, item.id)))
@@ -10876,10 +10880,7 @@ export default function TaskPage(): React.JSX.Element {
                               aria-label={translate(
                                 'auto.components.TaskPage.5e8061b088',
                                 'Start workspace from {{value0}} {{value1}}',
-                                {
-                                  value0: item.type === 'mr' ? 'MR' : 'issue',
-                                  value1: item.number
-                                }
+                                { value0: item.type === 'mr' ? 'MR' : 'issue', value1: item.number }
                               )}
                             >
                               <ArrowRight className="size-3.5" />
@@ -10908,11 +10909,11 @@ export default function TaskPage(): React.JSX.Element {
                   ))}
                 </div>
               </div>
-              {gitlabView === 'issues' && (gitlabIssuePage > 0 || gitlabIssueHasNextPage) ? (
+              {gitlabView === 'issues' && gitlabIssueTotalPages > 1 ? (
                 <div className="flex-none border-t border-border/50 bg-muted/50">
                   <PaginationBar
                     currentPage={gitlabIssuePage}
-                    totalPages={gitlabIssueHasNextPage ? gitlabIssuePage + 2 : gitlabIssuePage + 1}
+                    totalPages={gitlabIssueTotalPages}
                     loadingTarget={gitlabIssueLoadingTargetPage}
                     onPageChange={(page) => {
                       if (page === gitlabIssuePage) {
