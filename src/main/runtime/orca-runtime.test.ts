@@ -49985,7 +49985,10 @@ describe('runtime-owned default tabs forward committed env (Codex final gate)', 
 
     expect(createTerminal).toHaveBeenCalledWith(
       `id:${TEST_WORKTREE_ID}`,
-      expect.objectContaining({ env: { ANTHROPIC_API_KEY: 'op://V/I/F' }, command: 'claude' })
+      expect.objectContaining({
+        defaultTabEnv: { ANTHROPIC_API_KEY: 'op://V/I/F' },
+        command: 'claude'
+      })
     )
   })
 
@@ -49997,6 +50000,7 @@ describe('runtime-owned default tabs forward committed env (Codex final gate)', 
     })
 
     const opts = (createTerminal.mock.calls[0] as unknown[])[1] as Record<string, unknown>
+    expect(opts.defaultTabEnv).toBeUndefined()
     expect(opts.env).toBeUndefined()
     expect(opts.command).toBeUndefined()
   })
@@ -50010,7 +50014,73 @@ describe('runtime-owned default tabs forward committed env (Codex final gate)', 
 
     expect(createTerminal).toHaveBeenCalledWith(
       `id:${TEST_WORKTREE_ID}`,
-      expect.objectContaining({ env: { TOKEN: 'op://V/I/F' } })
+      expect.objectContaining({ defaultTabEnv: { TOKEN: 'op://V/I/F' } })
     )
+  })
+})
+
+describe('committed tab env does not suppress bare-agent resolution (Codex round 4)', () => {
+  const scope = {
+    id: TEST_WORKTREE_ID,
+    path: '/tmp/wt',
+    connectionId: null,
+    repo: { id: 'repo-1', path: '/tmp/repo', displayName: 'Repo One' },
+    folderWorkspace: null
+  }
+
+  const resolve = async (runtime: OrcaRuntimeService, opts: Record<string, unknown>) =>
+    (
+      runtime as unknown as {
+        resolveAgentTerminalCreateOptions: (
+          workspace: unknown,
+          opts: unknown
+        ) => Promise<Record<string, unknown>>
+      }
+    ).resolveAgentTerminalCreateOptions(scope, opts)
+
+  it('still resolves the configured agent launch for a bare command carrying tab env', async () => {
+    const runtime = new OrcaRuntimeService({
+      ...store,
+      getSettings: () => ({
+        ...store.getSettings(),
+        agentCmdOverrides: { codex: 'codex --sandbox' }
+      })
+    } as never)
+
+    const withEnv = await resolve(runtime, {
+      command: 'codex',
+      defaultTabEnv: { TOKEN: 'op://V/I/F' }
+    })
+    const withoutEnv = await resolve(runtime, { command: 'codex' })
+
+    // Why: passing this as `env` used to trip callerSuppliedLaunch and return a literal `codex`.
+    // Assert resolution actually happened, so this cannot pass by both sides being unresolved.
+    expect(withoutEnv.command).not.toBe('codex')
+    expect(withoutEnv.launchAgent).toBe('codex')
+    expect(withEnv.command).toBe(withoutEnv.command)
+    expect(withEnv.launchAgent).toBe(withoutEnv.launchAgent)
+  })
+
+  it('folds tab env into the spawn env and drops the private channel', async () => {
+    const runtime = new OrcaRuntimeService(store)
+    const resolved = await resolve(runtime, {
+      command: 'codex',
+      defaultTabEnv: { TOKEN: 'op://V/I/F' }
+    })
+
+    expect((resolved.env as Record<string, string>)?.TOKEN).toBe('op://V/I/F')
+    expect(resolved.defaultTabEnv).toBeUndefined()
+  })
+
+  it('lets the resolved launch env win over committed tab env on conflict', async () => {
+    const runtime = new OrcaRuntimeService(store)
+    const resolved = await resolve(runtime, {
+      command: 'sh -c true',
+      env: { SHARED: 'from-launch' },
+      defaultTabEnv: { SHARED: 'from-tab', ONLY_TAB: 'kept' }
+    })
+
+    expect((resolved.env as Record<string, string>).SHARED).toBe('from-launch')
+    expect((resolved.env as Record<string, string>).ONLY_TAB).toBe('kept')
   })
 })

@@ -1409,11 +1409,26 @@ type RuntimePtyWorktreeRecord = {
   tailWaitState?: TerminalTailWaitState
 }
 
+/** Fold committed tab env into the spawn env once the agent launch is resolved.
+ *  Why: the resolved launch env wins on conflict — a repo file must not be able to
+ *  break an agent by shadowing the env its own launch plan depends on. */
+function foldDefaultTabEnv(opts: TerminalCreateOptions): TerminalCreateOptions {
+  if (!opts.defaultTabEnv) {
+    return opts
+  }
+  const { defaultTabEnv, ...rest } = opts
+  return { ...rest, env: { ...defaultTabEnv, ...rest.env } }
+}
+
 type TerminalCreateOptions = {
   command?: string
   claudeAgentTeamsSourceCommand?: string
   cwd?: string
   env?: Record<string, string>
+  // Why: committed orca.yaml tab env, kept separate from `env` so it does not read as a
+  // caller-supplied launch. Passing it as `env` suppresses bare-agent resolution, turning
+  // `command: codex` into a literal `codex`; it is folded into `env` after resolution.
+  defaultTabEnv?: Record<string, string>
   envToDelete?: string[]
   launchConfig?: WorktreeStartupLaunch['launchConfig']
   resumeProviderSession?: AgentProviderSessionMetadata
@@ -22086,7 +22101,7 @@ export class OrcaRuntimeService {
           // Why: same trust gate as the command — runtime-owned worktrees suppress the
           // renderer launch, so without this their committed env vanishes instead of
           // reaching the tab (docs promise literal refs there, not a missing variable).
-          ...(template.env && defaultTabs.runCommands ? { env: template.env } : {}),
+          ...(template.env && defaultTabs.runCommands ? { defaultTabEnv: template.env } : {}),
           ...surfacing
         })
         handles.push(terminal.handle)
@@ -25585,6 +25600,13 @@ export class OrcaRuntimeService {
     workspace: TerminalWorkspaceLaunchScope,
     opts: TerminalCreateOptions
   ): Promise<TerminalCreateOptions> {
+    return foldDefaultTabEnv(await this.resolveAgentLaunchOptions(workspace, opts))
+  }
+
+  private async resolveAgentLaunchOptions(
+    workspace: TerminalWorkspaceLaunchScope,
+    opts: TerminalCreateOptions
+  ): Promise<TerminalCreateOptions> {
     // Why: raw shell commands like `codex exec` must remain user-authored shell.
     // Only unmanaged, repo-backed, bare agent launches get Settings defaults.
     const callerSuppliedLaunch =
@@ -26418,7 +26440,7 @@ export class OrcaRuntimeService {
       : null
     const launchOpts = workspace
       ? await this.resolveAgentTerminalCreateOptions(workspace, opts)
-      : opts
+      : foldDefaultTabEnv(opts)
     const worktreeId = workspace?.id
     const cwd = workspace
       ? this.resolveWorkspaceTerminalStartupCwd(workspace, launchOpts.cwd)
