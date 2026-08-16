@@ -145,7 +145,7 @@ describe('gitlab issue operations', () => {
       [
         'projects/stablyai%2Forca/issues?page=1&per_page=5&order_by=updated_at&sort=desc&state=opened'
       ],
-      { cwd: '/repo-root', ...localGitOptions }
+      { cwd: '/repo-root', ...localGitOptions, timeout: 30_000 }
     )
   })
 
@@ -184,7 +184,7 @@ describe('gitlab issue operations', () => {
       [
         'projects/stablyai%2Forca/issues?page=1&per_page=5&order_by=updated_at&sort=desc&state=opened'
       ],
-      { cwd: '/repo-root' }
+      { cwd: '/repo-root', timeout: 30_000 }
     )
   })
 
@@ -200,7 +200,7 @@ describe('gitlab issue operations', () => {
       [
         'projects/stablyai%2Forca/issues?page=3&per_page=50&order_by=updated_at&sort=desc&state=opened'
       ],
-      { cwd: '/repo-root' }
+      { cwd: '/repo-root', timeout: 30_000 }
     )
   })
 

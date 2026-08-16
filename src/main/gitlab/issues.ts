@@ -17,6 +17,8 @@ export type IssueListResult = {
   error?: ClassifiedError
 }
 
+const GITLAB_ISSUE_LIST_TIMEOUT_MS = 30_000
+
 function parsePaginationHeader(value: string | undefined, minimum: number): number | undefined {
   if (!value) {
     return undefined
@@ -123,12 +125,16 @@ export async function listIssues(
   try {
     const stateParam = state === 'all' ? '' : `&state=${state}`
     const scopeParam = assignee === '@me' ? '&scope=assigned_to_me' : ''
+    const requestOptions = {
+      ...glabRepoExecOptions(repoPath, connectionId, localGitOptions),
+      timeout: GITLAB_ISSUE_LIST_TIMEOUT_MS
+    }
     const { body, headers } = await glabApiWithHeaders(
       [
         ...glabHostnameArgs(projectRef, connectionId),
         `projects/${encodedProject(projectRef.path)}/issues?page=${currentPage}&per_page=${perPage}&order_by=updated_at&sort=desc${stateParam}${scopeParam}`
       ],
-      glabRepoExecOptions(repoPath, connectionId, localGitOptions)
+      requestOptions
     )
     const data = parseGlabJsonList<Record<string, unknown>>(body)
     const headerTotalCount = parsePaginationHeader(headers['x-total'], 0)

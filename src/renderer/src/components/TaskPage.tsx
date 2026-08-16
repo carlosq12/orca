@@ -474,7 +474,8 @@ import { formatPRDelta } from '@/components/task-page-pr-delta-summary'
 import { getPageNumbers } from '@/components/task-page-pagination-page-numbers'
 import {
   getGitLabIssueTotalPages,
-  shouldRetreatFromEmptyGitLabIssuePage
+  shouldRetreatFromEmptyGitLabIssuePage,
+  withGitLabTaskListTimeout
 } from '@/components/task-page-gitlab-issue-pages'
 
 function isGitLabMRFilter(value: GitLabTaskFilter | GitLabIssueFilter): value is GitLabTaskFilter {
@@ -4973,8 +4974,8 @@ export default function TaskPage(): React.JSX.Element {
       gitlabView === 'issues'
         ? (repo: (typeof eligibleRepos)[0]) => {
             const isAssignedToMe = activeIssueFilter === 'assigned-to-me'
-            return window.api.gl
-              .listIssues({
+            return withGitLabTaskListTimeout(
+              window.api.gl.listIssues({
                 repoPath: repo.path,
                 repoId: repo.id,
                 sourceContext: getTaskPageRepoSourceContext(repo, 'gitlab'),
@@ -4983,20 +4984,20 @@ export default function TaskPage(): React.JSX.Element {
                 limit: GITLAB_ISSUE_PAGE_SIZE,
                 page: gitlabIssuePage + 1
               })
-              .then((result) => {
-                const typed = result as {
-                  items: GitLabWorkItem[]
-                  totalPages?: number
-                  error?: { type?: string; message: string }
-                }
-                // Why: not_found just means the repo isn't a GitLab project (mixed selection); drop it so the list shows no false errors.
-                const error = typed.error?.type === 'not_found' ? undefined : typed.error
-                return { repoId: repo.id, items: typed.items, totalPages: typed.totalPages, error }
-              })
+            ).then((result) => {
+              const typed = result as {
+                items: GitLabWorkItem[]
+                totalPages?: number
+                error?: { type?: string; message: string }
+              }
+              // Why: not_found just means the repo isn't a GitLab project (mixed selection); drop it so the list shows no false errors.
+              const error = typed.error?.type === 'not_found' ? undefined : typed.error
+              return { repoId: repo.id, items: typed.items, totalPages: typed.totalPages, error }
+            })
           }
         : (repo: (typeof eligibleRepos)[0]) =>
-            window.api.gl
-              .listMRs({
+            withGitLabTaskListTimeout(
+              window.api.gl.listMRs({
                 repoPath: repo.path,
                 repoId: repo.id,
                 sourceContext: getTaskPageRepoSourceContext(repo, 'gitlab'),
@@ -5004,14 +5005,14 @@ export default function TaskPage(): React.JSX.Element {
                 page: 1,
                 perPage: 50
               })
-              .then((result) => {
-                const typed = result as {
-                  items: GitLabWorkItem[]
-                  error?: { type?: string; message: string }
-                }
-                const error = typed.error?.type === 'not_found' ? undefined : typed.error
-                return { repoId: repo.id, items: typed.items, error }
-              })
+            ).then((result) => {
+              const typed = result as {
+                items: GitLabWorkItem[]
+                error?: { type?: string; message: string }
+              }
+              const error = typed.error?.type === 'not_found' ? undefined : typed.error
+              return { repoId: repo.id, items: typed.items, error }
+            })
 
     void Promise.allSettled(eligibleRepos.map(fetchItems))
       .then((results) => {
