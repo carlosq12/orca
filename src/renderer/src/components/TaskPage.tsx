@@ -472,7 +472,10 @@ import {
 } from '@/components/task-page-jira-create-fields'
 import { formatPRDelta } from '@/components/task-page-pr-delta-summary'
 import { getPageNumbers } from '@/components/task-page-pagination-page-numbers'
-import { getGitLabIssueTotalPages } from '@/components/task-page-gitlab-issue-pages'
+import {
+  getGitLabIssueTotalPages,
+  shouldRetreatFromEmptyGitLabIssuePage
+} from '@/components/task-page-gitlab-issue-pages'
 
 function isGitLabMRFilter(value: GitLabTaskFilter | GitLabIssueFilter): value is GitLabTaskFilter {
   return value === 'opened' || value === 'merged' || value === 'closed' || value === 'all'
@@ -5031,15 +5034,24 @@ export default function TaskPage(): React.JSX.Element {
             errs.push(r.value.error.message)
           }
         }
-        // Why: exact multiples of page size advertise Next; clamp back instead of parking on an empty page.
-        if (merged.length === 0 && gitlabIssuePage > 0) {
+        const pageLoadFailed = merged.length === 0 && errs.length > 0
+        // Why: a headerless exact multiple can advertise one empty probe; request failures must stay visible on the requested page.
+        if (
+          shouldRetreatFromEmptyGitLabIssuePage({
+            currentPage: gitlabIssuePage,
+            itemCount: merged.length,
+            errorCount: errs.length
+          })
+        ) {
           setGitlabIssuePage((page) => Math.max(0, page - 1))
           setGitlabIssueTotalPages(Math.max(1, gitlabIssuePage))
           return
         }
         merged.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
         setGitlabItems(merged)
-        setGitlabIssueTotalPages(getGitLabIssueTotalPages(pageResults))
+        if (!pageLoadFailed) {
+          setGitlabIssueTotalPages(getGitLabIssueTotalPages(pageResults))
+        }
         // Why: only banner when every eligible repo failed; a partial one would hide working rows in a mixed (non-GitLab) selection.
         if (errs.length > 0 && merged.length === 0) {
           setGitlabError(errs[0])

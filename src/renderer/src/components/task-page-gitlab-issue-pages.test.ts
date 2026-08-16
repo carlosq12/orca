@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { getGitLabIssueTotalPages } from './task-page-gitlab-issue-pages'
+import {
+  getGitLabIssueTotalPages,
+  shouldRetreatFromEmptyGitLabIssuePage
+} from './task-page-gitlab-issue-pages'
 
 describe('getGitLabIssueTotalPages', () => {
   it('uses the largest server page count across selected repositories', () => {
@@ -24,5 +27,19 @@ describe('getGitLabIssueTotalPages', () => {
         { items: [], totalPages: 2.9 }
       ])
     ).toBe(2)
+  })
+})
+
+describe('shouldRetreatFromEmptyGitLabIssuePage', () => {
+  it('retreats from a clean empty probe beyond the first page', () => {
+    expect(
+      shouldRetreatFromEmptyGitLabIssuePage({ currentPage: 2, itemCount: 0, errorCount: 0 })
+    ).toBe(true)
+  })
+
+  it('keeps the requested page when loading it failed', () => {
+    expect(
+      shouldRetreatFromEmptyGitLabIssuePage({ currentPage: 2, itemCount: 0, errorCount: 1 })
+    ).toBe(false)
   })
 })

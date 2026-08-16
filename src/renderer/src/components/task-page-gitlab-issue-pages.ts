@@ -8,3 +8,11 @@ export function getGitLabIssueTotalPages(
     return Math.max(maximum, Math.floor(result.totalPages))
   }, 1)
 }
+
+export function shouldRetreatFromEmptyGitLabIssuePage(args: {
+  currentPage: number
+  itemCount: number
+  errorCount: number
+}): boolean {
+  return args.currentPage > 0 && args.itemCount === 0 && args.errorCount === 0
+}
