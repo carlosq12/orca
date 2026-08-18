@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Github, Gitlab } from 'lucide-react'
+import { Github, Gitlab, SquareKanban } from 'lucide-react'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import type { TaskProvider } from '../../../../shared/task-providers'
 import {
@@ -89,6 +89,20 @@ const PROVIDER_META: Record<
       )
     },
     Icon: ({ className }) => <JiraIcon className={className} />
+  },
+  // Unreachable while 'plane' is absent from TASK_PROVIDERS; the brand mark
+  // replaces this placeholder when the Plane provider surface lands.
+  plane: {
+    get label() {
+      return translate('auto.components.settings.TasksPane.planeLabel', 'Plane')
+    },
+    get description() {
+      return translate(
+        'auto.components.settings.TasksPane.planeDescription',
+        'Connect Plane Cloud or a self-hosted Plane instance and show it in Tasks.'
+      )
+    },
+    Icon: ({ className }) => <SquareKanban className={className} />
   }
 }
 

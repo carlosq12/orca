@@ -80,6 +80,37 @@ describe('getLinkedWorkItemWorkspaceName', () => {
       seedName: 'proj-7-fix-flaky-import'
     })
   })
+
+  it('skips a blank identifier field instead of letting it mask a populated one', () => {
+    expect(
+      getLinkedWorkItemWorkspaceName({
+        type: 'issue',
+        provider: 'jira',
+        number: 0,
+        title: 'Fix flaky import',
+        linearIdentifier: '',
+        jiraIdentifier: 'PROJ-7'
+      })
+    ).toEqual({
+      displayName: 'PROJ-7 Fix flaky import',
+      seedName: 'proj-7-fix-flaky-import'
+    })
+  })
+
+  it('carries a plane identifier the same way as linear and jira', () => {
+    expect(
+      getLinkedWorkItemWorkspaceName({
+        type: 'issue',
+        provider: 'plane',
+        number: 0,
+        title: 'Add OAuth login',
+        planeIdentifier: 'PROJ-123'
+      })
+    ).toEqual({
+      displayName: 'PROJ-123 Add OAuth login',
+      seedName: 'proj-123-add-oauth-login'
+    })
+  })
 })
 
 describe('getWorkspaceIntentName', () => {

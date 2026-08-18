@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  TASK_PROVIDERS,
   filterAvailableTaskProviders,
+  isTaskProvider,
   normalizeTaskProviderSettings,
   normalizeVisibleTaskProviders,
   restoreAvailableDefaultTaskProvider,
@@ -113,6 +115,20 @@ describe('task providers', () => {
       filterAvailableTaskProviders(['gitlab', 'linear'], {
         gitlabInstalled: false,
         linearConnected: false
+      })
+    ).toEqual(['github'])
+  })
+
+  it('keeps Plane out of every rendered source list while its surface is unbuilt', () => {
+    // The type union already carries 'plane' so provider-keyed maps compile;
+    // the runtime list must not offer a source nothing can serve yet.
+    expect(isTaskProvider('plane')).toBe(false)
+    expect(TASK_PROVIDERS).not.toContain('plane')
+    expect(normalizeVisibleTaskProviders(['plane', 'github'])).toEqual(['github'])
+    expect(
+      filterAvailableTaskProviders(['plane', 'github'], {
+        gitlabInstalled: true,
+        linearConnected: true
       })
     ).toEqual(['github'])
   })

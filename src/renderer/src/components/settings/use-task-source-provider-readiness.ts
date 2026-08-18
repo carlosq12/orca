@@ -89,6 +89,13 @@ export function useTaskSourceProviderReadiness(
         connected: jiraConnected,
         checking: jiraChecking,
         visible: visible.has('jira')
+      },
+      // Reported unavailable until the Plane provider surface lands.
+      plane: {
+        connected: false,
+        checking: false,
+        unavailable: true,
+        visible: visible.has('plane')
       }
     }
   }, [
