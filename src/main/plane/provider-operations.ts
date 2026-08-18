@@ -35,6 +35,9 @@ export type PlaneProjectScope = {
   workspaceId?: string
 }
 
+// Takes the first client for the selection. Under an 'all' selection that means
+// the active workspace, matching how the Jira provider resolves a site; reads
+// that should span workspaces will need to fan out explicitly.
 function requireClient(workspaceId?: string): PlaneClientForWorkspace {
   const client = getClients(workspaceId as PlaneWorkspaceSelection | undefined)[0]
   if (!client) {

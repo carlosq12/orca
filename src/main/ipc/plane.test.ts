@@ -87,6 +87,30 @@ describe('project normalization', () => {
   })
 })
 
+describe('required id validation', () => {
+  it.each([
+    ['plane:listStates', {}, 'A project is required to list Plane states.'],
+    ['plane:listLabels', {}, 'A project is required to list Plane labels.'],
+    ['plane:workItemComments', { project }, 'A work item id is required to read Plane comments.'],
+    [
+      'plane:updateWorkItem',
+      { project },
+      'A work item id is required to update a Plane work item.'
+    ],
+    ['plane:addComment', { project }, 'A work item id is required to comment on a Plane work item.']
+  ])(
+    '%s names what is missing rather than building a malformed url',
+    async (channel, args, message) => {
+      await expect(invoke(channel, args)).rejects.toThrow(message)
+    }
+  )
+
+  it('trims a padded id instead of rejecting it', async () => {
+    await invoke('plane:listStates', { projectId: '  p-1  ' })
+    expect(operations.planeListStates).toHaveBeenCalledWith('p-1', undefined)
+  })
+})
+
 describe('work item update normalization', () => {
   it('distinguishes clearing a set from leaving it untouched', async () => {
     await invoke('plane:updateWorkItem', {

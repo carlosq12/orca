@@ -44,6 +44,14 @@ function normalizeIdArray(value: unknown): string[] {
  * identifier and name are taken on trust and they feed display keys and links —
  * never authorization, which remains the stored token's job.
  */
+function requireId(value: unknown, label: string, action: string): string {
+  const id = normalizeId(value)
+  if (!id) {
+    throw new Error(`A ${label} is required to ${action}.`)
+  }
+  return id
+}
+
 function requireProject(value: unknown, action: string): PlaneProject {
   const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
   const id = normalizeId(record.id)
@@ -104,14 +112,20 @@ export function registerPlaneHandlers(): void {
 
   ipcMain.handle(
     'plane:listStates',
-    async (_event, args: { projectId: string; workspaceId?: string }) =>
-      planeListStates(args.projectId, normalizeId(args.workspaceId))
+    async (_event, args: { projectId?: string; workspaceId?: string }) =>
+      planeListStates(
+        requireId(args.projectId, 'project', 'list Plane states'),
+        normalizeId(args.workspaceId)
+      )
   )
 
   ipcMain.handle(
     'plane:listLabels',
-    async (_event, args: { projectId: string; workspaceId?: string }) =>
-      planeListLabels(args.projectId, normalizeId(args.workspaceId))
+    async (_event, args: { projectId?: string; workspaceId?: string }) =>
+      planeListLabels(
+        requireId(args.projectId, 'project', 'list Plane labels'),
+        normalizeId(args.workspaceId)
+      )
   )
 
   ipcMain.handle('plane:listMembers', async (_event, args?: { workspaceId?: string }) =>
@@ -155,7 +169,7 @@ export function registerPlaneHandlers(): void {
     planeWorkItemComments({
       project: requireProject(args.project, 'read Plane comments'),
       workspaceId: normalizeId(args.workspaceId),
-      workItemId: String(args.workItemId ?? '')
+      workItemId: requireId(args.workItemId, 'work item id', 'read Plane comments')
     })
   )
 
@@ -163,7 +177,7 @@ export function registerPlaneHandlers(): void {
     planeUpdateWorkItem({
       project: requireProject(args.project, 'update a Plane work item'),
       workspaceId: normalizeId(args.workspaceId),
-      workItemId: String(args.workItemId ?? ''),
+      workItemId: requireId(args.workItemId, 'work item id', 'update a Plane work item'),
       updates: normalizeWorkItemUpdate(args.updates)
     })
   )
@@ -172,7 +186,7 @@ export function registerPlaneHandlers(): void {
     planeAddComment({
       project: requireProject(args.project, 'comment on a Plane work item'),
       workspaceId: normalizeId(args.workspaceId),
-      workItemId: String(args.workItemId ?? ''),
+      workItemId: requireId(args.workItemId, 'work item id', 'comment on a Plane work item'),
       body: typeof args.body === 'string' ? args.body : ''
     })
   )

@@ -159,7 +159,13 @@ async function execute(
   return response.json()
 }
 
-/** Used by connect/test flows, before a workspace record exists. */
+/**
+ * Used by connect/test flows, before a workspace record exists. The rate-limit
+ * budget is keyed by base url here and by workspace id afterwards: connect has
+ * no workspace id yet, and keeping the two key spaces separate means a 429
+ * while connecting throttles further connect attempts to that host without
+ * parking an already-working workspace on the same host.
+ */
 export async function requestWithCredentials(
   baseUrl: string,
   apiToken: string,
