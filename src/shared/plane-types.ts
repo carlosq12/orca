@@ -109,6 +109,17 @@ export type PlaneWorkItem = {
   updatedAt: string
 }
 
+// The workspace search endpoint returns a lite projection, not a full work
+// item: no state, labels or assignees.
+export type PlaneWorkItemSearchResult = {
+  id: string
+  key: string
+  sequenceId: number
+  title: string
+  projectId: string
+  projectIdentifier: string
+}
+
 export type PlaneComment = {
   id: string
   body: string
