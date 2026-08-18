@@ -665,6 +665,10 @@ import {
   retireTerminalSurfacesFromSnapshot,
   type RetiredTerminalSurface
 } from './mobile-session-terminal-retirement'
+import {
+  collectRecentTabIdsFromGroups,
+  pickNextTabAfterClose
+} from '../../shared/session-tab-close-successor'
 import { retireTerminalSurfaceFromPersistence } from './mobile-session-terminal-persistence-retirement'
 import {
   NO_OBSERVING_PROVIDER_REASON,
@@ -9274,7 +9278,13 @@ export class OrcaRuntimeService {
       await this.offscreenBrowserBackend?.closeTab(tab.browserPageId).catch(() => {})
     }
     const nextTabs = snapshot.tabs.filter((candidate) => candidate.id !== tab.id)
-    const active = nextTabs.find((candidate) => candidate.isActive) ?? nextTabs[0] ?? null
+    const active =
+      nextTabs.find((candidate) => candidate.isActive) ??
+      pickNextTabAfterClose(
+        nextTabs,
+        tab.id,
+        collectRecentTabIdsFromGroups(snapshot.tabGroups)
+      )
     const nextSnapshot: RuntimeMobileSessionTabsSnapshot = {
       ...snapshot,
       publicationEpoch: `headless:${Date.now().toString(36)}`,
@@ -9397,7 +9407,13 @@ export class OrcaRuntimeService {
       }
       return false
     })
-    const active = nextTabs.find((candidate) => candidate.isActive) ?? nextTabs[0] ?? null
+    const active =
+      nextTabs.find((candidate) => candidate.isActive) ??
+      pickNextTabAfterClose(
+        nextTabs,
+        tab.id,
+        collectRecentTabIdsFromGroups(snapshot.tabGroups)
+      )
     const nextSnapshot: RuntimeMobileSessionTabsSnapshot = {
       ...snapshot,
       publicationEpoch: `headless:${Date.now().toString(36)}`,
@@ -33335,7 +33351,14 @@ export class OrcaRuntimeService {
     const active =
       tabs.find((tab) => tab.isActive && tab.id === snapshot.activeTabId) ??
       tabs.find((tab) => tab.isActive) ??
-      (snapshot.activeTabId ? (tabs[0] ?? null) : null)
+      (snapshot.activeTabId
+        ? (tabs.find((tab) => tab.id === snapshot.activeTabId) ??
+          pickNextTabAfterClose(
+            tabs,
+            snapshot.activeTabId,
+            collectRecentTabIdsFromGroups(snapshot.tabGroups)
+          ))
+        : null)
     const normalizedTabs =
       active && !tabs.some((tab) => tab.isActive)
         ? tabs.map((tab) => (tab.id === active.id ? { ...tab, isActive: true } : tab))
