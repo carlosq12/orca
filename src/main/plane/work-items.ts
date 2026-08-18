@@ -123,7 +123,7 @@ export async function listWorkItems(
 export async function searchWorkItems(
   client: PlaneClientForWorkspace,
   search: string,
-  options: { limit?: number; projectId?: string | null } = {}
+  options: { limit?: number; projectId?: string | null; signal?: AbortSignal } = {}
 ): Promise<PlaneWorkItemSearchResult[]> {
   const query = search.trim()
   if (!query) {
@@ -137,7 +137,8 @@ export async function searchWorkItems(
       // The endpoint only honours project_id when workspace_search is false.
       workspace_search: options.projectId ? 'false' : 'true',
       ...(options.projectId ? { project_id: options.projectId } : {})
-    })}`
+    })}`,
+    options.signal ? { signal: options.signal } : undefined
   )
   const rows = Array.isArray(payload?.issues) ? payload.issues : []
   return rows
