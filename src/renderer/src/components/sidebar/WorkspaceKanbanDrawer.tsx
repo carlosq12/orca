@@ -929,36 +929,46 @@ function WorkspaceKanbanDrawerContent({
             onDragOver={handlePinDragOver}
             onDragLeave={handlePinDragLeave}
           />
-          <div
-            ref={laneScrollerRef}
-            className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-sleek"
-          >
-            <WorkspaceKanbanLaneGrid
-              laneScrollerRef={laneScrollerRef}
-              statuses={workspaceStatuses}
-              laneViews={laneViews}
-              laneFullWorktreeIds={laneFullWorktreeIds}
-              hasQuery={hasQuery}
-              repoMap={repoMap}
-              activeWorktreeIdentity={activeWorktreeIdentity}
-              columnWidth={columnWidth}
-              isResizingColumn={isResizingColumn}
-              dragOverStatus={dragOverStatus}
-              renderCards={renderCards}
-              selectedWorktreeIds={selectedWorktreeIds}
-              selectedWorktrees={renderedSelectedWorktrees}
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              onActivate={handleWorktreeActivate}
-              onSelectionGesture={updateSelectionForGesture}
-              onContextMenuSelect={selectRenderedForContextMenu}
-              onAssignWorkspaceStatus={moveWorktreesToStatus}
-              onCreateWorktree={createWorktreeForStatus}
-              onColumnResizeStart={onColumnResizeStart}
-              onColumnResizeKeyDown={onColumnResizeKeyDown}
-            />
-          </div>
+          {visibleWorktreeIdSet.size === 0 &&
+          allWorktrees.some((worktree) => !worktree.isArchived) ? (
+            <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] text-muted-foreground">
+              {translate(
+                'auto.components.sidebar.WorkspaceKanbanDrawer.noWorkspacesMatchFilters',
+                'No workspaces match the current filters'
+              )}
+            </div>
+          ) : (
+            <div
+              ref={laneScrollerRef}
+              className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-sleek"
+            >
+              <WorkspaceKanbanLaneGrid
+                laneScrollerRef={laneScrollerRef}
+                statuses={workspaceStatuses}
+                laneViews={laneViews}
+                laneFullWorktreeIds={laneFullWorktreeIds}
+                hasQuery={hasQuery}
+                repoMap={repoMap}
+                activeWorktreeIdentity={activeWorktreeIdentity}
+                columnWidth={columnWidth}
+                isResizingColumn={isResizingColumn}
+                dragOverStatus={dragOverStatus}
+                renderCards={renderCards}
+                selectedWorktreeIds={selectedWorktreeIds}
+                selectedWorktrees={renderedSelectedWorktrees}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                onActivate={handleWorktreeActivate}
+                onSelectionGesture={updateSelectionForGesture}
+                onContextMenuSelect={selectRenderedForContextMenu}
+                onAssignWorkspaceStatus={moveWorktreesToStatus}
+                onCreateWorktree={createWorktreeForStatus}
+                onColumnResizeStart={onColumnResizeStart}
+                onColumnResizeKeyDown={onColumnResizeKeyDown}
+              />
+            </div>
+          )}
         </div>
       </SheetContent>
     </Sheet>
