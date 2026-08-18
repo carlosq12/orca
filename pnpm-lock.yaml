@@ -21,7 +21,7 @@ patchedDependencies:
     hash: 46796c152f3b73e28238f44499eaf5a867a863809bc7b470b159526a41e354f7
     path: config/patches/@xterm__xterm@6.1.0-beta.287.patch
   node-pty@1.1.0:
-    hash: b0bc87db375cb1529eb036b926d9d958aca26c925beb051a9903125fe9fed042
+    hash: d46f5bf06a0c1ae85db78b8964c87f546865c8011de912a89169218eb0dc405d
     path: config/patches/node-pty@1.1.0.patch
 
 importers:
@@ -63,7 +63,7 @@ importers:
         version: 3.3.1
       node-pty:
         specifier: ^1.1.0
-        version: 1.1.0(patch_hash=b0bc87db375cb1529eb036b926d9d958aca26c925beb051a9903125fe9fed042)
+        version: 1.1.0(patch_hash=d46f5bf06a0c1ae85db78b8964c87f546865c8011de912a89169218eb0dc405d)
       posthog-node:
         specifier: ^5.33.3
         version: 5.33.3
@@ -12022,7 +12022,7 @@ snapshots:
 
   node-int64@0.4.0: {}
 
-  node-pty@1.1.0(patch_hash=b0bc87db375cb1529eb036b926d9d958aca26c925beb051a9903125fe9fed042):
+  node-pty@1.1.0(patch_hash=d46f5bf06a0c1ae85db78b8964c87f546865c8011de912a89169218eb0dc405d):
     dependencies:
       node-addon-api: 7.1.1
 

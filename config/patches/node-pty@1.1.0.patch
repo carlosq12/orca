@@ -93,7 +93,7 @@ index 8c4fca9022a6d6f015bca87f61625cde2278f428..0a01730616488119aa21ef441cf3c441
  //# sourceMappingURL=conpty_console_list_agent.js.map
 \ No newline at end of file
 diff --git a/lib/unixTerminal.js b/lib/unixTerminal.js
-index 1ec12f796a822c78fba9ad7f6448c3987e325c23..d848429c9909262ffaec4c4b64c8859c9de4d2cb 100644
+index 1ec12f796a822c78fba9ad7f6448c3987e325c23..1712d5e8b524d823a653aab84cc10a70ec4c5215 100644
 --- a/lib/unixTerminal.js
 +++ b/lib/unixTerminal.js
 @@ -28,8 +28,12 @@ var native = utils_1.loadNativeModule('pty');
@@ -124,17 +124,38 @@ index 1ec12f796a822c78fba9ad7f6448c3987e325c23..d848429c9909262ffaec4c4b64c8859c
  /**
   * A custom write stream that writes directly to a file descriptor with proper
   * handling of backpressure and errors. This avoids some event loop exhaustion
-@@ -285,7 +295,7 @@ var CustomWriteStream = /** @class */ (function () {
+@@ -283,9 +293,11 @@ var CustomWriteStream = /** @class */ (function () {
+         this._fd = _fd;
+         this._encoding = _encoding;
          this._writeQueue = [];
++        this._isDisposed = false;
      }
      CustomWriteStream.prototype.dispose = function () {
 -        clearImmediate(this._writeImmediate);
++        this._isDisposed = true;
 +        clearTimeout(this._writeImmediate);
          this._writeImmediate = undefined;
      };
      CustomWriteStream.prototype.write = function (data) {
-@@ -314,9 +324,11 @@ var CustomWriteStream = /** @class */ (function () {
+@@ -303,6 +315,9 @@ var CustomWriteStream = /** @class */ (function () {
+     };
+     CustomWriteStream.prototype._processWriteQueue = function () {
+         var _this = this;
++        if (this._isDisposed) {
++            return;
++        }
+         this._writeImmediate = undefined;
+         if (this._writeQueue.length === 0) {
+             return;
+@@ -312,11 +327,18 @@ var CustomWriteStream = /** @class */ (function () {
+         // than using the `net.Socket`/`tty.WriteStream` wrappers which swallow and
+         // mask errors like EAGAIN and can cause the thread to block indefinitely.
          fs.write(this._fd, task.buffer, task.offset, function (err, written) {
++            // The fd may have been closed while this write was in flight; anything
++            // below would re-arm the retry or write again against a dead fd.
++            if (_this._isDisposed) {
++                return;
++            }
              if (err) {
                  if ('code' in err && err.code === 'EAGAIN') {
 -                    // `setImmediate` is used to yield to the event loop and re-attempt
@@ -467,7 +488,7 @@ index 7b4b9e1f990fbf95b51528bb56dc9717f5b87532..383df0c9c48355547c65e6c9bbba593d
  }
  #endif
 diff --git a/src/unixTerminal.ts b/src/unixTerminal.ts
-index 98733dc0cd752b554bd94e45904ca341ad141bba..8c9678fc810323bc79dab1ba3cc86aa74ed9d4e2 100644
+index 98733dc0cd752b554bd94e45904ca341ad141bba..bb4799cb88a6099dba5eb4045941ff61d1afeca1 100644
 --- a/src/unixTerminal.ts
 +++ b/src/unixTerminal.ts
 @@ -306,6 +306,13 @@ interface IWriteTask {
@@ -484,26 +505,47 @@ index 98733dc0cd752b554bd94e45904ca341ad141bba..8c9678fc810323bc79dab1ba3cc86aa7
  /**
   * A custom write stream that writes directly to a file descriptor with proper
   * handling of backpressure and errors. This avoids some event loop exhaustion
-@@ -314,7 +321,7 @@ interface IWriteTask {
+@@ -314,7 +321,8 @@ interface IWriteTask {
  class CustomWriteStream implements IDisposable {
 
    private readonly _writeQueue: IWriteTask[] = [];
 -  private _writeImmediate: NodeJS.Immediate | undefined;
 +  private _writeImmediate: NodeJS.Timeout | undefined;
++  private _isDisposed: boolean = false;
 
    constructor(
      private readonly _fd: number,
-@@ -323,7 +330,7 @@ class CustomWriteStream implements IDisposable {
+@@ -323,7 +331,8 @@ class CustomWriteStream implements IDisposable {
    }
 
    dispose(): void {
 -    clearImmediate(this._writeImmediate);
++    this._isDisposed = true;
 +    clearTimeout(this._writeImmediate);
      this._writeImmediate = undefined;
    }
 
-@@ -357,9 +364,11 @@ class CustomWriteStream implements IDisposable {
+@@ -343,6 +352,10 @@ class CustomWriteStream implements IDisposable {
+   }
+
+   private _processWriteQueue(): void {
++    if (this._isDisposed) {
++      return;
++    }
++
+     this._writeImmediate = undefined;
+
+     if (this._writeQueue.length === 0) {
+@@ -355,11 +368,19 @@ class CustomWriteStream implements IDisposable {
+     // than using the `net.Socket`/`tty.WriteStream` wrappers which swallow and
+     // mask errors like EAGAIN and can cause the thread to block indefinitely.
      fs.write(this._fd, task.buffer, task.offset, (err, written) => {
++      // The fd may have been closed while this write was in flight; anything
++      // below would re-arm the retry or write again against a dead fd.
++      if (this._isDisposed) {
++        return;
++      }
++
        if (err) {
          if ('code' in err && err.code === 'EAGAIN') {
 -          // `setImmediate` is used to yield to the event loop and re-attempt
