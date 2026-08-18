@@ -18,6 +18,10 @@ import type {
   AiVaultPrepareSessionResumeArgs,
   AiVaultPrepareSessionResumeResult
 } from '../../shared/ai-vault-resume-preparation'
+import type {
+  AiVaultRankSessionsArgs,
+  AiVaultRankSessionsResult
+} from '../../shared/ai-vault-session-ai-query'
 
 export type AiVaultApi = {
   listSessions: (args?: AiVaultListArgs) => Promise<AiVaultListResult>
@@ -34,4 +38,6 @@ export type AiVaultApi = {
   deleteSession: (args: AiVaultDeleteSessionArgs) => Promise<AiVaultDeleteSessionResult>
   /** Fires when any app window regains OS focus; returns an unsubscribe. */
   onWindowFocused: (callback: () => void) => () => void
+  /** Rank currently shown Session History cards with Source Control AI. */
+  rankSessions: (args: AiVaultRankSessionsArgs) => Promise<AiVaultRankSessionsResult>
 }

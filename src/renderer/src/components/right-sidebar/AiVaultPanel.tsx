@@ -10,7 +10,8 @@ import {
   useProjectHostSetupProjection,
   useRepos
 } from '@/store/selectors'
-import { filterAiVaultSessions, groupAiVaultSessions } from './ai-vault-session-filters'
+import { groupAiVaultSessions } from './ai-vault-session-filters'
+import { useAiVaultSessionSearch } from './use-ai-vault-session-search'
 import {
   deriveAiVaultScopeSessionPaths,
   deriveAiVaultWorkspaceScopePaths
@@ -36,7 +37,13 @@ import {
 } from './ai-vault-session-worktree'
 import { openAiVaultSessionLogInOrca } from './ai-vault-session-log-open'
 import { useAiVaultOriginalPaneActions } from './ai-vault-original-pane-actions'
-import type { AiVaultScope, AiVaultSession } from '../../../../shared/ai-vault-types'
+import {
+  AI_VAULT_SESSION_HOSTS,
+  type AiVaultScope,
+  type AiVaultSession,
+  type AiVaultSessionHost,
+  type AiVaultTimeRange
+} from '../../../../shared/ai-vault-types'
 import { translate } from '@/i18n/i18n'
 import { AiVaultPanelHeader } from './AiVaultPanelHeader'
 import { AiVaultSessionVirtualList } from './AiVaultSessionVirtualList'
@@ -86,8 +93,11 @@ export default function AiVaultPanel(): React.JSX.Element {
     setSessionLimit,
     setAgentEnabled,
     setAllAgentsEnabled,
-    resetViewOptions
+    resetViewOptions: resetPersistedViewOptions
   } = usePersistedAiVaultViewOptions()
+  const [timeRange, setTimeRange] = useState<AiVaultTimeRange>('all')
+  const [hosts, setHosts] = useState<AiVaultSessionHost[]>([...AI_VAULT_SESSION_HOSTS])
+  const [aiEnabled, setAiEnabled] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
   const userChangedScopeRef = useRef(false)
   const preferredScopeRef = useRef<AiVaultScope>(DEFAULT_AI_VAULT_SCOPE)
@@ -186,7 +196,9 @@ export default function AiVaultPanel(): React.JSX.Element {
     sort,
     group,
     hideEmptySessions,
-    sessionLimit
+    sessionLimit,
+    timeRange,
+    hosts
   })
 
   // Workspace is the preferred default, but unavailable context still falls back to All.
@@ -214,32 +226,38 @@ export default function AiVaultPanel(): React.JSX.Element {
     }
   }, [activeProjectKey, activeWorktreePath, scope])
 
-  const filteredSessions = useMemo(
-    () =>
-      filterAiVaultSessions(sessions, {
-        query,
-        agents,
-        scope,
-        sort,
-        activeWorktreePaths,
-        activeProjectKey,
-        sessionProjectById,
-        projectLabelByKey,
-        hideEmptySessions
-      }),
+  const sessionFilters = useMemo(
+    () => ({
+      query,
+      agents,
+      scope,
+      sort,
+      activeWorktreePaths,
+      activeProjectKey,
+      sessionProjectById,
+      projectLabelByKey,
+      hideEmptySessions,
+      timeRange,
+      hosts
+    }),
     [
       activeProjectKey,
       activeWorktreePaths,
       agents,
       hideEmptySessions,
+      hosts,
       projectLabelByKey,
       query,
       scope,
       sessionProjectById,
-      sessions,
-      sort
+      sort,
+      timeRange
     ]
   )
+  const { filteredSessions, aiLoading, aiError, usedModel, runAiSearch } = useAiVaultSessionSearch({
+    sessions,
+    filters: sessionFilters
+  })
 
   const groups = useMemo(
     () =>
@@ -287,6 +305,22 @@ export default function AiVaultPanel(): React.JSX.Element {
     [allWorktrees, effectiveActiveWorktreeId, getSessionWorktreeInfo, repos, resumeTargetState]
   )
 
+  const setHostEnabled = useCallback((host: AiVaultSessionHost, enabled: boolean) => {
+    setHosts((current) => {
+      if (enabled) {
+        return current.includes(host) ? current : [...current, host]
+      }
+      const next = current.filter((entry) => entry !== host)
+      return next.length > 0 ? next : current
+    })
+  }, [])
+
+  const resetViewOptions = useCallback(() => {
+    resetPersistedViewOptions()
+    setTimeRange('all')
+    setHosts([...AI_VAULT_SESSION_HOSTS])
+  }, [resetPersistedViewOptions])
+
   const handleScopeChange = useCallback((nextScope: AiVaultScope) => {
     preferredScopeRef.current = nextScope
     userChangedScopeRef.current = nextScope !== DEFAULT_AI_VAULT_SCOPE
@@ -325,7 +359,12 @@ export default function AiVaultPanel(): React.JSX.Element {
         group={group}
         hideEmptySessions={hideEmptySessions}
         sessionLimit={sessionLimit}
+        timeRange={timeRange}
+        hosts={hosts}
         adjustmentCount={viewAdjustmentCount}
+        aiEnabled={aiEnabled}
+        aiLoading={aiLoading}
+        usedModel={usedModel}
         onQueryChange={setQuery}
         onScopeChange={handleScopeChange}
         onExecutionHostScopeChange={onExecutionHostScopeChange}
@@ -335,13 +374,21 @@ export default function AiVaultPanel(): React.JSX.Element {
         onGroupChange={setGroup}
         onHideEmptySessionsChange={setHideEmptySessions}
         onSessionLimitChange={setSessionLimit}
+        onTimeRangeChange={setTimeRange}
+        onHostEnabledChange={setHostEnabled}
+        onAiEnabledChange={setAiEnabled}
+        onAiSearch={() => {
+          if (query.trim()) {
+            void runAiSearch()
+          }
+        }}
         onReset={resetViewOptions}
         onRefresh={() => void refresh({ force: true })}
       />
 
-      {error ? (
+      {error || aiError ? (
         <div className="border-b border-sidebar-border px-3 py-2 text-xs text-destructive">
-          {error}
+          {error ?? aiError}
         </div>
       ) : null}
 

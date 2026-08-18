@@ -705,7 +705,12 @@ describe('parseVaultQuery', () => {
     expect(parseVaultQuery('"resume picker" repo:orca path:src')).toEqual({
       terms: ['resume picker'],
       repoTerms: ['orca'],
-      pathTerms: ['src']
+      pathTerms: ['src'],
+      modelTerms: [],
+      branchTerms: [],
+      hostTerms: [],
+      afterMs: null,
+      beforeMs: null
     })
   })
 })

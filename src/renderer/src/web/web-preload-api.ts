@@ -1659,7 +1659,13 @@ function createAiVaultApi(): NonNullable<Partial<PreloadApi>['aiVault']> {
         agent: args.agent,
         reason: 'non-local-host' as const
       }),
-    onWindowFocused: () => noopUnsubscribe
+    onWindowFocused: () => noopUnsubscribe,
+    rankSessions: ({ cards }) =>
+      Promise.resolve({
+        ok: true as const,
+        rankedIds: cards.map((card) => card.id),
+        usedModel: false
+      })
   }
 }
 

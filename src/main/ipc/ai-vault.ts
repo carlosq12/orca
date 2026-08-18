@@ -1,4 +1,5 @@
 import { app, ipcMain } from 'electron'
+import { join } from 'path'
 import {
   configureAiVaultSessionSources,
   listAiVaultSessions as listCachedLocalAiVaultSessions,
@@ -56,6 +57,13 @@ import {
   resolveAiVaultSessionTitlesByHost,
   type RuntimeAiVaultSessionTitleResolver
 } from './ai-vault-session-title-routing'
+import type {
+  AiVaultRankSessionsArgs,
+  AiVaultRankSessionsResult
+} from '../../shared/ai-vault-session-ai-query'
+import type { GlobalSettings } from '../../shared/global-settings-types'
+import { rankAiVaultSessionsWithModel } from '../ai-vault/session-ai-rerank'
+import { getAiVaultSessionFtsStore } from '../ai-vault/session-search-store'
 
 const AI_VAULT_ALL_HOST_RUNTIME_TIMEOUT_MS = 3_000
 // Why: a remote home with many agent roots routinely needs seconds to walk,
@@ -71,6 +79,7 @@ type AiVaultHandlerOptions = AiVaultSessionSources &
     getActiveRuntimeAiVaultHostInfos?: () => readonly RuntimeAiVaultHostInfo[]
     scanRuntimeAiVaultSessions?: RuntimeAiVaultScanner
     resolveRuntimeAiVaultSessionTitles?: RuntimeAiVaultSessionTitleResolver
+    getSettings?: () => GlobalSettings
   }
 
 let scanCoordinator = new AiVaultScanCoordinator()
@@ -252,7 +261,7 @@ async function scanLocalAiVaultSessions(
   // Why: the shared cache module owns codex-home/WSL sourcing and the local
   // scan cache, so the desktop IPC path and the runtime RPC method (mobile)
   // share one cache instance and one source of managed-Codex homes.
-  return listCachedLocalAiVaultSessions(
+  const result = await listCachedLocalAiVaultSessions(
     {
       limit: args?.limit,
       unlimited: args?.unlimited,
@@ -261,6 +270,8 @@ async function scanLocalAiVaultSessions(
     },
     { signal }
   )
+  syncDurableSessionIndex(result)
+  return result
 }
 
 export function registerAiVaultHandlers(options: AiVaultHandlerOptions = {}): void {
@@ -312,6 +323,11 @@ export function registerAiVaultHandlers(options: AiVaultHandlerOptions = {}): vo
     handleAiVaultGetFirstUserPrompt(args)
   )
   registerAiVaultDeleteHandler(aiVaultDeleteDeps)
+  ipcMain.handle(
+    'aiVault:rankSessions',
+    (_event, args: AiVaultRankSessionsArgs): Promise<AiVaultRankSessionsResult> =>
+      rankListedAiVaultSessions(args)
+  )
   // DOM focus/visibility events don't fire in the renderer on macOS app
   // activation, so refresh-on-refocus needs this main-process signal.
   app.on('browser-window-focus', (_event, window) => {
@@ -319,6 +335,30 @@ export function registerAiVaultHandlers(options: AiVaultHandlerOptions = {}): vo
       window.webContents.send('aiVault:windowFocused')
     }
   })
+}
+
+function syncDurableSessionIndex(result: AiVaultListResult): void {
+  try {
+    getAiVaultSessionFtsStore(join(app.getPath('userData'), 'ai-vault-session-fts.sqlite')).sync(
+      result.sessions
+    )
+  } catch (error) {
+    console.warn('[ai-vault] Failed to update session search index:', error)
+  }
+}
+
+async function rankListedAiVaultSessions(
+  args: AiVaultRankSessionsArgs
+): Promise<AiVaultRankSessionsResult> {
+  const settings = handlerOptions.getSettings?.()
+  if (!settings) {
+    return {
+      ok: true,
+      rankedIds: args.cards.map((card) => card.id),
+      usedModel: false
+    }
+  }
+  return rankAiVaultSessionsWithModel(args, settings)
 }
 
 function resetAiVaultCacheForTests(): void {

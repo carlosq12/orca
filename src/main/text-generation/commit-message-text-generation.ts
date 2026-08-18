@@ -104,7 +104,11 @@ export type RemoteCommitMessageExecResult = {
   spawnError?: string
 }
 
-export type TextGenerationOperation = 'commit-message' | 'pull-request-fields' | 'branch-name'
+export type TextGenerationOperation =
+  | 'commit-message'
+  | 'pull-request-fields'
+  | 'branch-name'
+  | 'session-history-search'
 
 export type CommitMessageGenerationTarget =
   | { kind: 'local'; cwd: string; env?: NodeJS.ProcessEnv; wslDistro?: string }
@@ -1287,4 +1291,35 @@ export async function generateBranchNameFromContext(
     }
   }
   return { success: true, slug, agentLabel: internalResult.agentLabel }
+}
+
+export async function generateTextFromPrompt(
+  prompt: string,
+  params: GenerateCommitMessageParams,
+  target: CommitMessageGenerationTarget
+): Promise<GenerateCommitMessageResult> {
+  const planned = planCommitMessageGeneration(params, prompt)
+  if (!planned.ok) {
+    return { success: false, error: planned.error }
+  }
+
+  const internalResult =
+    target.kind === 'remote'
+      ? await runRemotePlan(planned.plan, target, 'search ranking', 'session-history-search')
+      : await runLocalPlan(
+          planned.plan,
+          target.cwd,
+          target.env,
+          'search ranking',
+          'session-history-search',
+          target.wslDistro
+        )
+  if (!internalResult.success) {
+    return internalResult
+  }
+  return {
+    success: true,
+    message: internalResult.rawOutput.trim(),
+    agentLabel: internalResult.agentLabel
+  }
 }
