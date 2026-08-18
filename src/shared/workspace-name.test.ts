@@ -97,6 +97,39 @@ describe('getLinkedWorkItemWorkspaceName', () => {
     })
   })
 
+  it('prefers the identifier field matching the declared provider', () => {
+    // A partially populated item can carry an identifier left behind by another
+    // provider; the declared provider decides which field names the workspace.
+    expect(
+      getLinkedWorkItemWorkspaceName({
+        type: 'issue',
+        provider: 'plane',
+        number: 0,
+        title: 'Add OAuth login',
+        linearIdentifier: 'ENG-9',
+        planeIdentifier: 'PROJ-123'
+      })
+    ).toEqual({
+      displayName: 'PROJ-123 Add OAuth login',
+      seedName: 'proj-123-add-oauth-login'
+    })
+  })
+
+  it('treats a whitespace-only identifier as absent', () => {
+    expect(
+      getLinkedWorkItemWorkspaceName({
+        type: 'issue',
+        provider: 'plane',
+        number: 0,
+        title: 'Add OAuth login',
+        planeIdentifier: '   '
+      })
+    ).toEqual({
+      displayName: 'Add OAuth login',
+      seedName: 'add-oauth-login'
+    })
+  })
+
   it('carries a plane identifier the same way as linear and jira', () => {
     expect(
       getLinkedWorkItemWorkspaceName({

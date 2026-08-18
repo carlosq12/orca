@@ -137,13 +137,32 @@ function compactWords(input: string, maxWords = 4): string {
   return words.map(titleCaseWord).join(' ')
 }
 
-// Key-based providers each carry their identifier in their own field; only one
-// is ever set on a given item. Blank values are skipped rather than accepted,
-// so an empty field never masks a populated one.
+function declaredKeyIdentifier(item: WorkspaceIntentWorkItem): string | undefined {
+  switch (item.provider) {
+    case 'linear':
+      return item.linearIdentifier
+    case 'jira':
+      return item.jiraIdentifier
+    case 'plane':
+      return item.planeIdentifier
+    default:
+      return undefined
+  }
+}
+
+// Key-based providers each carry their identifier in their own field. The field
+// matching the declared provider wins, so an identifier left behind by another
+// provider on a partially populated item cannot name the workspace. Blank
+// values are skipped so an empty field never masks a populated one.
 function workItemKeyIdentifier(item: WorkspaceIntentWorkItem): string | undefined {
-  return [item.linearIdentifier, item.jiraIdentifier, item.planeIdentifier].find(
-    (identifier) => identifier
-  )
+  return [
+    declaredKeyIdentifier(item),
+    item.linearIdentifier,
+    item.jiraIdentifier,
+    item.planeIdentifier
+  ]
+    .map((identifier) => identifier?.trim())
+    .find((identifier) => identifier)
 }
 
 function compactWorkItemTitle(title: string, item: WorkspaceIntentWorkItem): string {
