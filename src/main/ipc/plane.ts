@@ -16,13 +16,16 @@ import {
 import { CancellableProviderRequests } from './cancellable-provider-requests'
 import { isPlanePriority } from '../../shared/plane-types'
 import type {
-  PlaneConnectArgs,
   PlaneProject,
   PlaneWorkItemUpdate,
   PlaneWorkspaceSelection
 } from '../../shared/plane-types'
 
 const searchRequests = new CancellableProviderRequests()
+
+function readString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
 
 function normalizeId(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
@@ -89,7 +92,17 @@ function normalizeWorkItemUpdate(value: unknown): PlaneWorkItemUpdate {
 }
 
 export function registerPlaneHandlers(): void {
-  ipcMain.handle('plane:connect', async (_event, args: PlaneConnectArgs) => connect(args))
+  ipcMain.handle('plane:connect', async (_event, args: Record<string, unknown>) =>
+    // Normalized like every other channel: connect() trims these before its own
+    // try block, so a non-string would surface as a TypeError across IPC rather
+    // than the intended "required" message.
+    connect({
+      baseUrl: readString(args?.baseUrl),
+      workspaceSlug: readString(args?.workspaceSlug),
+      apiToken: readString(args?.apiToken),
+      ...(readString(args?.appUrl) ? { appUrl: readString(args?.appUrl) } : {})
+    })
+  )
 
   ipcMain.handle('plane:disconnect', async (_event, args?: { workspaceId?: string }) => {
     disconnect(normalizeId(args?.workspaceId))

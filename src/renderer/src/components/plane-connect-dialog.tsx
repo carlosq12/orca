@@ -86,7 +86,11 @@ export function PlaneConnectDialog({ open, onOpenChange, onConnected }: Props): 
       onConnected?.()
     } catch (cause) {
       if (mountedRef.current) {
-        setError(cause instanceof Error ? cause.message : 'Connection failed')
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : translate('auto.components.PlaneConnectDialog.failed', 'Connection failed')
+        )
       }
     } finally {
       if (mountedRef.current) {

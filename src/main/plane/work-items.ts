@@ -1,7 +1,10 @@
 import { PLANE_WORK_ITEM_KEY_PATTERN } from '../../shared/plane-work-item-url'
 import type {
   PlaneComment,
+  PlaneLabel,
+  PlaneMember,
   PlaneProject,
+  PlaneState,
   PlaneWorkItem,
   PlaneWorkItemSearchResult
 } from '../../shared/plane-types'
@@ -14,7 +17,12 @@ import {
 } from './authenticated-request'
 import { PLANE_PAGE_SIZE, listAllPages } from './cursor-pagination'
 import { planeHtmlToText } from './description-markdown'
-import { findProjectByIdentifier, listStates } from './project-metadata'
+import {
+  findProjectByIdentifier,
+  listLabels,
+  listStates,
+  listWorkspaceMembers
+} from './project-metadata'
 import { mapPlaneMember, mapPlaneWorkItem } from './work-item-mapping'
 
 // Plane returns bare ids for these unless expansion is requested.
@@ -74,7 +82,50 @@ export async function getWorkItemByKey(
   if (!project) {
     return null
   }
-  return mapPlaneWorkItem(raw, { workspace: client.workspace, project })
+  return mapWithFallback(client, project, raw)
+}
+
+/**
+ * Maps one read, retrying through the relationship fallback when a deployment
+ * ignored `expand` and returned bare ids. Without this a direct read of such a
+ * work item resolved to null and looked like "not found".
+ */
+async function mapWithFallback(
+  client: PlaneClientForWorkspace,
+  project: PlaneProject,
+  raw: unknown
+): Promise<PlaneWorkItem | null> {
+  const mapped = mapPlaneWorkItem(raw, { workspace: client.workspace, project })
+  if (mapped) {
+    return mapped
+  }
+  const fallback = await loadRelationshipFallback(client, project)
+  return mapPlaneWorkItem(raw, { workspace: client.workspace, project, ...fallback })
+}
+
+/**
+ * Deployments that ignore `expand` return bare ids for state, assignees and
+ * labels. Loading all three keeps a degraded read complete instead of resolving
+ * the state and silently dropping the other two.
+ */
+async function loadRelationshipFallback(
+  client: PlaneClientForWorkspace,
+  project: PlaneProject
+): Promise<{
+  stateById: Map<string, PlaneState>
+  labelById: Map<string, PlaneLabel>
+  memberById: Map<string, PlaneMember>
+}> {
+  const [states, labels, members] = await Promise.all([
+    listStates(client, project.id),
+    listLabels(client, project.id),
+    listWorkspaceMembers(client)
+  ])
+  return {
+    stateById: new Map(states.map((state) => [state.id, state])),
+    labelById: new Map(labels.map((label) => [label.id, label])),
+    memberById: new Map(members.map((member) => [member.id, member]))
+  }
 }
 
 export async function getWorkItem(
@@ -88,7 +139,7 @@ export async function getWorkItem(
       { expand: WORK_ITEM_EXPAND }
     )}`
   )
-  return mapPlaneWorkItem(raw, { workspace: client.workspace, project })
+  return mapWithFallback(client, project, raw)
 }
 
 export async function listWorkItems(
@@ -116,13 +167,12 @@ export async function listWorkItems(
   if (!mapped.includes(null)) {
     return { items: mapped as PlaneWorkItem[], truncated }
   }
-  // A row only fails to map when its state could not be resolved, which happens
-  // on deployments that ignore `expand`. Re-map against the project's states
-  // rather than returning a silently short list.
-  const stateById = new Map((await listStates(client, project.id)).map((s) => [s.id, s]))
+  // Re-map against the project's relationships rather than returning a
+  // silently short list.
+  const fallback = await loadRelationshipFallback(client, project)
   return {
     items: items
-      .map((raw) => mapPlaneWorkItem(raw, { ...context, stateById }))
+      .map((raw) => mapPlaneWorkItem(raw, { ...context, ...fallback }))
       .filter((item): item is PlaneWorkItem => item !== null),
     truncated
   }
@@ -204,7 +254,13 @@ function mapSearchResult(raw: unknown): PlaneWorkItemSearchResult | null {
   const projectIdentifier =
     typeof record.project__identifier === 'string' ? record.project__identifier.toUpperCase() : null
   const projectId = typeof record.project_id === 'string' ? record.project_id : null
-  if (!id || !projectIdentifier || !projectId || !Number.isInteger(sequenceId)) {
+  if (
+    !id ||
+    !projectIdentifier ||
+    !projectId ||
+    !Number.isSafeInteger(sequenceId) ||
+    sequenceId <= 0
+  ) {
     return null
   }
   return {

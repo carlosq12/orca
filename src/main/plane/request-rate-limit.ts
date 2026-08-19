@@ -46,7 +46,7 @@ export function noteRateLimitHeaders(
   if (remaining === null || remaining > 0) {
     return
   }
-  parkBudget(budgetKey, resetAt(headers.get('x-ratelimit-reset'), now))
+  parkBudget(budgetKey, resetAt(headers.get('x-ratelimit-reset'), now), now)
 }
 
 /** A 429 is authoritative even when the budget headers are absent. */
@@ -60,7 +60,7 @@ export function noteRateLimited(
     retryAfter === null
       ? resetAt(headers.get('x-ratelimit-reset'), now)
       : now + Math.max(0, retryAfter) * 1000
-  parkBudget(budgetKey, until)
+  parkBudget(budgetKey, until, now)
   return getThrottleWaitMs(budgetKey, now)
 }
 
@@ -84,9 +84,15 @@ function readNumericHeader(
   return Number.isFinite(value) ? value : null
 }
 
-function parkBudget(budgetKey: string, until: number): void {
+function parkBudget(budgetKey: string, until: number, now = Date.now()): void {
+  // Why: an instance reporting the reset in milliseconds (or a huge
+  // Retry-After) would park a token years out. Callers only ever wait
+  // MAX_WAIT_MS, so storing more than that guarantees admission gives up
+  // instead of the budget clearing. Clamp the stored value to what a caller
+  // can actually observe.
+  const bounded = Math.min(until, now + MAX_WAIT_MS)
   const current = throttledUntilByBudget.get(budgetKey) ?? 0
-  throttledUntilByBudget.set(budgetKey, Math.max(current, until))
+  throttledUntilByBudget.set(budgetKey, Math.max(current, bounded))
 }
 
 // Plane sends a unix timestamp in seconds; tolerate instances that report a

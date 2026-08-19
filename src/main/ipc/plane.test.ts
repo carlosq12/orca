@@ -164,7 +164,7 @@ describe('limit clamping', () => {
 })
 
 describe('search cancellation', () => {
-  it('aborts a superseded request that reuses the same id', async () => {
+  it('ignores a cancel for a request that already settled', async () => {
     let observed: AbortSignal | undefined
     operations.planeSearchWorkItems.mockImplementation(async (args: { signal?: AbortSignal }) => {
       observed = args.signal

@@ -108,6 +108,25 @@ describe('getWorkItemByKey', () => {
     )
   })
 
+  it('retries a bare-id payload through the relationship fallback', async () => {
+    // Regression: a direct read of a work item from a deployment that ignores
+    // expand mapped to null and looked like "not found".
+    netFetchMock
+      .mockResolvedValueOnce(jsonResponse({ ...rawWorkItem(123), state: 's-todo' }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ id: 's-todo', name: 'Todo', group: 'unstarted' }],
+          next_page_results: false
+        })
+      )
+      .mockImplementation(async () => jsonResponse({ results: [], next_page_results: false }))
+    const { getWorkItemByKey } = await loadWorkItems()
+    await expect(getWorkItemByKey(client, 'PROJ-123', project)).resolves.toMatchObject({
+      key: 'PROJ-123',
+      state: { id: 's-todo', name: 'Todo' }
+    })
+  })
+
   it('returns null for a work item that does not exist', async () => {
     netFetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'Not found' }, 404))
     const { getWorkItemByKey } = await loadWorkItems()
@@ -167,16 +186,22 @@ describe('listWorkItems', () => {
           next_page_results: false
         })
       )
+      // The fallback loads states, labels and members so a degraded read stays
+      // complete rather than resolving only the state.
       .mockResolvedValueOnce(
         jsonResponse({
           results: [{ id: 's-todo', name: 'Todo', group: 'unstarted' }],
           next_page_results: false
         })
       )
+      .mockResolvedValueOnce(jsonResponse({ results: [], next_page_results: false }))
+      .mockResolvedValueOnce(jsonResponse({ results: [], next_page_results: false }))
     const { listWorkItems } = await loadWorkItems()
     const result = await listWorkItems(client, project)
     expect(result.items.map((item) => item.key)).toEqual(['PROJ-1', 'PROJ-2'])
-    expect(requestedUrls()[1]).toContain('/states/')
+    expect(requestedUrls().some((url) => url.includes('/states/'))).toBe(true)
+    expect(requestedUrls().some((url) => url.includes('/labels/'))).toBe(true)
+    expect(requestedUrls().some((url) => url.includes('/members/'))).toBe(true)
   })
 
   it('does not spend a states request when every row already mapped', async () => {
@@ -196,10 +221,39 @@ describe('listWorkItems', () => {
           next_page_results: false
         })
       )
-      .mockResolvedValueOnce(jsonResponse({ results: [], next_page_results: false }))
+      .mockImplementation(async () => jsonResponse({ results: [], next_page_results: false }))
     const { listWorkItems } = await loadWorkItems()
     const result = await listWorkItems(client, project)
     expect(result.items.map((item) => item.key)).toEqual(['PROJ-1'])
+  })
+
+  it('recovers assignees and labels too, not just the state', async () => {
+    netFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ ...rawWorkItem(1), state: 's-todo', assignees: ['u-1'], labels: ['l-1'] }],
+          next_page_results: false
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ id: 's-todo', name: 'Todo', group: 'unstarted' }],
+          next_page_results: false
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ results: [{ id: 'l-1', name: 'backend' }], next_page_results: false })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ member: { id: 'u-1', display_name: 'Ada' } }],
+          next_page_results: false
+        })
+      )
+    const { listWorkItems } = await loadWorkItems()
+    const result = await listWorkItems(client, project)
+    expect(result.items[0]?.labels.map((label) => label.name)).toEqual(['backend'])
+    expect(result.items[0]?.assignees.map((member) => member.displayName)).toEqual(['Ada'])
   })
 })
 

@@ -43,10 +43,15 @@ async function loadPlaneModules() {
       defaultSession: { resolveProxy: resolveProxyMock, setProxy: setProxyMock }
     }
   }))
-  vi.doMock('os', async () => {
+  // Both specifiers are mocked deliberately: the credential store imports
+  // `node:os`, and relying on one specifier resolving to the other would put
+  // real credentials under the developer's home directory if that ever changed.
+  const osMock = async () => {
     const actual = await vi.importActual<typeof Os>('os')
     return { ...actual, homedir: () => tempHome }
-  })
+  }
+  vi.doMock('os', osMock)
+  vi.doMock('node:os', osMock)
   // One import call per reset so the split modules share a single graph, and
   // therefore one copy of the credential caches and request queue, per test.
   const [client, store, api] = await Promise.all([

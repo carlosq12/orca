@@ -36,7 +36,9 @@ export function mapPlaneWorkItem(
   const record = raw as Record<string, unknown>
   const id = readString(record.id)
   const sequenceId = Number(record.sequence_id)
-  if (!id || !Number.isInteger(sequenceId)) {
+  // Why: parsePlaneWorkItemKey rejects non-positive and unsafe ids, so mapping
+  // a looser value here would mint a key that later parsing refuses.
+  if (!id || !Number.isSafeInteger(sequenceId) || sequenceId <= 0) {
     return null
   }
   const state = resolveState(record.state, context.stateById)

@@ -239,6 +239,12 @@ async function execute(
     return execute(budgetKey, url, apiToken, init, attempt + 1)
   }
   if (!response.ok) {
+    // Why: only the first 429 took the retry path above. Without this a
+    // repeated 429 -- especially one carrying no x-ratelimit-remaining -- would
+    // leave the budget clear and the next caller would send immediately.
+    if (response.status === 429) {
+      noteRateLimited(budgetKey, response.headers)
+    }
     throw new PlaneApiError(await readPlaneError(response), response.status)
   }
   if (response.status === 204) {

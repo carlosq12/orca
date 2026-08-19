@@ -979,6 +979,9 @@
         "description": "Running Orca terminals are hosted by a daemon started by a previous Orca installation. macOS may not apply Orca’s Accessibility, Automation, or protected-file permissions to them. Restart the daemon from Manage Sessions to restore access. This will close all running Orca terminals.",
         "openManageSessions": "Open Manage Sessions",
         "dismiss": "Dismiss"
+      },
+      "usePlaneConnection": {
+        "failed": "Unable to check Plane access"
       }
     },
     "components": {
@@ -11314,7 +11317,8 @@
           "connect": "Connect Plane",
           "test": "Test",
           "disconnect": "Disconnect",
-          "help": "Connect with a workspace slug and personal access token. Credentials are stored by the active runtime."
+          "help": "Connect with a workspace slug and personal access token. Credentials are stored by the active runtime.",
+          "failed": "Plane request failed"
         }
       },
       "right": {
@@ -15917,7 +15921,8 @@
         "tokenHelp": "Create one in Plane → Profile settings → Personal access tokens.",
         "cancel": "Cancel",
         "connecting": "Connecting…",
-        "connect": "Connect Plane"
+        "connect": "Connect Plane",
+        "failed": "Connection failed"
       },
       "TaskPagePlaneSurface": {
         "connectTitle": "Connect your Plane workspace",
@@ -15927,7 +15932,9 @@
         "project": "Select project",
         "shown": "shown",
         "refresh": "Refresh Plane work items",
-        "empty": "No work items found in this project."
+        "empty": "No work items found in this project.",
+        "projectsError": "Unable to load projects",
+        "workItemsError": "Unable to load work items"
       },
       "TaskPagePlaneWorkItemList": {
         "unassigned": "Unassigned",

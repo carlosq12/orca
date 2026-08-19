@@ -7,7 +7,12 @@ import type {
   PlaneWorkItemUpdate
 } from '../../shared/plane-types'
 import { buildPlaneWorkItemUrl } from '../../shared/plane-work-item-url'
-import { planeRequest, workspacePath, type PlaneClientForWorkspace } from './authenticated-request'
+import {
+  isPlaneAuthError,
+  planeRequest,
+  workspacePath,
+  type PlaneClientForWorkspace
+} from './authenticated-request'
 import { textToPlaneHtml } from './description-markdown'
 import { getWorkItem } from './work-items'
 
@@ -42,6 +47,17 @@ function buildUpdatePayload(update: PlaneWorkItemUpdate): Record<string, unknown
   return payload
 }
 
+/**
+ * Writes report failures as a result rather than throwing, but a revoked token
+ * must still reach withClient in provider-operations — otherwise a 401 on a
+ * write leaves the stored credential in place until an unrelated read fails.
+ */
+function rethrowAuthFailure(error: unknown): void {
+  if (isPlaneAuthError(error)) {
+    throw error
+  }
+}
+
 export async function updateWorkItem(
   client: PlaneClientForWorkspace,
   project: PlaneProject,
@@ -63,6 +79,7 @@ export async function updateWorkItem(
     )
     return { ok: true }
   } catch (error) {
+    rethrowAuthFailure(error)
     return { ok: false, error: error instanceof Error ? error.message : 'Update failed.' }
   }
 }
@@ -106,6 +123,7 @@ export async function createWorkItem(
     const key = `${project.identifier}-${sequenceId}`
     return { ok: true, id, key, url: buildPlaneWorkItemUrl(client.workspace, key) }
   } catch (error) {
+    rethrowAuthFailure(error)
     return { ok: false, error: error instanceof Error ? error.message : 'Create failed.' }
   }
 }
@@ -128,6 +146,7 @@ export async function addComment(
     )
     return { ok: true }
   } catch (error) {
+    rethrowAuthFailure(error)
     return { ok: false, error: error instanceof Error ? error.message : 'Comment failed.' }
   }
 }

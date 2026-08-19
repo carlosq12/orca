@@ -39,28 +39,71 @@ export function TaskPagePlaneSurface({
     if (!status.connected) {
       return
     }
+    // Why: a superseded response must not write state. Every other provider
+    // effect in TaskPage guards the same way.
+    let cancelled = false
     void planeListProjects(settings, {})
       .then((next) => {
+        if (cancelled) {
+          return
+        }
         setProjects(next)
         setProjectId((current) => current || next[0]?.id || '')
       })
-      .catch((cause) =>
-        setError(cause instanceof Error ? cause.message : 'Unable to load projects')
-      )
+      .catch((cause) => {
+        if (cancelled) {
+          return
+        }
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : translate(
+                'auto.components.TaskPagePlaneSurface.projectsError',
+                'Unable to load projects'
+              )
+        )
+      })
+    return () => {
+      cancelled = true
+    }
   }, [settings, status.connected])
 
   useEffect(() => {
     if (!project) {
       return
     }
+    // Why: switching project mid-flight would otherwise let the previous
+    // project's rows land under the new selection.
+    let cancelled = false
     setLoading(true)
     setError(null)
     void planeListWorkItems(settings, { project, limit: 100 })
-      .then((result) => setItems(result.items))
-      .catch((cause) =>
-        setError(cause instanceof Error ? cause.message : 'Unable to load work items')
-      )
-      .finally(() => setLoading(false))
+      .then((result) => {
+        if (!cancelled) {
+          setItems(result.items)
+        }
+      })
+      .catch((cause) => {
+        if (cancelled) {
+          return
+        }
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : translate(
+                'auto.components.TaskPagePlaneSurface.workItemsError',
+                'Unable to load work items'
+              )
+        )
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
   }, [project, refreshNonce, settings])
 
   if (checking) {

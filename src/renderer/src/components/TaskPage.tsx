@@ -419,6 +419,7 @@ import {
   type JiraPrioritiesBySite
 } from './jira-issue-sorter'
 import { TaskPageJiraSortControls } from './task-page-jira-sort-controls'
+import { bindTaskPagePlaneItemSourceContext } from './task-page-plane-item-source-context'
 import { bindTaskPageJiraItemSourceContext } from './task-page-jira-item-source-context'
 import {
   normalizeVisibleTaskProviders,
@@ -8872,13 +8873,21 @@ export default function TaskPage(): React.JSX.Element {
         url: item.url,
         planeIdentifier: item.key
       }
+      // Why: two Plane deployments can own the same PROJ-123, so the workspace
+      // and project identity travel with the link.
+      const taskSourceContext = bindTaskPagePlaneItemSourceContext({
+        item,
+        hostId: accountBackedTaskSourceHostId,
+        projectId: fallbackTaskSourceProjectId
+      })
       openModal('new-workspace-composer', {
         linkedWorkItem,
+        ...(taskSourceContext ? { taskSourceContext } : {}),
         prefilledName: getPlaneWorkItemWorkspaceSeed(item),
         telemetrySource: 'sidebar'
       })
     },
-    [openModal]
+    [accountBackedTaskSourceHostId, fallbackTaskSourceProjectId, openModal]
   )
 
   const taskPageListChromeHidden = shouldHideTaskPageListChrome({
