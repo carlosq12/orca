@@ -28,21 +28,16 @@ export function useAiVaultSessionSearch(args: {
   const [aiError, setAiError] = useState<string | null>(null)
   const requestIdRef = useRef(0)
 
-  useEffect(() => {
+  // Why: sync during render so the first keystroke/list paint uses the index, not an empty post-effect cache.
+  const lexicalSessions = useMemo(() => {
     indexRef.current.sync(sessions, {
       sessionProjectById: filters.sessionProjectById,
       projectLabelByKey: filters.projectLabelByKey
     })
-  }, [filters.projectLabelByKey, filters.sessionProjectById, sessions])
-
-  // Why: keystrokes must filter the in-panel list immediately; AI ranking is opt-in via runAiSearch.
-  const lexicalSessions = useMemo(
-    () =>
-      filterAiVaultSessions(sessions, filters, {
-        index: indexRef.current
-      }),
-    [filters, sessions]
-  )
+    return filterAiVaultSessions(sessions, filters, {
+      index: indexRef.current
+    })
+  }, [filters, sessions])
 
   useEffect(() => {
     setAiResult(null)

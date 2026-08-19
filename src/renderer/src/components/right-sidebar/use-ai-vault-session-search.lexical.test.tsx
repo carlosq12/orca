@@ -7,7 +7,21 @@ import { createAiVaultTestSession } from '../../../../shared/ai-vault-session-te
 import type { AiVaultSessionFilterState } from '../../../../shared/ai-vault-session-filters'
 import { useAiVaultSessionSearch } from './use-ai-vault-session-search'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
 const rankSessions = vi.fn()
+const sessions = [
+  createAiVaultTestSession({
+    id: 'claude:1',
+    title: 'Linux pairing notes'
+  }),
+  createAiVaultTestSession({
+    id: 'claude:2',
+    title: 'Windows path quoting'
+  })
+]
+const agents = ['claude'] as const
+const activeWorktreePaths: string[] = []
 
 type HookState = ReturnType<typeof useAiVaultSessionSearch>
 
@@ -15,22 +29,12 @@ let latestState: HookState | null = null
 const roots: Root[] = []
 
 function HookProbe({ query }: { query: string }): null {
-  const sessions = [
-    createAiVaultTestSession({
-      id: 'claude:1',
-      title: 'Linux pairing notes'
-    }),
-    createAiVaultTestSession({
-      id: 'claude:2',
-      title: 'Windows path quoting'
-    })
-  ]
   const filters: AiVaultSessionFilterState = {
     query,
-    agents: ['claude'],
+    agents,
     scope: 'all',
     sort: 'updated',
-    activeWorktreePaths: [],
+    activeWorktreePaths,
     hideEmptySessions: true
   }
   latestState = useAiVaultSessionSearch({

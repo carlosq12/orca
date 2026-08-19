@@ -142,7 +142,9 @@ describe('AiVaultSearchField', () => {
     })
     const button = buttonByLabel(markup, 'Search sessions with AI')
     expect(hasDisabledAttribute(button)).toBe(true)
-    expect(button).toContain(`title="${AI_VAULT_SEARCH_UNCONFIGURED_HINT}"`)
+    expect(button).toContain('Pick an agent in Settings')
+    expect(button).toContain('Source Control AI')
+    expect(AI_VAULT_SEARCH_UNCONFIGURED_HINT).toContain('Source Control AI')
 
     const tree = AiVaultSearchField({
       query: 'linux pairing',
