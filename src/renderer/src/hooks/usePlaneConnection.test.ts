@@ -58,3 +58,32 @@ describe('shared Plane connection state', () => {
     expect(planeStatusMock).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('environment scoping', () => {
+  it('does not hand a pending request for one environment to another', async () => {
+    // Regression: the shared in-flight promise was returned regardless of
+    // environment, so switching hosts showed the previous host's status.
+    const { refreshPlaneConnection, resetPlaneConnectionState } = await loadHook()
+    resetPlaneConnectionState()
+
+    let resolveFirst: ((value: unknown) => void) | undefined
+    planeStatusMock.mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+    planeStatusMock.mockResolvedValueOnce({ connected: true, viewer: null })
+
+    const first = refreshPlaneConnection({ activeRuntimeEnvironmentId: 'env-a' })
+    const second = refreshPlaneConnection({ activeRuntimeEnvironmentId: 'env-b' })
+    expect(first).not.toBe(second)
+    expect(planeStatusMock).toHaveBeenCalledTimes(2)
+
+    resolveFirst?.({ connected: false, viewer: null })
+    await Promise.all([first, second])
+  })
+
+  it('still collapses repeat refreshes for the same environment', async () => {
+    const { refreshPlaneConnection, resetPlaneConnectionState } = await loadHook()
+    resetPlaneConnectionState()
+    const settings = { activeRuntimeEnvironmentId: 'env-a' }
+    await Promise.all([refreshPlaneConnection(settings), refreshPlaneConnection(settings)])
+    expect(planeStatusMock).toHaveBeenCalledTimes(1)
+  })
+})

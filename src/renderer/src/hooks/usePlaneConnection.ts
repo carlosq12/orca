@@ -25,8 +25,12 @@ type PlaneConnectionSettings = Pick<GlobalSettings, 'activeRuntimeEnvironmentId'
  */
 let state: PlaneConnectionState = { status: DISCONNECTED, checking: true, error: null }
 const listeners = new Set<() => void>()
-// Collapses the mount-time refresh every consumer fires into a single request.
-let inFlight: Promise<void> | null = null
+// Keyed by environment: sharing one in-flight promise across environments
+// returned the previous host's status for the new one.
+let inFlight: { key: string; promise: Promise<void> } | null = null
+// Only the newest request may commit; an older one resolving later must not
+// overwrite it.
+let generation = 0
 
 function setState(next: PlaneConnectionState): void {
   state = next
@@ -43,14 +47,25 @@ function subscribe(listener: () => void): () => void {
 }
 
 export async function refreshPlaneConnection(settings: PlaneConnectionSettings): Promise<void> {
-  if (inFlight) {
-    return inFlight
+  const key = settings?.activeRuntimeEnvironmentId ?? ''
+  if (inFlight?.key === key) {
+    return inFlight.promise
   }
+  const current = ++generation
   setState({ ...state, checking: true, error: null })
-  inFlight = (async () => {
-    try {
-      setState({ status: await planeStatus(settings), checking: false, error: null })
-    } catch (cause) {
+  const promise = runStatusCheck(settings, current)
+  inFlight = { key, promise }
+  return promise
+}
+
+async function runStatusCheck(settings: PlaneConnectionSettings, current: number): Promise<void> {
+  try {
+    const status = await planeStatus(settings)
+    if (current === generation) {
+      setState({ status, checking: false, error: null })
+    }
+  } catch (cause) {
+    if (current === generation) {
       setState({
         status: DISCONNECTED,
         checking: false,
@@ -59,24 +74,25 @@ export async function refreshPlaneConnection(settings: PlaneConnectionSettings):
             ? cause.message
             : translate('auto.hooks.usePlaneConnection.failed', 'Unable to check Plane access')
       })
-    } finally {
+    }
+  } finally {
+    // A newer request already owns inFlight; leave it alone.
+    if (current === generation) {
       inFlight = null
     }
-  })()
-  return inFlight
+  }
 }
 
 /** Test seam: drops the shared state so suites cannot leak into each other. */
 export function resetPlaneConnectionState(): void {
   state = { status: DISCONNECTED, checking: true, error: null }
   inFlight = null
+  generation = 0
   listeners.clear()
 }
 
 export function usePlaneConnection(): PlaneConnectionState & { refresh: () => Promise<void> } {
-  // Why: subscribing to the whole settings object re-created `refresh` on any
-  // unrelated change (theme, terminal options, ...), re-firing the effect in
-  // every consumer and flipping `checking` for a connection that had not moved.
+  // Subscribing to the whole settings object re-fired this for every unrelated change.
   const activeRuntimeEnvironmentId = useAppStore(
     (appState) => appState.settings?.activeRuntimeEnvironmentId
   )

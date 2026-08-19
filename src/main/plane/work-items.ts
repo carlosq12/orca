@@ -85,12 +85,8 @@ export async function getWorkItemByKey(
   return mapWithFallback(client, project, raw)
 }
 
-/**
- * A payload can expand `state` while still returning bare ids for labels or
- * assignees. Mapping then succeeds and silently yields empty arrays, so a
- * null result is not a sufficient trigger for the fallback — compare what the
- * payload offered against what resolved.
- */
+// A payload can expand `state` yet return bare label/assignee ids, so a null
+// result is not a sufficient trigger for the fallback.
 function droppedRelationships(raw: unknown, mapped: PlaneWorkItem): boolean {
   const record = (raw ?? {}) as Record<string, unknown>
   const offered = (value: unknown): number => (Array.isArray(value) ? value.length : 0)

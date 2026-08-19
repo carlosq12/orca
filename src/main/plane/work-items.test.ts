@@ -205,8 +205,7 @@ describe('listWorkItems', () => {
   })
 
   it('falls back when the state expanded but labels and assignees are bare ids', async () => {
-    // Regression: mapping succeeded on the expanded state, so the fallback was
-    // skipped and the bare label/assignee ids were silently dropped to [].
+    // Regression: an expanded state skipped the fallback, dropping bare ids to [].
     netFetchMock
       .mockResolvedValueOnce(
         jsonResponse({
