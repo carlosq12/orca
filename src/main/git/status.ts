@@ -217,6 +217,11 @@ export type GetStatusOptions = GitRuntimeOptions & {
    */
   limit?: number
   bypassEffectiveUpstreamNegativeCache?: boolean
+  /** Pass `--ignore-submodules=none` so submodule rows survive a superproject
+   *  whose `.gitmodules` sets `ignore = all`. Off by default: that config is
+   *  deliberate in most repos, and flipping it would add a gitlink row per
+   *  submodule to every panel. */
+  showSubmoduleChanges?: boolean
   /** Paths Orca may have symlinked into this worktree (per-user shared paths
    *  plus `orca.yaml` shared directories). Untracked entries that are one of
    *  these *and* really symlinks are dropped: Git cannot ignore them when the
@@ -252,6 +257,9 @@ function getStatusReadKey(worktreePath: string, options: GetStatusOptions): stri
     // this fork point, so a shared lease must never serve one to the other.
     options.branchLineTotalMergeBase ?? '',
     options.bypassEffectiveUpstreamNegativeCache === true,
+    // Why: this adds submodule entries, so a shared lease must not serve a read
+    // taken without it.
+    options.showSubmoduleChanges === true,
     limit,
     // Why: this changes which entries survive, so it must not share a cache slot.
     options.sharedLinkPaths ?? []
@@ -314,6 +322,11 @@ async function runGetStatus(
   ]
   if (options.includeIgnored) {
     statusArgs.push('--ignored=matching')
+  }
+  // Why: without this, git honors `.gitmodules` `ignore = all` and omits every
+  // submodule entry, so Source Control has no row to expand.
+  if (options.showSubmoduleChanges) {
+    statusArgs.push('--ignore-submodules=none')
   }
 
   // Why: stream + parse and stop at `limit` so a huge un-ignored folder can't buffer enough to crash the process.

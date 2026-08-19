@@ -31,6 +31,7 @@ export const GIT_METHODS: RpcMethod[] = [
         params.bypassEffectiveUpstreamNegativeCache === undefined &&
         params.reuseLineStats === undefined &&
         params.branchLineTotalMergeBase === undefined &&
+        params.showSubmoduleChanges === undefined &&
         signal === undefined
           ? undefined
           : {
@@ -41,6 +42,7 @@ export const GIT_METHODS: RpcMethod[] = [
                 ? { bypassEffectiveUpstreamNegativeCache: true }
                 : {}),
               ...(params.reuseLineStats === true ? { reuseLineStats: true } : {}),
+              ...(params.showSubmoduleChanges === true ? { showSubmoduleChanges: true } : {}),
               ...(params.branchLineTotalMergeBase === undefined
                 ? {}
                 : { branchLineTotalMergeBase: params.branchLineTotalMergeBase }),
