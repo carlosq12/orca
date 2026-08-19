@@ -138,7 +138,7 @@ export function PlaneConnectDialog({ open, onOpenChange, onConnected }: Props): 
             )}
           >
             <ToggleGroupItem value="cloud" className="h-8 px-3 text-xs">
-              Plane Cloud
+              {translate('auto.components.PlaneConnectDialog.cloud', 'Plane Cloud')}
             </ToggleGroupItem>
             <ToggleGroupItem value="self-hosted" className="h-8 px-3 text-xs">
               {translate('auto.components.PlaneConnectDialog.selfHosted', 'Self-hosted')}
@@ -152,7 +152,10 @@ export function PlaneConnectDialog({ open, onOpenChange, onConnected }: Props): 
               <Input
                 id={baseUrlId}
                 autoFocus
-                placeholder="https://plane.example.com"
+                placeholder={translate(
+                  'auto.components.PlaneConnectDialog.baseUrlPlaceholder',
+                  'https://plane.example.com'
+                )}
                 value={baseUrl}
                 onChange={(event) => {
                   setBaseUrl(event.target.value)
@@ -168,7 +171,7 @@ export function PlaneConnectDialog({ open, onOpenChange, onConnected }: Props): 
             <Input
               id={slugId}
               autoFocus={!selfHosted}
-              placeholder="acme"
+              placeholder={translate('auto.components.PlaneConnectDialog.slugPlaceholder', 'acme')}
               value={workspaceSlug}
               onChange={(event) => {
                 setWorkspaceSlug(event.target.value)

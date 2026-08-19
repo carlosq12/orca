@@ -15922,7 +15922,10 @@
         "cancel": "Cancel",
         "connecting": "Connecting…",
         "connect": "Connect Plane",
-        "failed": "Connection failed"
+        "failed": "Connection failed",
+        "cloud": "Plane Cloud",
+        "baseUrlPlaceholder": "https://plane.example.com",
+        "slugPlaceholder": "acme"
       },
       "TaskPagePlaneSurface": {
         "connectTitle": "Connect your Plane workspace",

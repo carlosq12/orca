@@ -145,7 +145,11 @@ function declaredKeyIdentifier(item: WorkspaceIntentWorkItem): string | undefine
       return item.jiraIdentifier
     case 'plane':
       return item.planeIdentifier
-    default:
+    // Listed rather than defaulted: the exhaustiveness check is what will flag
+    // the next provider added to the union.
+    case 'github':
+    case 'gitlab':
+    case undefined:
       return undefined
   }
 }
