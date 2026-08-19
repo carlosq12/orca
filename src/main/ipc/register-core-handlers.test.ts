@@ -550,7 +550,8 @@ describe('registerCoreHandlers', () => {
         scanRuntimeAiVaultSessions: expect.any(Function),
         prepareRuntimeSessionResume: expect.any(Function),
         getSettings: expect.any(Function),
-        getRepo: expect.any(Function)
+        getRepo: expect.any(Function),
+        getWslDistroForRepo: expect.any(Function)
       })
     )
     expect(aiVaultOptions.getActiveRuntimeAiVaultHostInfos()).toEqual([])

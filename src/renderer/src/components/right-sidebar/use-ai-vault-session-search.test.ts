@@ -8,7 +8,7 @@ describe('session history AI retrieval', () => {
       id: 'claude:1',
       title: 'Linux pairing'
     })
-    const rerank = vi.fn(async () => ['claude:1'])
+    const rerank = vi.fn(async () => ({ rankedIds: ['claude:1'], usedModel: true }))
 
     const result = await searchAiVaultSessionsWithAi({
       sessions: [session],

@@ -56,15 +56,27 @@ export function useAiVaultSessionSearch(args: {
   const candidateIdKey = lexicalSessions.map((session) => session.id).join('\n')
 
   useEffect(() => {
+    // Why: a slower AI/rg request must not restore hits from a previous query,
+    // host, project, or workspace scope after the user already changed inputs.
+    requestIdRef.current += 1
+    rgRequestIdRef.current += 1
     setAiResult(null)
     setAiError(null)
+    setAiLoading(false)
+    setRgMatchedIds(null)
+    setRgLoading(false)
+    setUsedRg(false)
   }, [
+    filters.activeProjectKey,
+    filters.activeWorktreePaths,
     filters.agents,
     filters.hideEmptySessions,
     filters.hosts,
+    filters.projectLabelByKey,
     filters.query,
     filters.scope,
     filters.searchScope,
+    filters.sessionProjectById,
     filters.sort,
     filters.timeRange,
     sessions
@@ -166,7 +178,7 @@ export function useAiVaultSessionSearch(args: {
           if (!ranked.ok && ranked.error) {
             throw new Error(ranked.error)
           }
-          return ranked.rankedIds
+          return { rankedIds: ranked.rankedIds, usedModel: ranked.usedModel }
         }
       })
       if (requestIdRef.current === requestId) {

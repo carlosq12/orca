@@ -5,8 +5,10 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { AiVaultSearchScopeControl } from './AiVaultSearchScopeControl'
 
-export const AI_VAULT_SEARCH_UNCONFIGURED_HINT =
+export const AI_VAULT_SEARCH_UNCONFIGURED_HINT = translate(
+  'auto.components.right.sidebar.AiVaultSearchField.65b6a40200',
   'Pick an agent in Settings -> Git -> Source Control AI.'
+)
 
 export function AiVaultSearchField({
   query,
@@ -66,6 +68,10 @@ export function AiVaultSearchField({
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
+            // Why: IME Enter confirms a composition and must not submit AI search.
+            if (event.nativeEvent.isComposing) {
+              return
+            }
             // Why: Enter is a shortcut when the field is focused; the labeled button is the primary AI affordance.
             if (event.key === 'Enter' && canRunAi) {
               event.preventDefault()

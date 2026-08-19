@@ -12526,6 +12526,9 @@
               }
             }
           },
+          "AiVaultSearchField": {
+            "65b6a40200": "Pick an agent in Settings -> Git -> Source Control AI."
+          },
           "AiVaultPanel": {
             "resumeCommandCopied": "Resume command copied",
             "valueCopied": "{{value0}} copied",

@@ -24,9 +24,10 @@ describe('searchAiVaultSessionsWithAi', () => {
     })
     const index = new AiVaultSessionSearchIndex()
     index.sync([linux, wizard])
-    const rerank = vi.fn(async (_query: string, cards: readonly { id: string }[]) =>
-      cards.map((card) => card.id)
-    )
+    const rerank = vi.fn(async (_query: string, cards: readonly { id: string }[]) => ({
+      rankedIds: cards.map((card) => card.id),
+      usedModel: true
+    }))
 
     const result = await searchAiVaultSessionsWithAi({
       sessions: [linux, wizard],
@@ -69,6 +70,34 @@ describe('searchAiVaultSessionsWithAi', () => {
         searchScope: 'title'
       },
       options: { index }
+    })
+
+    expect(result.usedModel).toBe(false)
+    expect(result.sessions.map((entry) => entry.id)).toEqual(['claude:1'])
+  })
+
+  it('preserves usedModel: false from a successful lexical fallback rerank', async () => {
+    const session = createAiVaultTestSession({
+      id: 'claude:1',
+      title: 'Linux pairing'
+    })
+    const rerank = vi.fn(async () => ({
+      rankedIds: ['claude:1'],
+      usedModel: false
+    }))
+
+    const result = await searchAiVaultSessionsWithAi({
+      sessions: [session],
+      filters: {
+        query: 'pairing',
+        agents: ['claude'],
+        scope: 'all',
+        sort: 'updated',
+        activeWorktreePaths: [],
+        hideEmptySessions: true,
+        searchScope: 'title'
+      },
+      rerank
     })
 
     expect(result.usedModel).toBe(false)

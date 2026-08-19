@@ -25,10 +25,15 @@ export type AiVaultAiSearchResult = {
   candidateCount: number
 }
 
+export type AiVaultSessionRerankResult = {
+  rankedIds: readonly string[]
+  usedModel: boolean
+}
+
 export type AiVaultSessionRerankFn = (
   query: string,
   cards: readonly AiVaultSessionRankCard[]
-) => Promise<readonly string[]>
+) => Promise<AiVaultSessionRerankResult>
 
 export type AiVaultRankSessionsArgs = {
   query: string
@@ -149,10 +154,10 @@ export async function searchAiVaultSessionsWithAi(args: {
   }
 
   const cards = limited.map(toAiVaultSessionRankCard)
-  const rankedIds = await args.rerank(args.filters.query, cards)
+  const ranked = await args.rerank(args.filters.query, cards)
   return {
-    sessions: orderSessionsByIds(scored, rankedIds),
-    usedModel: true,
+    sessions: orderSessionsByIds(scored, ranked.rankedIds),
+    usedModel: ranked.usedModel,
     candidateCount: limited.length
   }
 }
@@ -199,7 +204,7 @@ function extractJsonBlock(output: string): string {
   }
   const start = output.indexOf('[')
   const end = output.lastIndexOf(']')
-  if (start >= 0 && end > start) {
+  if (start !== -1 && end > start) {
     return output.slice(start, end + 1)
   }
   return output

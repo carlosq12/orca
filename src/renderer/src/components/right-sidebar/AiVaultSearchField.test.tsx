@@ -115,9 +115,16 @@ describe('AiVaultSearchField', () => {
 
     const input = findByAriaLabel(tree, 'Search sessions')
     const preventDefault = vi.fn()
-    ;(input.props.onKeyDown as (event: { key: string; preventDefault: () => void }) => void)({
+    ;(
+      input.props.onKeyDown as (event: {
+        key: string
+        preventDefault: () => void
+        nativeEvent: { isComposing: boolean }
+      }) => void
+    )({
       key: 'Enter',
-      preventDefault
+      preventDefault,
+      nativeEvent: { isComposing: false }
     })
 
     expect(preventDefault).toHaveBeenCalled()
@@ -143,9 +150,34 @@ describe('AiVaultSearchField', () => {
       })
     )
     const input = findByAriaLabel(tree, 'Search sessions')
-    ;(input.props.onKeyDown as (event: { key: string; preventDefault: () => void }) => void)({
+    ;(
+      input.props.onKeyDown as (event: {
+        key: string
+        preventDefault: () => void
+        nativeEvent: { isComposing: boolean }
+      }) => void
+    )({
       key: 'Enter',
-      preventDefault: vi.fn()
+      preventDefault: vi.fn(),
+      nativeEvent: { isComposing: false }
+    })
+    expect(onAiSearch).not.toHaveBeenCalled()
+  })
+
+  it('ignores Enter while an IME composition is active', () => {
+    const onAiSearch = vi.fn()
+    const tree = AiVaultSearchField(fieldProps({ onAiSearch }))
+    const input = findByAriaLabel(tree, 'Search sessions')
+    ;(
+      input.props.onKeyDown as (event: {
+        key: string
+        preventDefault: () => void
+        nativeEvent: { isComposing: boolean }
+      }) => void
+    )({
+      key: 'Enter',
+      preventDefault: vi.fn(),
+      nativeEvent: { isComposing: true }
     })
     expect(onAiSearch).not.toHaveBeenCalled()
   })

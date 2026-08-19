@@ -1,5 +1,4 @@
 import { app, ipcMain } from 'electron'
-import { join } from 'path'
 import {
   configureAiVaultSessionSources,
   listAiVaultSessions as listCachedLocalAiVaultSessions,
@@ -10,10 +9,8 @@ import { deleteAiVaultSession, registerAiVaultDeleteHandler } from './ai-vault-d
 import { listAiVaultSubagentSessions } from './ai-vault-subagent-list'
 import {
   aiVaultScanIssueResult,
-  cancelledAiVaultListResult,
-  mergeAiVaultListResults
+  cancelledAiVaultListResult
 } from '../ai-vault/session-list-results'
-import { scanSshAiVaultSessions } from '../ai-vault/ssh-session-list'
 import { AiVaultScanCoordinator } from '../ai-vault/ai-vault-scan-coordinator'
 import type { AiVaultDeleteSessionArgs } from '../../shared/ai-vault-session-deletion'
 import {
@@ -27,22 +24,9 @@ import {
 } from '../../shared/ai-vault-types'
 import { handleAiVaultGetFirstUserPrompt } from '../ai-vault/session-first-user-prompt-handler'
 import { registerAiVaultResumeHandler, type AiVaultResumeHandlerOptions } from './ai-vault-resume'
-import {
-  LOCAL_EXECUTION_HOST_ID,
-  parseExecutionHostId,
-  requestedExecutionHostScope,
-  toRuntimeExecutionHostId,
-  toSshExecutionHostId,
-  type ExecutionHostScope
-} from '../../shared/execution-host'
-import { getActiveSshAiVaultHostInfos } from './ssh'
+import { LOCAL_EXECUTION_HOST_ID, requestedExecutionHostScope } from '../../shared/execution-host'
 import { createSenderScopedRequestCancellations } from './sender-scoped-request-cancellation'
-import { discoverAiVaultHosts, type AiVaultHostDiscoveryResult } from './ai-vault-host-discovery'
-import {
-  scanRuntimeAiVaultSessions,
-  type RuntimeAiVaultHostInfo,
-  type RuntimeAiVaultScanner
-} from './ai-vault-runtime-scan'
+import type { RuntimeAiVaultHostInfo, RuntimeAiVaultScanner } from './ai-vault-runtime-scan'
 import {
   invalidateAiVaultHostLegCache,
   resetAiVaultHostLegCacheForTests,
@@ -57,30 +41,24 @@ import {
   resolveAiVaultSessionTitlesByHost,
   type RuntimeAiVaultSessionTitleResolver
 } from './ai-vault-session-title-routing'
+import type { GlobalSettings } from '../../shared/global-settings-types'
+import type { Repo } from '../../shared/repo-types'
 import type {
   AiVaultRankSessionsArgs,
   AiVaultRankSessionsResult
 } from '../../shared/ai-vault-session-ai-query'
-import type { GlobalSettings } from '../../shared/global-settings-types'
-import type { Repo } from '../../shared/repo-types'
 import type {
   AiVaultSearchSessionsArgs,
   AiVaultSearchSessionsResult
 } from '../../shared/ai-vault-session-search-scope'
-import { isAiVaultRgSearchScope } from '../../shared/ai-vault-session-search-scope'
-import type { AiVaultSession } from '../../shared/ai-vault-types'
-import { rankAiVaultSessionsWithModel } from '../ai-vault/session-ai-rerank'
-import { searchAiVaultSessionsWithRg } from '../ai-vault/session-transcript-rg'
-import { getAiVaultSessionFtsStore } from '../ai-vault/session-search-store'
-
-const AI_VAULT_ALL_HOST_RUNTIME_TIMEOUT_MS = 3_000
-// Why: a remote home with many agent roots routinely needs seconds to walk,
-// stat and parse. The old shared 3s bound emptied healthy SSH hosts in the
-// all-hosts view; the relay gets a real scan budget and the whole leg (relay
-// attempt plus any legacy crawl) stays bounded so one host can't hold the
-// merge open.
-const AI_VAULT_ALL_HOST_SSH_RELAY_TIMEOUT_MS = 15_000
-const AI_VAULT_ALL_HOST_SSH_TIMEOUT_MS = 20_000
+import {
+  clearListedAiVaultSessions,
+  rankListedAiVaultSessions,
+  rememberListedAiVaultSessions,
+  searchListedAiVaultSessions,
+  syncDurableSessionIndex
+} from '../ai-vault/listed-session-search'
+import { scanAiVaultSessionsByHostScope } from '../ai-vault/session-host-scan'
 
 type AiVaultHandlerOptions = AiVaultSessionSources &
   AiVaultResumeHandlerOptions & {
@@ -89,11 +67,10 @@ type AiVaultHandlerOptions = AiVaultSessionSources &
     resolveRuntimeAiVaultSessionTitles?: RuntimeAiVaultSessionTitleResolver
     getSettings?: () => GlobalSettings
     getRepo?: (repoId: string) => Repo | undefined
+    getWslDistroForRepo?: (repo: Repo) => string | undefined
   }
 
 let scanCoordinator = new AiVaultScanCoordinator()
-// Why: rg search needs the last listed session paths; the renderer only sends ids.
-let lastListedSessions: AiVaultSession[] = []
 let handlerOptions: AiVaultHandlerOptions = {}
 const listCancellations = createSenderScopedRequestCancellations()
 // Shared by the IPC registration and the test internals: a delete must drop
@@ -133,7 +110,12 @@ async function listAiVaultSessions(
     force: args?.force,
     signal: options.signal,
     start: (scanSignal) => {
-      const scan = () => scanAiVaultSessionsByHostScope(args, executionHostScope, scanSignal, key)
+      const scan = () =>
+        scanAiVaultSessionsByHostScope(args, executionHostScope, scanSignal, key, {
+          getActiveRuntimeAiVaultHostInfos: handlerOptions.getActiveRuntimeAiVaultHostInfos,
+          scanRuntimeAiVaultSessions: handlerOptions.scanRuntimeAiVaultSessions,
+          scanLocal: scanLocalAiVaultSessionsAsIssue
+        })
       if (executionHostScope === LOCAL_EXECUTION_HOST_ID) {
         return scan()
       }
@@ -146,102 +128,8 @@ async function listAiVaultSessions(
       })
     }
   })
-  lastListedSessions = result.sessions
+  rememberListedAiVaultSessions(result.sessions)
   return result
-}
-
-async function scanAiVaultSessionsByHostScope(
-  args: AiVaultListArgs | undefined,
-  executionHostScope: ExecutionHostScope,
-  signal?: AbortSignal,
-  cacheKey = ''
-): Promise<AiVaultListResult> {
-  const depth = requestedAiVaultSessionDepth(args)
-  const scopePaths = args?.scopePaths ?? []
-  if (executionHostScope === LOCAL_EXECUTION_HOST_ID) {
-    return scanLocalAiVaultSessionsAsIssue(args, signal)
-  }
-  if (executionHostScope === 'all') {
-    const runtimeHosts = getActiveRuntimeAiVaultHostInfosResult()
-    const sshHosts = getActiveSshAiVaultHostInfosResult()
-    const runtimeResults = [
-      ...(runtimeHosts.issue ? [runtimeHosts.issue] : []),
-      ...(sshHosts.issue ? [sshHosts.issue] : [])
-    ]
-    const scannedResults = await Promise.all([
-      scanLocalAiVaultSessionsAsIssue(args, signal),
-      ...sshHosts.hostInfos.map((hostInfo) =>
-        scanHostLegWithCache({
-          cacheKey: `${cacheKey}|${toSshExecutionHostId(hostInfo.targetId)}`,
-          depth,
-          scopePaths,
-          force: args?.force === true,
-          scan: () =>
-            scanSshAiVaultSessions(hostInfo.targetId, args, {
-              signal,
-              timeoutMs: AI_VAULT_ALL_HOST_SSH_TIMEOUT_MS,
-              relayTimeoutMs: AI_VAULT_ALL_HOST_SSH_RELAY_TIMEOUT_MS
-            })
-        })
-      ),
-      ...runtimeHosts.hostInfos.map((hostInfo) =>
-        scanHostLegWithCache({
-          cacheKey: `${cacheKey}|${hostInfo.executionHostId}`,
-          depth,
-          scopePaths,
-          force: args?.force === true,
-          scan: () =>
-            scanRuntimeAiVaultSessions({
-              hostInfo,
-              scanner: handlerOptions.scanRuntimeAiVaultSessions,
-              listArgs: args,
-              options: { signal, timeoutMs: AI_VAULT_ALL_HOST_RUNTIME_TIMEOUT_MS }
-            })
-        })
-      )
-    ])
-    return mergeAiVaultListResults(
-      [...scannedResults, ...runtimeResults],
-      args?.limit,
-      args?.unlimited
-    )
-  }
-
-  const parsed = parseExecutionHostId(executionHostScope)
-  if (parsed?.kind === 'ssh') {
-    return scanSshAiVaultSessions(parsed.targetId, args, { signal })
-  }
-  if (parsed?.kind === 'runtime') {
-    return scanRuntimeAiVaultSessions({
-      hostInfo: {
-        environmentId: parsed.environmentId,
-        executionHostId: toRuntimeExecutionHostId(parsed.environmentId)
-      },
-      scanner: handlerOptions.scanRuntimeAiVaultSessions,
-      listArgs: args,
-      options: { signal }
-    })
-  }
-
-  return aiVaultScanIssueResult({
-    executionHostId: executionHostScope,
-    path: executionHostScope,
-    message: 'Agent Session History is not available for this execution host.'
-  })
-}
-
-function getActiveRuntimeAiVaultHostInfosResult(): AiVaultHostDiscoveryResult<RuntimeAiVaultHostInfo> {
-  return discoverAiVaultHosts(() => handlerOptions.getActiveRuntimeAiVaultHostInfos?.() ?? [], {
-    path: 'runtime environments',
-    fallbackMessage: 'Runtime hosts are unavailable.'
-  })
-}
-
-function getActiveSshAiVaultHostInfosResult(): AiVaultHostDiscoveryResult<{ targetId: string }> {
-  return discoverAiVaultHosts(getActiveSshAiVaultHostInfos, {
-    path: 'SSH hosts',
-    fallbackMessage: 'SSH hosts are unavailable.'
-  })
 }
 
 // Why: the SSH legs already degrade to an issue row so one bad host can't take
@@ -339,7 +227,7 @@ export function registerAiVaultHandlers(options: AiVaultHandlerOptions = {}): vo
   ipcMain.handle(
     'aiVault:rankSessions',
     (_event, args: AiVaultRankSessionsArgs): Promise<AiVaultRankSessionsResult> =>
-      rankListedAiVaultSessions(args)
+      rankListedAiVaultSessions(args, handlerOptions)
   )
   ipcMain.handle(
     'aiVault:searchSessions',
@@ -355,55 +243,11 @@ export function registerAiVaultHandlers(options: AiVaultHandlerOptions = {}): vo
   })
 }
 
-function syncDurableSessionIndex(result: AiVaultListResult): void {
-  try {
-    getAiVaultSessionFtsStore(join(app.getPath('userData'), 'ai-vault-session-fts.sqlite')).sync(
-      result.sessions
-    )
-  } catch (error) {
-    console.warn('[ai-vault] Failed to update session search index:', error)
-  }
-}
-
-async function searchListedAiVaultSessions(
-  args: AiVaultSearchSessionsArgs
-): Promise<AiVaultSearchSessionsResult> {
-  if (!isAiVaultRgSearchScope(args.searchScope) || typeof args.query !== 'string') {
-    return { matchedIds: [], usedRg: false, truncated: false }
-  }
-  const sessionsById = new Map<string, AiVaultSession>(
-    lastListedSessions.map((session) => [session.id, session])
-  )
-  return searchAiVaultSessionsWithRg(
-    {
-      query: args.query,
-      searchScope: args.searchScope,
-      sessionIds: Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []
-    },
-    sessionsById
-  )
-}
-
-async function rankListedAiVaultSessions(
-  args: AiVaultRankSessionsArgs
-): Promise<AiVaultRankSessionsResult> {
-  const settings = handlerOptions.getSettings?.()
-  if (!settings) {
-    return {
-      ok: true,
-      rankedIds: args.cards.map((card) => card.id),
-      usedModel: false
-    }
-  }
-  const repo = args.repoId ? (handlerOptions.getRepo?.(args.repoId) ?? null) : null
-  return rankAiVaultSessionsWithModel(args, settings, repo)
-}
-
 function resetAiVaultCacheForTests(): void {
   resetAiVaultHostLegCacheForTests()
   scanCoordinator = new AiVaultScanCoordinator()
   handlerOptions = {}
-  lastListedSessions = []
+  clearListedAiVaultSessions()
   // Keep tests isolated from the shared local-leg cache.
   resetAiVaultSessionListCacheForTests()
 }

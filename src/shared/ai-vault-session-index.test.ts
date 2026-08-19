@@ -77,4 +77,19 @@ describe('AiVaultSessionSearchIndex', () => {
 
     expect([...(index.query(['linux', 'installer'], 'or') ?? [])].sort()).toEqual(['a', 'b'])
   })
+
+  it('treats empty and malformed timestamps as 0 so time filters stay comparable', () => {
+    const index = new AiVaultSessionSearchIndex()
+    index.upsert(
+      createAiVaultTestSession({
+        id: 'bad-dates',
+        updatedAt: '',
+        createdAt: 'not-a-date',
+        modifiedAt: 'also-bad'
+      })
+    )
+    const document = index.get('bad-dates')
+    expect(document?.updatedAtMs).toBe(0)
+    expect(document?.createdAtMs).toBe(0)
+  })
 })

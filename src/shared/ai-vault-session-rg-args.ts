@@ -21,11 +21,26 @@ export function buildAiVaultSessionRgArgs(query: string, targets: readonly strin
   ]
 }
 
+export function lastPathSeparator(filePath: string): { index: number; separator: string } {
+  const slash = filePath.lastIndexOf('/')
+  const backslash = filePath.lastIndexOf('\\')
+  if (slash === -1 && backslash === -1) {
+    return { index: -1, separator: '/' }
+  }
+  return slash > backslash
+    ? { index: slash, separator: '/' }
+    : { index: backslash, separator: '\\' }
+}
+
 export function siblingTranscriptPath(filePath: string, fileName: string): string {
-  const slash = filePath.includes('\\') && !filePath.includes('/') ? '\\' : '/'
-  const separator = filePath.lastIndexOf(slash)
-  const directory = separator >= 0 ? filePath.slice(0, separator) : filePath
-  return `${directory}${slash}${fileName}`
+  const { index, separator } = lastPathSeparator(filePath)
+  const directory = index === -1 ? filePath : filePath.slice(0, index)
+  return `${directory}${separator}${fileName}`
+}
+
+export function parentTranscriptDirectory(filePath: string): string {
+  const { index } = lastPathSeparator(filePath)
+  return index === -1 ? '.' : filePath.slice(0, index)
 }
 
 export function isSqliteSessionPath(filePath: string): boolean {

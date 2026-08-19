@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GlobalSettings } from '../../shared/global-settings-types'
 import {
   rankAiVaultSessionsWithModel,
-  resolveAiVaultSessionSearchGenerationParams
+  resolveAiVaultSessionSearchGenerationParams,
+  resolveAiVaultSessionSearchGenerationTarget
 } from './session-ai-rerank'
 
 vi.mock('../text-generation/commit-message-text-generation', () => ({
@@ -10,11 +11,23 @@ vi.mock('../text-generation/commit-message-text-generation', () => ({
   generateTextFromPrompt: vi.fn()
 }))
 
+vi.mock('../providers/ssh-git-dispatch', () => ({
+  getSshGitProvider: vi.fn()
+}))
+
+vi.mock('../wsl', () => ({
+  parseWslPath: vi.fn(() => null)
+}))
+
 const { resolveBranchNameGenerationParams, generateTextFromPrompt } =
   await import('../text-generation/commit-message-text-generation')
+const { getSshGitProvider } = await import('../providers/ssh-git-dispatch')
+const { parseWslPath } = await import('../wsl')
 
 const resolveMock = vi.mocked(resolveBranchNameGenerationParams)
 const generateMock = vi.mocked(generateTextFromPrompt)
+const getSshGitProviderMock = vi.mocked(getSshGitProvider)
+const parseWslPathMock = vi.mocked(parseWslPath)
 
 const cards = [
   {
@@ -41,6 +54,9 @@ describe('rankAiVaultSessionsWithModel', () => {
   beforeEach(() => {
     resolveMock.mockReset()
     generateMock.mockReset()
+    getSshGitProviderMock.mockReset()
+    parseWslPathMock.mockReset()
+    parseWslPathMock.mockReturnValue(null)
   })
 
   it('reranks with the branchName auto-rename generation params', async () => {
@@ -59,6 +75,7 @@ describe('rankAiVaultSessionsWithModel', () => {
 
     await expect(
       rankAiVaultSessionsWithModel({ query: 'onboarding wizard', cards }, {} as GlobalSettings, {
+        path: '/repo',
         connectionId: null,
         sourceControlAi: { customAgentCommand: 'repo-agent {prompt}' }
       })
@@ -74,6 +91,74 @@ describe('rankAiVaultSessionsWithModel', () => {
       expect.objectContaining({ sourceControlAi: { customAgentCommand: 'repo-agent {prompt}' } })
     )
     expect(generateMock).toHaveBeenCalledOnce()
+    expect(generateMock.mock.calls[0]?.[2]).toMatchObject({ kind: 'local' })
+  })
+
+  it('reranks through the SSH remote generation target', async () => {
+    const execute = vi.fn()
+    getSshGitProviderMock.mockReturnValue({
+      executeCommitMessagePlan: execute
+    } as never)
+    resolveMock.mockReturnValue({
+      ok: true,
+      params: { agentId: 'claude', model: 'claude-sonnet-4-5' }
+    })
+    generateMock.mockResolvedValue({
+      success: true,
+      message: '["codex:2"]',
+      agentLabel: 'Claude'
+    })
+
+    await rankAiVaultSessionsWithModel(
+      { query: 'onboarding wizard', cards },
+      {} as GlobalSettings,
+      {
+        path: '/remote/repo',
+        connectionId: 'ssh-1',
+        sourceControlAi: { customAgentCommand: 'repo-agent {prompt}' }
+      }
+    )
+
+    expect(generateMock.mock.calls[0]?.[2]).toMatchObject({
+      kind: 'remote',
+      cwd: '/remote/repo',
+      missingBinaryLocation: 'remote PATH'
+    })
+    const target = generateMock.mock.calls[0]?.[2] as {
+      execute?: (plan: unknown, cwd: string, timeoutMs: number, operation: string) => unknown
+    }
+    target.execute?.({ kind: 'probe' }, '/remote/repo', 1000, 'session-history-search')
+    expect(execute).toHaveBeenCalledWith(
+      { kind: 'probe' },
+      '/remote/repo',
+      1000,
+      'session-history-search'
+    )
+  })
+
+  it('forwards the WSL distro on the local generation target', async () => {
+    resolveMock.mockReturnValue({
+      ok: true,
+      params: { agentId: 'claude', model: 'claude-sonnet-4-5' }
+    })
+    generateMock.mockResolvedValue({
+      success: true,
+      message: '["claude:1"]',
+      agentLabel: 'Claude'
+    })
+
+    await rankAiVaultSessionsWithModel(
+      { query: 'pairing', cards },
+      {} as GlobalSettings,
+      { path: 'C:\\repo', connectionId: null, sourceControlAi: {} },
+      { wslDistro: 'Ubuntu' }
+    )
+
+    expect(generateMock.mock.calls[0]?.[2]).toEqual({
+      kind: 'local',
+      cwd: 'C:\\repo',
+      wslDistro: 'Ubuntu'
+    })
   })
 
   it('falls back to lexical order when branchName rename AI is not configured', async () => {
@@ -87,6 +172,29 @@ describe('rankAiVaultSessionsWithModel', () => {
       usedModel: false
     })
     expect(generateMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveAiVaultSessionSearchGenerationTarget', () => {
+  beforeEach(() => {
+    getSshGitProviderMock.mockReset()
+    parseWslPathMock.mockReset()
+    parseWslPathMock.mockReturnValue(null)
+  })
+
+  it('reads the WSL distro from a UNC repo path when IPC does not supply one', () => {
+    parseWslPathMock.mockReturnValue({ distro: 'Ubuntu', linuxPath: '/home/me/repo' })
+    expect(
+      resolveAiVaultSessionSearchGenerationTarget({
+        path: '\\\\wsl.localhost\\Ubuntu\\home\\me\\repo',
+        connectionId: null,
+        sourceControlAi: {}
+      })
+    ).toEqual({
+      kind: 'local',
+      cwd: '\\\\wsl.localhost\\Ubuntu\\home\\me\\repo',
+      wslDistro: 'Ubuntu'
+    })
   })
 })
 

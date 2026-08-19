@@ -18,6 +18,7 @@ import {
 } from './ai-vault-types'
 import {
   AiVaultSessionSearchIndex,
+  parseSessionTimestampMs,
   type AiVaultIndexQueryMode,
   type AiVaultIndexedSession
 } from './ai-vault-session-index'
@@ -237,7 +238,10 @@ function matchesIndexedSession(
   return true
 }
 
-function matchesWorkspaceScope(cwd: string | null, activeWorktreePaths: readonly string[]): boolean {
+function matchesWorkspaceScope(
+  cwd: string | null,
+  activeWorktreePaths: readonly string[]
+): boolean {
   if (!cwd) {
     return false
   }
@@ -247,9 +251,10 @@ function matchesWorkspaceScope(cwd: string | null, activeWorktreePaths: readonly
 function compareSessions(left: AiVaultSession, right: AiVaultSession, sort: AiVaultSort): number {
   const leftValue = sort === 'created' ? left.createdAt : left.updatedAt
   const rightValue = sort === 'created' ? right.createdAt : right.updatedAt
-  const leftTime = Date.parse(leftValue ?? left.modifiedAt)
-  const rightTime = Date.parse(rightValue ?? right.modifiedAt)
-  return rightTime - leftTime
+  return (
+    parseSessionTimestampMs(rightValue, right.modifiedAt) -
+    parseSessionTimestampMs(leftValue, left.modifiedAt)
+  )
 }
 
 function isAiVaultSessionInWorkspacePath(workspacePath: string, sessionCwd: string): boolean {

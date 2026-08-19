@@ -11342,6 +11342,9 @@
               }
             }
           },
+          "AiVaultSearchField": {
+            "65b6a40200": "Pick an agent in Settings -> Git -> Source Control AI."
+          },
           "AiVaultPanel": {
             "resumeCommandCopied": "恢复命令已复制",
             "valueCopied": "{{value0}} 已复制",

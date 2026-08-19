@@ -32,10 +32,12 @@ const roots: Root[] = []
 
 function HookProbe({
   query,
-  searchScope
+  searchScope,
+  extraFilters
 }: {
   query: string
   searchScope: AiVaultSearchScope
+  extraFilters?: Partial<AiVaultSessionFilterState>
 }): null {
   const filters: AiVaultSessionFilterState = {
     query,
@@ -44,7 +46,8 @@ function HookProbe({
     sort: 'updated',
     activeWorktreePaths,
     hideEmptySessions: true,
-    searchScope
+    searchScope,
+    ...extraFilters
   }
   latestState = useAiVaultSessionSearch({
     sessions,
@@ -56,14 +59,15 @@ function HookProbe({
 
 async function renderHookProbe(
   query: string,
-  searchScope: AiVaultSearchScope = 'title'
+  searchScope: AiVaultSearchScope = 'title',
+  extraFilters?: Partial<AiVaultSessionFilterState>
 ): Promise<Root> {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   roots.push(root)
   await act(async () => {
-    root.render(<HookProbe query={query} searchScope={searchScope} />)
+    root.render(<HookProbe query={query} searchScope={searchScope} extraFilters={extraFilters} />)
   })
   return root
 }
@@ -71,10 +75,11 @@ async function renderHookProbe(
 async function rerenderHookProbe(
   root: Root,
   query: string,
-  searchScope: AiVaultSearchScope = 'title'
+  searchScope: AiVaultSearchScope = 'title',
+  extraFilters?: Partial<AiVaultSessionFilterState>
 ): Promise<void> {
   await act(async () => {
-    root.render(<HookProbe query={query} searchScope={searchScope} />)
+    root.render(<HookProbe query={query} searchScope={searchScope} extraFilters={extraFilters} />)
   })
 }
 
@@ -167,5 +172,74 @@ describe('useAiVaultSessionSearch live filter', () => {
     })
     expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:2'])
     expect(hookState().usedModel).toBe(true)
+  })
+
+  it('ignores a stale AI ranking after retrieval inputs change', async () => {
+    let resolveRank:
+      | ((value: { ok: true; rankedIds: string[]; usedModel: boolean }) => void)
+      | undefined
+    rankSessions.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRank = resolve
+        })
+    )
+    const root = await renderHookProbe('windows')
+
+    await act(async () => {
+      void hookState().runAiSearch()
+    })
+    expect(hookState().aiLoading).toBe(true)
+
+    await rerenderHookProbe(root, 'pairing')
+    expect(hookState().aiLoading).toBe(false)
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:1'])
+    expect(hookState().usedModel).toBe(false)
+
+    await act(async () => {
+      resolveRank?.({ ok: true, rankedIds: ['claude:2'], usedModel: true })
+    })
+
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:1'])
+    expect(hookState().usedModel).toBe(false)
+  })
+
+  it('applies only the latest full-text rg result when queries overlap', async () => {
+    vi.useFakeTimers()
+    const deferred: ((value: {
+      matchedIds: string[]
+      usedRg: boolean
+      truncated: boolean
+    }) => void)[] = []
+    searchSessions.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          deferred.push(resolve)
+        })
+    )
+
+    const root = await renderHookProbe('', 'full')
+    await rerenderHookProbe(root, 'pairing', 'full')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(searchSessions).toHaveBeenCalledTimes(1)
+
+    await rerenderHookProbe(root, 'windows', 'full')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(searchSessions).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      deferred[1]?.({ matchedIds: ['claude:2'], usedRg: true, truncated: false })
+    })
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:2'])
+
+    await act(async () => {
+      deferred[0]?.({ matchedIds: ['claude:1'], usedRg: true, truncated: false })
+    })
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:2'])
+    vi.useRealTimers()
   })
 })

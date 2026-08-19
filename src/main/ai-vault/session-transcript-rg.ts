@@ -1,11 +1,12 @@
-import { createReadStream } from 'fs'
-import { readFile } from 'fs/promises'
-import { createInterface } from 'readline'
+import { createReadStream } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { createInterface } from 'node:readline'
 import {
   AI_VAULT_SESSION_RG_MAX_TARGETS,
   AI_VAULT_SESSION_RG_TIMEOUT_MS,
   aiVaultSessionRgTargets,
-  buildAiVaultSessionRgArgs
+  buildAiVaultSessionRgArgs,
+  parentTranscriptDirectory
 } from '../../shared/ai-vault-session-rg-args'
 import type {
   AiVaultRgSearchScope,
@@ -30,7 +31,12 @@ export async function searchAiVaultSessionsWithRg(
   const candidates: AiVaultSession[] = []
   const targets: string[] = []
   const sessionIdsByTarget = new Map<string, Set<string>>()
-  for (const sessionId of args.sessionIds.slice(0, AI_VAULT_SESSION_RG_MAX_TARGETS)) {
+  let targetsTruncated = false
+  for (const sessionId of args.sessionIds) {
+    if (targets.length >= AI_VAULT_SESSION_RG_MAX_TARGETS) {
+      targetsTruncated = true
+      break
+    }
     const session = sessionsById.get(sessionId)
     if (!session) {
       continue
@@ -41,6 +47,10 @@ export async function searchAiVaultSessionsWithRg(
     }
     candidates.push(session)
     for (const target of sessionTargets) {
+      if (targets.length >= AI_VAULT_SESSION_RG_MAX_TARGETS) {
+        targetsTruncated = true
+        break
+      }
       targets.push(target)
       const owners = sessionIdsByTarget.get(target) ?? new Set<string>()
       owners.add(session.id)
@@ -52,12 +62,15 @@ export async function searchAiVaultSessionsWithRg(
     return { matchedIds: [], usedRg: false, truncated: false }
   }
 
-  const rgAvailable = await checkRgAvailable(parentDirectory(targets[0] ?? '.'))
+  const rgAvailable = await checkRgAvailable(parentTranscriptDirectory(targets[0] ?? '.'))
   if (!rgAvailable) {
     return { matchedIds: [], usedRg: false, truncated: false }
   }
 
   const matchedPaths = await runAiVaultSessionRg(query, uniquePaths(targets))
+  if (matchedPaths.failed) {
+    return { matchedIds: [], usedRg: false, truncated: false }
+  }
   const matchedIds = new Set<string>()
   for (const matchedPath of matchedPaths.paths) {
     const owners =
@@ -81,7 +94,7 @@ export async function searchAiVaultSessionsWithRg(
     return {
       matchedIds: [...matchedIds],
       usedRg: true,
-      truncated: matchedPaths.truncated || args.sessionIds.length > AI_VAULT_SESSION_RG_MAX_TARGETS
+      truncated: matchedPaths.truncated || targetsTruncated
     }
   }
 
@@ -97,7 +110,7 @@ export async function searchAiVaultSessionsWithRg(
   return {
     matchedIds: scopedIds,
     usedRg: true,
-    truncated: matchedPaths.truncated || args.sessionIds.length > AI_VAULT_SESSION_RG_MAX_TARGETS
+    truncated: matchedPaths.truncated || targetsTruncated
   }
 }
 
@@ -140,10 +153,16 @@ async function fileMatchesRgScope(
   return false
 }
 
+type SessionRgSpawnResult = {
+  paths: string[]
+  truncated: boolean
+  failed: boolean
+}
+
 async function runAiVaultSessionRg(
   query: string,
   targets: readonly string[]
-): Promise<{ paths: string[]; truncated: boolean }> {
+): Promise<SessionRgSpawnResult> {
   const localTargets = targets.filter((target) => !parseWslPath(target))
   const wslTargets = targets.filter((target) => parseWslPath(target))
   const [local, wsl] = await Promise.all([
@@ -152,20 +171,18 @@ async function runAiVaultSessionRg(
   ])
   return {
     paths: [...local.paths, ...wsl.paths],
-    truncated: local.truncated || wsl.truncated
+    truncated: local.truncated || wsl.truncated,
+    failed: local.failed || wsl.failed
   }
 }
 
-function emptyRgResult(): Promise<{ paths: string[]; truncated: boolean }> {
-  return Promise.resolve({ paths: [], truncated: false })
+function emptyRgResult(): Promise<SessionRgSpawnResult> {
+  return Promise.resolve({ paths: [], truncated: false, failed: false })
 }
 
-function spawnSessionRg(
-  query: string,
-  targets: readonly string[]
-): Promise<{ paths: string[]; truncated: boolean }> {
+function spawnSessionRg(query: string, targets: readonly string[]): Promise<SessionRgSpawnResult> {
   return new Promise((resolve) => {
-    const cwd = parentDirectory(targets[0] ?? '.')
+    const cwd = parentTranscriptDirectory(targets[0] ?? '.')
     const child = wslAwareSpawn('rg', buildAiVaultSessionRgArgs(query, targets), {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe']
@@ -174,35 +191,37 @@ function spawnSessionRg(
     let settled = false
     const timeout = setTimeout(() => {
       child.kill()
-      finish(true)
+      finish(true, false)
     }, AI_VAULT_SESSION_RG_TIMEOUT_MS)
 
-    const finish = (truncated: boolean): void => {
+    const finish = (truncated: boolean, failed: boolean): void => {
       if (settled) {
         return
       }
       settled = true
       clearTimeout(timeout)
       child.stdout?.off('data', onData)
-      child.off('error', onClose)
-      child.off('close', onClose)
+      child.off('error', onError)
+      child.off('close', onCloseCode)
       const paths = stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean)
-      resolve({ paths, truncated })
+      resolve({ paths, truncated, failed })
     }
 
     const onData = (chunk: string): void => {
       stdout += chunk
     }
-    const onClose = (): void => finish(false)
+    const onError = (): void => finish(false, true)
+    // rg: 0 = matches, 1 = no matches, >=2 = error
+    const onCloseCode = (code: number | null): void => finish(false, (code ?? 2) >= 2)
 
     child.stdout?.setEncoding('utf-8')
     child.stdout?.on('data', onData)
     child.stderr?.resume()
-    child.once('error', onClose)
-    child.once('close', onClose)
+    child.once('error', onError)
+    child.once('close', onCloseCode)
   })
 }
 
@@ -216,10 +235,4 @@ function normalizePath(value: string): string {
 
 function pathsReferToSameFile(left: string, right: string): boolean {
   return normalizePath(left) === normalizePath(right) || left === right
-}
-
-function parentDirectory(filePath: string): string {
-  const slash = filePath.includes('\\') && !filePath.includes('/') ? '\\' : '/'
-  const separator = filePath.lastIndexOf(slash)
-  return separator >= 0 ? filePath.slice(0, separator) : '.'
 }

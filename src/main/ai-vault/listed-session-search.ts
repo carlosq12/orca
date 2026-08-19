@@ -1,0 +1,80 @@
+import { app } from 'electron'
+import { join } from 'node:path'
+import type {
+  AiVaultRankSessionsArgs,
+  AiVaultRankSessionsResult
+} from '../../shared/ai-vault-session-ai-query'
+import type {
+  AiVaultSearchSessionsArgs,
+  AiVaultSearchSessionsResult
+} from '../../shared/ai-vault-session-search-scope'
+import { isAiVaultRgSearchScope } from '../../shared/ai-vault-session-search-scope'
+import type { AiVaultListResult, AiVaultSession } from '../../shared/ai-vault-types'
+import type { GlobalSettings } from '../../shared/global-settings-types'
+import type { Repo } from '../../shared/repo-types'
+import { rankAiVaultSessionsWithModel } from './session-ai-rerank'
+import { getAiVaultSessionFtsStore } from './session-search-store'
+import { searchAiVaultSessionsWithRg } from './session-transcript-rg'
+
+export type ListedSessionSearchOptions = {
+  getSettings?: () => GlobalSettings
+  getRepo?: (repoId: string) => Repo | undefined
+  getWslDistroForRepo?: (repo: Repo) => string | undefined
+}
+
+// Why: rg search needs the last listed session paths; the renderer only sends ids.
+let lastListedSessions: AiVaultSession[] = []
+
+export function rememberListedAiVaultSessions(sessions: readonly AiVaultSession[]): void {
+  lastListedSessions = [...sessions]
+}
+
+export function clearListedAiVaultSessions(): void {
+  lastListedSessions = []
+}
+
+export function syncDurableSessionIndex(result: AiVaultListResult): void {
+  try {
+    getAiVaultSessionFtsStore(join(app.getPath('userData'), 'ai-vault-session-fts.sqlite')).sync(
+      result.sessions
+    )
+  } catch (error) {
+    console.warn('[ai-vault] Failed to update session search index:', error)
+  }
+}
+
+export async function searchListedAiVaultSessions(
+  args: AiVaultSearchSessionsArgs
+): Promise<AiVaultSearchSessionsResult> {
+  if (!isAiVaultRgSearchScope(args.searchScope) || typeof args.query !== 'string') {
+    return { matchedIds: [], usedRg: false, truncated: false }
+  }
+  const sessionsById = new Map<string, AiVaultSession>(
+    lastListedSessions.map((session) => [session.id, session])
+  )
+  return searchAiVaultSessionsWithRg(
+    {
+      query: args.query,
+      searchScope: args.searchScope,
+      sessionIds: Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []
+    },
+    sessionsById
+  )
+}
+
+export async function rankListedAiVaultSessions(
+  args: AiVaultRankSessionsArgs,
+  options: ListedSessionSearchOptions
+): Promise<AiVaultRankSessionsResult> {
+  const settings = options.getSettings?.()
+  if (!settings) {
+    return {
+      ok: true,
+      rankedIds: args.cards.map((card) => card.id),
+      usedModel: false
+    }
+  }
+  const repo = args.repoId ? (options.getRepo?.(args.repoId) ?? null) : null
+  const wslDistro = repo && !repo.connectionId ? options.getWslDistroForRepo?.(repo) : undefined
+  return rankAiVaultSessionsWithModel(args, settings, repo, { wslDistro })
+}

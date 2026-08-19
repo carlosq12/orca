@@ -93,24 +93,31 @@ export class AiVaultSessionFtsStore {
   }
 
   private upsertSession(session: AiVaultSession, revision: string): void {
-    this.deleteSession(session.id)
-    this.db
-      .prepare('INSERT INTO session_meta (id, revision, host) VALUES (?, ?, ?)')
-      .run(session.id, revision, deriveAiVaultSessionHost(session))
-    const insertToken = this.db.prepare(
-      'INSERT OR IGNORE INTO session_tokens (token, session_id) VALUES (?, ?)'
-    )
-    for (const token of uniqueIndexTokens([
-      session.title,
-      session.sessionId,
-      session.agent,
-      session.branch ?? '',
-      session.model ?? '',
-      session.cwd ?? '',
-      session.filePath,
-      sessionPreviewSearchText(session)
-    ])) {
-      insertToken.run(token, session.id)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.deleteSession(session.id)
+      this.db
+        .prepare('INSERT INTO session_meta (id, revision, host) VALUES (?, ?, ?)')
+        .run(session.id, revision, deriveAiVaultSessionHost(session))
+      const insertToken = this.db.prepare(
+        'INSERT OR IGNORE INTO session_tokens (token, session_id) VALUES (?, ?)'
+      )
+      for (const token of uniqueIndexTokens([
+        session.title,
+        session.sessionId,
+        session.agent,
+        session.branch ?? '',
+        session.model ?? '',
+        session.cwd ?? '',
+        session.filePath,
+        sessionPreviewSearchText(session)
+      ])) {
+        insertToken.run(token, session.id)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
     }
   }
 

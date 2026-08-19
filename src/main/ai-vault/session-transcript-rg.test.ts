@@ -1,8 +1,13 @@
-import { mkdtemp, writeFile } from 'fs/promises'
-import { tmpdir } from 'os'
-import { join } from 'path'
+import { mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildAiVaultSessionRgArgs } from '../../shared/ai-vault-session-rg-args'
+import {
+  buildAiVaultSessionRgArgs,
+  lastPathSeparator,
+  parentTranscriptDirectory,
+  siblingTranscriptPath
+} from '../../shared/ai-vault-session-rg-args'
 import { createAiVaultTestSession } from '../../shared/ai-vault-session-test-session'
 import { checkRgAvailable } from '../ipc/rg-availability'
 import { searchAiVaultSessionsWithRg } from './session-transcript-rg'
@@ -33,6 +38,17 @@ describe('buildAiVaultSessionRgArgs', () => {
       'pairing',
       '/tmp/a.jsonl'
     ])
+  })
+
+  it('splits mixed-separator paths at the last slash or backslash', () => {
+    expect(lastPathSeparator('C:\\Users/me\\agent\\session.jsonl')).toEqual({
+      index: 'C:\\Users/me\\agent\\session.jsonl'.lastIndexOf('\\'),
+      separator: '\\'
+    })
+    expect(siblingTranscriptPath('C:\\Users/me\\agent\\session.jsonl', 'chat_history.jsonl')).toBe(
+      'C:\\Users/me\\agent\\chat_history.jsonl'
+    )
+    expect(parentTranscriptDirectory('C:/Users\\me/agent/session.jsonl')).toBe('C:/Users\\me/agent')
   })
 })
 

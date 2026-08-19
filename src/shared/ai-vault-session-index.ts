@@ -36,6 +36,18 @@ export type AiVaultSessionIndexMaps = {
 
 export type AiVaultIndexQueryMode = 'and' | 'or'
 
+export function parseSessionTimestampMs(
+  primary: string | null | undefined,
+  fallback: string | null | undefined
+): number {
+  const parsedPrimary = primary ? Date.parse(primary) : Number.NaN
+  if (Number.isFinite(parsedPrimary)) {
+    return parsedPrimary
+  }
+  const parsedFallback = fallback ? Date.parse(fallback) : Number.NaN
+  return Number.isFinite(parsedFallback) ? parsedFallback : 0
+}
+
 export class AiVaultSessionSearchIndex {
   private readonly documents = new Map<string, AiVaultIndexedSession>()
   private readonly postings = new Map<string, Set<string>>()
@@ -182,8 +194,8 @@ function buildIndexedSession(
     agent: session.agent,
     host: deriveAiVaultSessionHost(session),
     messageCount: session.messageCount,
-    updatedAtMs: Date.parse(session.updatedAt ?? session.modifiedAt),
-    createdAtMs: Date.parse(session.createdAt ?? session.modifiedAt),
+    updatedAtMs: parseSessionTimestampMs(session.updatedAt, session.modifiedAt),
+    createdAtMs: parseSessionTimestampMs(session.createdAt, session.modifiedAt),
     model: (session.model ?? '').toLowerCase(),
     branch: (session.branch ?? '').toLowerCase(),
     cwd: session.cwd ?? '',
