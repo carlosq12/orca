@@ -2081,7 +2081,8 @@
         "linearModeHasWorktreeTooltip": "Linear tickets linked to an Orca workspace",
         "linearEmptyHasWorktree": "No Linear tickets are linked to an Orca workspace yet. Start work from a Linear issue to see it here.",
         "linearOpenAttachedWorkspace": "Open workspace attached to {{value0}}",
-        "linearWorktreesColumn": "Workspaces"
+        "linearWorktreesColumn": "Workspaces",
+        "plane": "Plane"
       },
       "Terminal": {
         "73768427cf": "Close",
@@ -8130,7 +8131,11 @@
           "skillHint": ". After Linear is connected, usage examples stay under Settings → Linear.",
           "incompleteBannerBodyWithLinear": "Hide providers you do not use, or expand a card and finish its steps. For Linear: API access, the agent skill, and Show in Tasks.",
           "planeLabel": "Plane",
-          "planeDescription": "Connect Plane Cloud or a self-hosted Plane instance and show it in Tasks."
+          "planeDescription": "Connect Plane Cloud or a self-hosted Plane instance and show it in Tasks.",
+          "connectPlaneTitle": "Connect Plane",
+          "connectPlaneDescription": "Add Plane Cloud or a self-hosted workspace with a personal access token.",
+          "managePlane": "Manage access",
+          "addPlane": "Add Plane access"
         },
         "TerminalAppearanceSection": {
           "a14a427ae4": "Thickness of the pane divider line.",
@@ -11298,6 +11303,18 @@
         },
         "shortcutDefinitionCatalog": {
           "missionControlConflict": "Blocked by Mission Control. Remap here or change it in System Settings."
+        },
+        "PlaneIntegrationCard": {
+          "verified": "Connection verified",
+          "connectedDescription": "{{count}} workspace connected",
+          "description": "Browse and start work from Plane Cloud or self-hosted work items.",
+          "connected": "Connected",
+          "notConnected": "Not connected",
+          "add": "Add workspace",
+          "connect": "Connect Plane",
+          "test": "Test",
+          "disconnect": "Disconnect",
+          "help": "Connect with a workspace slug and personal access token. Credentials are stored by the active runtime."
         }
       },
       "right": {
@@ -15885,6 +15902,39 @@
         "expiredCompact": "Expired",
         "typeMarkdown": "Markdown",
         "typeHtml": "HTML"
+      },
+      "PlaneConnectDialog": {
+        "remoteStorage": "Your token is sent to the selected remote runtime and stored there with runtime-supported encryption.",
+        "localStorage": "Your token is stored locally and encrypted when local runtime storage supports it.",
+        "title": "Connect Plane",
+        "description": "Use a personal access token and workspace slug to browse Plane work items.",
+        "deployment": "Plane deployment",
+        "selfHosted": "Self-hosted",
+        "baseUrl": "Base URL",
+        "workspaceSlug": "Workspace slug",
+        "slugHelp": "The slug is the first path segment in your Plane app URL.",
+        "token": "Personal access token",
+        "tokenHelp": "Create one in Plane → Profile settings → Personal access tokens.",
+        "cancel": "Cancel",
+        "connecting": "Connecting…",
+        "connect": "Connect Plane"
+      },
+      "TaskPagePlaneSurface": {
+        "connectTitle": "Connect your Plane workspace",
+        "connectDescription": "Browse and start work from Plane work items directly from here.",
+        "connect": "Connect Plane",
+        "hide": "Hide Plane",
+        "project": "Select project",
+        "shown": "shown",
+        "refresh": "Refresh Plane work items",
+        "empty": "No work items found in this project."
+      },
+      "TaskPagePlaneWorkItemList": {
+        "unassigned": "Unassigned",
+        "start": "Start workspace from {{key}}",
+        "startWorkspace": "Start workspace",
+        "open": "Open {{key}} in Plane",
+        "openPlane": "Open in Plane"
       }
     },
     "i18n": {

@@ -198,6 +198,8 @@ import {
 } from '@/components/linear-project-view-surfaces'
 import JiraIssueWorkspace from '@/components/JiraIssueWorkspace'
 import { TaskPageJiraIssueList } from '@/components/task-page-jira-issue-list'
+import { TaskPagePlaneSurface } from '@/components/task-page-plane-surface'
+import type { PlaneWorkItem } from '../../../shared/plane-types'
 import {
   getSingleJiraProjectScope,
   getTaskPageJiraStatusOrderScopeKey,
@@ -519,6 +521,18 @@ function getJiraIssueWorkspaceSeed(issue: JiraIssue): string {
       title: `${issue.key} ${issue.title}`,
       jiraIdentifier: issue.key
     })?.seedName ?? getLinkedWorkItemSuggestedName(issue)
+  )
+}
+
+function getPlaneWorkItemWorkspaceSeed(item: PlaneWorkItem): string {
+  return (
+    getLinkedWorkItemWorkspaceName({
+      type: 'issue',
+      provider: 'plane',
+      number: item.sequenceId,
+      title: `${item.key} ${item.title}`,
+      planeIdentifier: item.key
+    })?.seedName ?? getLinkedWorkItemSuggestedName(item)
   )
 }
 
@@ -8848,6 +8862,25 @@ export default function TaskPage(): React.JSX.Element {
     [openComposerForJiraItem]
   )
 
+  const handleUsePlaneItem = useCallback(
+    (item: PlaneWorkItem): void => {
+      const linkedWorkItem: LinkedWorkItemSummary = {
+        type: 'issue',
+        provider: 'plane',
+        number: item.sequenceId,
+        title: `${item.key} ${item.title}`,
+        url: item.url,
+        planeIdentifier: item.key
+      }
+      openModal('new-workspace-composer', {
+        linkedWorkItem,
+        prefilledName: getPlaneWorkItemWorkspaceSeed(item),
+        telemetrySource: 'sidebar'
+      })
+    },
+    [openModal]
+  )
+
   const taskPageListChromeHidden = shouldHideTaskPageListChrome({
     taskSource,
     hasGitHubDetail: Boolean(dialogWorkItem),
@@ -10860,6 +10893,11 @@ export default function TaskPage(): React.JSX.Element {
                 </div>
               </div>
             </div>
+          ) : taskSource === 'plane' ? (
+            <TaskPagePlaneSurface
+              onHide={() => hideTaskSource('plane', 'Plane')}
+              onStartWorkspace={handleUsePlaneItem}
+            />
           ) : taskSource === 'jira' ? (
             !jiraStatusReady ? (
               <div className="mt-4 flex items-center justify-center py-14">

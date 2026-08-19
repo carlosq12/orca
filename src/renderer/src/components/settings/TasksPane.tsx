@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Github, Gitlab, SquareKanban } from 'lucide-react'
+import { Github, Gitlab } from 'lucide-react'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import type { TaskProvider } from '../../../../shared/task-providers'
 import {
@@ -9,11 +9,13 @@ import {
 } from '../../../../shared/task-providers'
 import { JiraIcon } from '@/components/icons/JiraIcon'
 import { LinearIcon } from '@/components/icons/LinearIcon'
+import { PlaneIcon } from '@/components/icons/PlaneIcon'
 import { Button } from '@/components/ui/button'
+import { usePlaneConnection } from '@/hooks/usePlaneConnection'
 import { useAppStore } from '@/store'
 import { SearchableSetting } from './SearchableSetting'
 import { SettingsSubsectionHeader } from './SettingsFormControls'
-import { CodeHostSetupSteps, JiraSetupSteps } from './TaskSourceSimpleSetup'
+import { CodeHostSetupSteps, JiraSetupSteps, PlaneSetupSteps } from './TaskSourceSimpleSetup'
 import { TaskSourceLinearSetup } from './TaskSourceLinearSetup'
 import { TaskSourceProviderCard } from './TaskSourceProviderCard'
 import {
@@ -22,7 +24,8 @@ import {
 } from './task-source-setup-state'
 import {
   JIRA_INTEGRATION_SECTION_ID,
-  LINEAR_INTEGRATION_SECTION_ID
+  LINEAR_INTEGRATION_SECTION_ID,
+  PLANE_INTEGRATION_SECTION_ID
 } from './task-provider-integration-section-ids'
 import { getTasksPaneSearchKeywords } from './tasks-search'
 import { useIntegrationProviderStatusRefresh } from './use-integration-provider-status-refresh'
@@ -90,8 +93,6 @@ const PROVIDER_META: Record<
     },
     Icon: ({ className }) => <JiraIcon className={className} />
   },
-  // Unreachable while 'plane' is absent from TASK_PROVIDERS; the brand mark
-  // replaces this placeholder when the Plane provider surface lands.
   plane: {
     get label() {
       return translate('auto.components.settings.TasksPane.planeLabel', 'Plane')
@@ -102,7 +103,7 @@ const PROVIDER_META: Record<
         'Connect Plane Cloud or a self-hosted Plane instance and show it in Tasks.'
       )
     },
-    Icon: ({ className }) => <SquareKanban className={className} />
+    Icon: ({ className }) => <PlaneIcon className={className} />
   }
 }
 
@@ -111,6 +112,7 @@ export function TasksPane({ settings, updateSettings }: TasksPaneProps): React.J
   const openSettingsPage = useAppStore((s) => s.openSettingsPage)
   const openSettingsTarget = useAppStore((s) => s.openSettingsTarget)
   const checkJiraConnection = useAppStore((s) => s.checkJiraConnection)
+  const planeConnection = usePlaneConnection()
   const refreshPreflightStatus = useAppStore((s) => s.refreshPreflightStatus)
   const readinessByProvider = useTaskSourceProviderReadiness(visibleProviders)
   useIntegrationProviderStatusRefresh()
@@ -240,6 +242,16 @@ export function TasksPane({ settings, updateSettings }: TasksPaneProps): React.J
                     onToggleVisible={() => toggleProvider('jira')}
                     onConnected={() => void checkJiraConnection()}
                     onOpenIntegrations={() => openIntegrations(JIRA_INTEGRATION_SECTION_ID)}
+                  />
+                ) : provider === 'plane' ? (
+                  <PlaneSetupSteps
+                    connected={readiness.connected}
+                    checking={readiness.checking}
+                    visible={visible}
+                    canHide={canHide}
+                    onToggleVisible={() => toggleProvider('plane')}
+                    onConnected={() => void planeConnection.refresh()}
+                    onOpenIntegrations={() => openIntegrations(PLANE_INTEGRATION_SECTION_ID)}
                   />
                 ) : (
                   <CodeHostSetupSteps

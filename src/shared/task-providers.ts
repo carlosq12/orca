@@ -1,9 +1,12 @@
 export type TaskProvider = 'github' | 'gitlab' | 'linear' | 'jira' | 'plane'
 
-// 'plane' is deliberately absent until the Plane provider surface lands: this
-// array drives every rendered source list, so listing it early would show an
-// unusable task source.
-export const TASK_PROVIDERS: readonly TaskProvider[] = ['github', 'gitlab', 'linear', 'jira']
+export const TASK_PROVIDERS: readonly TaskProvider[] = [
+  'github',
+  'gitlab',
+  'linear',
+  'jira',
+  'plane'
+]
 
 const TASK_PROVIDER_SET = new Set<TaskProvider>(TASK_PROVIDERS)
 
@@ -108,9 +111,8 @@ function isTaskProviderAvailable(
   if (provider === 'jira') {
     return true
   }
-  // Plane has no connection surface yet; never offer it as a source.
   if (provider === 'plane') {
-    return false
+    return true
   }
   return availability.linearConnected
 }

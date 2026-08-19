@@ -18,7 +18,13 @@ describe('task providers', () => {
   })
 
   it('falls back to all providers when none are visible', () => {
-    expect(normalizeVisibleTaskProviders([])).toEqual(['github', 'gitlab', 'linear', 'jira'])
+    expect(normalizeVisibleTaskProviders([])).toEqual([
+      'github',
+      'gitlab',
+      'linear',
+      'jira',
+      'plane'
+    ])
   })
 
   it('restores a valid saved default when provider settings drifted', () => {
@@ -119,17 +125,15 @@ describe('task providers', () => {
     ).toEqual(['github'])
   })
 
-  it('keeps Plane out of every rendered source list while its surface is unbuilt', () => {
-    // The type union already carries 'plane' so provider-keyed maps compile;
-    // the runtime list must not offer a source nothing can serve yet.
-    expect(isTaskProvider('plane')).toBe(false)
-    expect(TASK_PROVIDERS).not.toContain('plane')
-    expect(normalizeVisibleTaskProviders(['plane', 'github'])).toEqual(['github'])
+  it('keeps disconnected Plane visible as an onboarding source', () => {
+    expect(isTaskProvider('plane')).toBe(true)
+    expect(TASK_PROVIDERS).toContain('plane')
+    expect(normalizeVisibleTaskProviders(['plane', 'github'])).toEqual(['plane', 'github'])
     expect(
       filterAvailableTaskProviders(['plane', 'github'], {
         gitlabInstalled: true,
         linearConnected: true
       })
-    ).toEqual(['github'])
+    ).toEqual(['plane', 'github'])
   })
 })
