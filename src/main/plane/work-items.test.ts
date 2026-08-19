@@ -156,13 +156,47 @@ describe('listWorkItems', () => {
     expect(result.truncated).toBe(true)
   })
 
-  it('drops an unmappable row without failing the list', async () => {
+  it('recovers a row whose state was not expanded by re-mapping against project states', async () => {
+    // Some deployments ignore `expand`, returning a bare state id. Dropping the
+    // row would show an empty backlog with no error, so the list re-maps once
+    // against the project's states.
+    netFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [rawWorkItem(1), { ...rawWorkItem(2), state: 's-todo' }],
+          next_page_results: false
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ id: 's-todo', name: 'Todo', group: 'unstarted' }],
+          next_page_results: false
+        })
+      )
+    const { listWorkItems } = await loadWorkItems()
+    const result = await listWorkItems(client, project)
+    expect(result.items.map((item) => item.key)).toEqual(['PROJ-1', 'PROJ-2'])
+    expect(requestedUrls()[1]).toContain('/states/')
+  })
+
+  it('does not spend a states request when every row already mapped', async () => {
     netFetchMock.mockResolvedValueOnce(
-      jsonResponse({
-        results: [rawWorkItem(1), { ...rawWorkItem(2), state: 'unknown-state-id' }],
-        next_page_results: false
-      })
+      jsonResponse({ results: [rawWorkItem(1)], next_page_results: false })
     )
+    const { listWorkItems } = await loadWorkItems()
+    await listWorkItems(client, project)
+    expect(netFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still drops a row whose state exists in neither the payload nor the project', async () => {
+    netFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [rawWorkItem(1), { ...rawWorkItem(2), state: 's-gone' }],
+          next_page_results: false
+        })
+      )
+      .mockResolvedValueOnce(jsonResponse({ results: [], next_page_results: false }))
     const { listWorkItems } = await loadWorkItems()
     const result = await listWorkItems(client, project)
     expect(result.items.map((item) => item.key)).toEqual(['PROJ-1'])
@@ -291,5 +325,58 @@ describe('writes', () => {
       workItem
     })
     expect(netFetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('listComments', () => {
+  it('expands the actor so comments are not authorless', async () => {
+    // Regression: without expand the actor arrives as a bare uuid, mapPlaneMember
+    // returns null for a non-object, and every comment rendered without a user.
+    netFetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        results: [
+          {
+            id: 'c-1',
+            comment_html: '<p>Shipped &amp; verified</p>',
+            created_at: '2026-08-01T00:00:00Z',
+            actor: { id: 'u-1', display_name: 'Ada' }
+          }
+        ],
+        next_page_results: false
+      })
+    )
+    const { listComments } = await loadWorkItems()
+    const comments = await listComments(client, project, 'wi-1')
+
+    expect(requestedUrls()[0]).toContain('expand=actor')
+    expect(comments).toEqual([
+      {
+        id: 'c-1',
+        body: 'Shipped & verified',
+        createdAt: '2026-08-01T00:00:00Z',
+        user: { id: 'u-1', displayName: 'Ada' }
+      }
+    ])
+  })
+
+  it('keeps a comment whose author cannot be resolved', async () => {
+    netFetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        results: [{ id: 'c-1', comment_html: '<p>hi</p>', created_at: '2026-08-01T00:00:00Z' }],
+        next_page_results: false
+      })
+    )
+    const { listComments } = await loadWorkItems()
+    const comments = await listComments(client, project, 'wi-1')
+    expect(comments).toHaveLength(1)
+    expect(comments[0]?.user).toBeUndefined()
+  })
+
+  it('drops a row with no id rather than emitting a comment that cannot be addressed', async () => {
+    netFetchMock.mockResolvedValueOnce(
+      jsonResponse({ results: [{ comment_html: '<p>hi</p>' }], next_page_results: false })
+    )
+    const { listComments } = await loadWorkItems()
+    await expect(listComments(client, project, 'wi-1')).resolves.toEqual([])
   })
 })

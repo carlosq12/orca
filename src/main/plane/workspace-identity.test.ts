@@ -21,6 +21,19 @@ describe('normalizePlaneBaseUrl', () => {
   })
 })
 
+describe('base url schemes', () => {
+  it.each(['ftp://plane.internal', 'file:///etc/passwd', 'javascript://plane.so'])(
+    'rejects %s, which would leak the api token or hand net.fetch an arbitrary origin',
+    (value) => {
+      expect(() => normalizePlaneBaseUrl(value)).toThrow('Plane URL must use http or https.')
+    }
+  )
+
+  it('still allows http for a loopback or intranet instance', () => {
+    expect(normalizePlaneBaseUrl('http://plane.internal:8080')).toBe('http://plane.internal:8080')
+  })
+})
+
 describe('deployment detection', () => {
   it.each([
     ['https://api.plane.so', 'cloud'],

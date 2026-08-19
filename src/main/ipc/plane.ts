@@ -98,8 +98,14 @@ export function registerPlaneHandlers(): void {
 
   ipcMain.handle('plane:status', async () => getStatus())
 
-  ipcMain.handle('plane:selectWorkspace', async (_event, args: { workspaceId: string }) =>
-    selectWorkspace(args.workspaceId as PlaneWorkspaceSelection)
+  ipcMain.handle('plane:selectWorkspace', async (_event, args?: { workspaceId?: string }) =>
+    selectWorkspace(
+      requireId(
+        args?.workspaceId,
+        'workspace',
+        'select a Plane workspace'
+      ) as PlaneWorkspaceSelection
+    )
   )
 
   ipcMain.handle('plane:testConnection', async (_event, args?: { workspaceId?: string }) =>

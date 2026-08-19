@@ -6,7 +6,6 @@ import type {
   PlaneWorkspace,
   PlaneWorkspaceSelection
 } from '../../shared/plane-types'
-import { acquire, release } from './request-queue'
 import { clearRateLimit } from './request-rate-limit'
 import {
   credentialErrors,
@@ -94,7 +93,9 @@ export async function connect(
     return { ok: false, error: 'Workspace slug and API token are required.' }
   }
 
-  await acquire()
+  // No acquire() here: execute() takes a pool slot per request. Wrapping the
+  // whole flow would hold a second slot while waiting for the first, and four
+  // concurrent connects would deadlock the pool for the process lifetime.
   try {
     const viewer = toPlaneViewer(
       (await requestWithCredentials(baseUrl, apiToken, 'users/me/')) as Record<string, unknown>
@@ -125,8 +126,6 @@ export async function connect(
     return { ok: true, viewer, workspace }
   } catch (error) {
     return { ok: false, error: describeConnectFailure(error, workspaceSlug) }
-  } finally {
-    release()
   }
 }
 
@@ -170,7 +169,6 @@ export async function testConnection(
   if (!client) {
     return { ok: false, error: 'Not connected to Plane.' }
   }
-  await acquire()
   try {
     const viewer = toPlaneViewer(
       (await planeRequest(client, 'users/me/')) as Record<string, unknown>
@@ -178,8 +176,6 @@ export async function testConnection(
     return { ok: true, viewer }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Connection failed.' }
-  } finally {
-    release()
   }
 }
 

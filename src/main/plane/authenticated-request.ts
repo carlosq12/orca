@@ -10,6 +10,12 @@ import { getThrottleWaitMs, noteRateLimitHeaders, noteRateLimited } from './requ
 // keeps self-hosted reverse proxies from applying browser-only rules.
 const PLANE_API_USER_AGENT = 'Orca'
 const API_PREFIX = '/api/v1'
+// Why: without a deadline one stalled socket (captive portal, dropped VPN, hung
+// self-hosted proxy) holds a request-pool slot for the process lifetime.
+const REQUEST_DEADLINE_MS = 30_000
+// Retry-After can exceed a single sleep bound, so the throttle is re-checked in
+// a loop rather than assumed cleared after one wait.
+const MAX_THROTTLE_WAITS = 5
 
 export type PlaneClientForWorkspace = {
   workspace: PlaneWorkspace
@@ -94,8 +100,54 @@ function buildHeaders(apiToken: string, init?: RequestInit): Headers {
   return headers
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+/** Abortable so a cancelled search does not leave its caller parked for a
+ *  throttle window with no way out. */
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError())
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    function onAbort(): void {
+      clearTimeout(timer)
+      reject(createAbortError())
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function createAbortError(): Error {
+  const error = new Error('Plane request aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/** Bounds a request so a stalled socket releases its pool slot. Mirrors the
+ *  deadline the Jira provider wraps its reads in. */
+function withDeadline(signal: AbortSignal | null | undefined): {
+  signal: AbortSignal
+  done: () => void
+} {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(createDeadlineError()), REQUEST_DEADLINE_MS)
+  const forward = (): void => controller.abort(signal?.reason)
+  signal?.addEventListener('abort', forward, { once: true })
+  return {
+    signal: controller.signal,
+    done: () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', forward)
+    }
+  }
+}
+
+function createDeadlineError(): Error {
+  const error = new Error(`Plane did not respond within ${REQUEST_DEADLINE_MS}ms`)
+  error.name = 'TimeoutError'
+  return error
 }
 
 async function readPlaneError(response: Response): Promise<string> {
@@ -131,23 +183,33 @@ async function execute(
   init: RequestInit | undefined,
   attempt: number
 ): Promise<unknown> {
-  const waitMs = getThrottleWaitMs(budgetKey)
-  if (waitMs > 0) {
-    await sleep(waitMs)
+  // A single sleep can be shorter than the advertised backoff, so wait until the
+  // budget is actually clear instead of firing into another 429.
+  for (let wait = 0; wait < MAX_THROTTLE_WAITS; wait++) {
+    const waitMs = getThrottleWaitMs(budgetKey)
+    if (waitMs <= 0) {
+      break
+    }
+    await sleep(waitMs + jitterMs(), init?.signal)
   }
   await acquire(init?.signal ?? undefined)
+  const deadline = withDeadline(init?.signal)
   let response: Response
   try {
-    response = await planeFetch(url, { ...init, headers: buildHeaders(apiToken, init) })
+    response = await planeFetch(url, {
+      ...init,
+      headers: buildHeaders(apiToken, init),
+      signal: deadline.signal
+    })
   } finally {
+    deadline.done()
     release()
   }
 
   noteRateLimitHeaders(budgetKey, response.headers)
 
   if (response.status === 429 && attempt === 0) {
-    const retryIn = noteRateLimited(budgetKey, response.headers)
-    await sleep(retryIn)
+    noteRateLimited(budgetKey, response.headers)
     return execute(budgetKey, url, apiToken, init, attempt + 1)
   }
   if (!response.ok) {
@@ -182,6 +244,12 @@ export async function planeRequest<T>(
 ): Promise<T> {
   const url = `${client.workspace.baseUrl}${API_PREFIX}/${path.replace(/^\/+/, '')}`
   return (await execute(client.workspace.id, url, client.apiToken, init, 0)) as T
+}
+
+// Spreads the wake-ups of everything parked on one budget; without it they all
+// fire together and re-exhaust the per-minute allowance immediately.
+function jitterMs(): number {
+  return Math.floor(Math.random() * 500)
 }
 
 export function buildQuery(query: Record<string, unknown>): string {

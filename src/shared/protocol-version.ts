@@ -57,16 +57,16 @@ export const FOLDER_WORKSPACE_PATH_STATUS_RUNTIME_CAPABILITY =
   'folder-workspace.path-status.v1' as const
 export const LINEAR_ISSUE_ATTRIBUTE_FILTER_RUNTIME_CAPABILITY =
   'linear.issue-attribute-filter.v1' as const
-// Why: signals the host exposes the Agent Session History scanner over RPC
-// (aiVault.listSessions). Registered unconditionally for every build, so it is a
-// STATIC capability advertised by getStatus() automatically — NOT a runtime
-// conditional like browser.headless.v1.
 // Why: signals the host exposes the Plane task provider over RPC (plane.*).
 // Registered unconditionally for every build, so it is a STATIC capability
 // advertised by getStatus() automatically. Clients must gate Plane calls on it:
 // an older host has no plane.* methods at all, so every call would fail with
 // method_not_found rather than degrade.
 export const PLANE_PROVIDER_RUNTIME_CAPABILITY = 'plane.provider.v1' as const
+// Why: signals the host exposes the Agent Session History scanner over RPC
+// (aiVault.listSessions). Registered unconditionally for every build, so it is a
+// STATIC capability advertised by getStatus() automatically — NOT a runtime
+// conditional like browser.headless.v1.
 export const AI_VAULT_RUNTIME_CAPABILITY = 'aiVault.v1' as const
 export const AI_VAULT_SESSION_TITLES_RUNTIME_CAPABILITY = 'aiVault.session-titles.v1' as const
 // Why: signals a host owns browser pages with no renderer (headless serve via the
@@ -167,7 +167,8 @@ export const RUNTIME_CAPABILITIES = [
   SKILL_INSTALL_RESULT_V2_CAPABILITY,
   SKILL_UPLOAD_CAPABILITY,
   SKILL_MANAGEMENT_CAPABILITY,
-  SKILL_INSTALL_PROVIDERS_CAPABILITY
+  SKILL_INSTALL_PROVIDERS_CAPABILITY,
+  PLANE_PROVIDER_RUNTIME_CAPABILITY
 ] as const
 
 export type RuntimeCapability = (typeof RUNTIME_CAPABILITIES)[number] | (string & {})

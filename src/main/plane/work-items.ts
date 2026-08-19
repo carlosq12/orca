@@ -14,7 +14,7 @@ import {
 } from './authenticated-request'
 import { PLANE_PAGE_SIZE, listAllPages } from './cursor-pagination'
 import { planeHtmlToText } from './description-markdown'
-import { findProjectByIdentifier } from './project-metadata'
+import { findProjectByIdentifier, listStates } from './project-metadata'
 import { mapPlaneMember, mapPlaneWorkItem } from './work-item-mapping'
 
 // Plane returns bare ids for these unless expansion is requested.
@@ -111,9 +111,18 @@ export async function listWorkItems(
       ),
     { maxItems: options.maxItems ?? WORK_ITEM_LIST_MAX }
   )
+  const context = { workspace: client.workspace, project }
+  const mapped = items.map((raw) => mapPlaneWorkItem(raw, context))
+  if (!mapped.includes(null)) {
+    return { items: mapped as PlaneWorkItem[], truncated }
+  }
+  // A row only fails to map when its state could not be resolved, which happens
+  // on deployments that ignore `expand`. Re-map against the project's states
+  // rather than returning a silently short list.
+  const stateById = new Map((await listStates(client, project.id)).map((s) => [s.id, s]))
   return {
     items: items
-      .map((raw) => mapPlaneWorkItem(raw, { workspace: client.workspace, project }))
+      .map((raw) => mapPlaneWorkItem(raw, { ...context, stateById }))
       .filter((item): item is PlaneWorkItem => item !== null),
     truncated
   }
@@ -155,7 +164,9 @@ export async function listComments(
     planeRequest(
       client,
       `${workspacePath(client.workspace, `projects/${encodeURIComponent(project.id)}/work-items/${encodeURIComponent(workItemId)}/comments/`)}${buildQuery(
-        { per_page: PLANE_PAGE_SIZE, ...(cursor ? { cursor } : {}) }
+        // Without expansion the actor is a bare uuid and every comment reads
+        // as authorless.
+        { per_page: PLANE_PAGE_SIZE, expand: 'actor', ...(cursor ? { cursor } : {}) }
       )}`
     )
   )

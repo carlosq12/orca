@@ -12,8 +12,8 @@ import type {
   PlaneWorkItemUpdate,
   PlaneWorkspaceSelection
 } from '../../shared/plane-types'
-import type { PlaneClientForWorkspace } from './authenticated-request'
-import { getClients } from './client'
+import { isPlaneAuthError, type PlaneClientForWorkspace } from './authenticated-request'
+import { clearToken, getClients, getStatus } from './client'
 import { listLabels, listProjects, listStates, listWorkspaceMembers } from './project-metadata'
 import { addComment, createWorkItem, updateWorkItem } from './work-item-write'
 import {
@@ -35,40 +35,70 @@ export type PlaneProjectScope = {
   workspaceId?: string
 }
 
-// Takes the first client for the selection. Under an 'all' selection that means
-// the active workspace, matching how the Jira provider resolves a site; reads
-// that should span workspaces will need to fan out explicitly.
+/**
+ * Resolves one workspace to operate on. An 'all' selection (or none) is
+ * resolved to the active workspace explicitly: getClients returns the stored
+ * array ordered by most-recent-connect, so taking [0] under 'all' would read
+ * from a different workspace than getStatus() reports as active.
+ */
 function requireClient(workspaceId?: string): PlaneClientForWorkspace {
-  const client = getClients(workspaceId as PlaneWorkspaceSelection | undefined)[0]
+  const explicit = workspaceId && workspaceId !== 'all' ? workspaceId : undefined
+  const selection = (explicit ?? getStatus().activeWorkspaceId ?? undefined) as
+    | PlaneWorkspaceSelection
+    | undefined
+  const client = getClients(selection)[0]
   if (!client) {
     throw new Error('Not connected to Plane.')
   }
   return client
 }
 
+/**
+ * Runs an operation against the resolved workspace and drops the stored
+ * credential on a 401. Without this a revoked personal access token leaves the
+ * token file in place, so getStatus() keeps reporting connected while every
+ * read fails and no reconnect prompt is ever surfaced.
+ */
+async function withClient<T>(
+  workspaceId: string | undefined,
+  run: (client: PlaneClientForWorkspace) => Promise<T>
+): Promise<T> {
+  const client = requireClient(workspaceId)
+  try {
+    return await run(client)
+  } catch (error) {
+    if (isPlaneAuthError(error)) {
+      clearToken(client.workspace.id)
+    }
+    throw error
+  }
+}
+
 export function planeListProjects(workspaceId?: string): Promise<PlaneProject[]> {
-  return listProjects(requireClient(workspaceId))
+  return withClient(workspaceId, (client) => listProjects(client))
 }
 
 export function planeListStates(projectId: string, workspaceId?: string): Promise<PlaneState[]> {
-  return listStates(requireClient(workspaceId), projectId)
+  return withClient(workspaceId, (client) => listStates(client, projectId))
 }
 
 export function planeListLabels(projectId: string, workspaceId?: string): Promise<PlaneLabel[]> {
-  return listLabels(requireClient(workspaceId), projectId)
+  return withClient(workspaceId, (client) => listLabels(client, projectId))
 }
 
 export function planeListMembers(workspaceId?: string): Promise<PlaneMember[]> {
-  return listWorkspaceMembers(requireClient(workspaceId))
+  return withClient(workspaceId, (client) => listWorkspaceMembers(client))
 }
 
 export function planeListWorkItems(
   args: PlaneProjectScope & { orderBy?: string; limit?: number }
 ): Promise<PlaneWorkItemList> {
-  return listWorkItems(requireClient(args.workspaceId), args.project, {
-    ...(args.orderBy ? { orderBy: args.orderBy } : {}),
-    ...(args.limit === undefined ? {} : { maxItems: args.limit })
-  })
+  return withClient(args.workspaceId, (client) =>
+    listWorkItems(client, args.project, {
+      ...(args.orderBy ? { orderBy: args.orderBy } : {}),
+      ...(args.limit === undefined ? {} : { maxItems: args.limit })
+    })
+  )
 }
 
 export function planeGetWorkItem(args: {
@@ -76,7 +106,7 @@ export function planeGetWorkItem(args: {
   workspaceId?: string
   project?: PlaneProject
 }): Promise<PlaneWorkItem | null> {
-  return getWorkItemByKey(requireClient(args.workspaceId), args.key, args.project)
+  return withClient(args.workspaceId, (client) => getWorkItemByKey(client, args.key, args.project))
 }
 
 export function planeSearchWorkItems(args: {
@@ -86,34 +116,37 @@ export function planeSearchWorkItems(args: {
   workspaceId?: string
   signal?: AbortSignal
 }): Promise<PlaneWorkItemSearchResult[]> {
-  return searchWorkItems(requireClient(args.workspaceId), args.search, {
-    ...(args.limit === undefined ? {} : { limit: args.limit }),
-    projectId: args.projectId ?? null,
-    ...(args.signal ? { signal: args.signal } : {})
-  })
+  return withClient(args.workspaceId, (client) =>
+    searchWorkItems(client, args.search, {
+      ...(args.limit === undefined ? {} : { limit: args.limit }),
+      projectId: args.projectId ?? null,
+      ...(args.signal ? { signal: args.signal } : {})
+    })
+  )
 }
 
 export function planeWorkItemComments(
   args: PlaneProjectScope & { workItemId: string }
 ): Promise<PlaneComment[]> {
-  return listComments(requireClient(args.workspaceId), args.project, args.workItemId)
+  return withClient(args.workspaceId, (client) =>
+    listComments(client, args.project, args.workItemId)
+  )
 }
 
 export function planeUpdateWorkItem(
   args: PlaneProjectScope & { workItemId: string; updates: PlaneWorkItemUpdate }
 ): Promise<PlaneMutationResult> {
-  return updateWorkItem(
-    requireClient(args.workspaceId),
-    args.project,
-    args.workItemId,
-    args.updates
+  return withClient(args.workspaceId, (client) =>
+    updateWorkItem(client, args.project, args.workItemId, args.updates)
   )
 }
 
 export function planeAddComment(
   args: PlaneProjectScope & { workItemId: string; body: string }
 ): Promise<PlaneMutationResult> {
-  return addComment(requireClient(args.workspaceId), args.project, args.workItemId, args.body)
+  return withClient(args.workspaceId, (client) =>
+    addComment(client, args.project, args.workItemId, args.body)
+  )
 }
 
 export function planeCreateWorkItem(
@@ -126,13 +159,15 @@ export function planeCreateWorkItem(
     labelIds?: string[]
   }
 ): Promise<PlaneCreateWorkItemResult> {
-  return createWorkItem(requireClient(args.workspaceId), args.project, {
-    projectId: args.project.id,
-    title: args.title,
-    ...(args.description === undefined ? {} : { description: args.description }),
-    ...(args.stateId === undefined ? {} : { stateId: args.stateId }),
-    ...(args.priority === undefined ? {} : { priority: args.priority }),
-    ...(args.assigneeIds === undefined ? {} : { assigneeIds: args.assigneeIds }),
-    ...(args.labelIds === undefined ? {} : { labelIds: args.labelIds })
-  })
+  return withClient(args.workspaceId, (client) =>
+    createWorkItem(client, args.project, {
+      projectId: args.project.id,
+      title: args.title,
+      ...(args.description === undefined ? {} : { description: args.description }),
+      ...(args.stateId === undefined ? {} : { stateId: args.stateId }),
+      ...(args.priority === undefined ? {} : { priority: args.priority }),
+      ...(args.assigneeIds === undefined ? {} : { assigneeIds: args.assigneeIds }),
+      ...(args.labelIds === undefined ? {} : { labelIds: args.labelIds })
+    })
+  )
 }

@@ -13,6 +13,13 @@ export function normalizePlaneBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim()
   const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
   const url = new URL(withProtocol)
+  // Why: the API token travels in an X-API-Key header on every request. Any
+  // other scheme would either send it in the clear through a non-TLS transport
+  // or hand an arbitrary origin to net.fetch, and plane.connect is reachable
+  // from a paired remote client.
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('Plane URL must use http or https.')
+  }
   url.pathname = url.pathname.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '')
   url.search = ''
   url.hash = ''

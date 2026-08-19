@@ -1,7 +1,12 @@
 import { z } from 'zod'
 import { defineMethod, type RpcAnyMethod } from '../core'
-import { OptionalFiniteNumber, OptionalString, requiredString } from '../schemas'
+import { OptionalString, requiredString } from '../schemas'
 import { PLANE_PRIORITIES } from '../../../../shared/plane-types'
+
+// Why: the IPC boundary clamps its limits, so the RPC boundary must too or a
+// remote client can send limit: 0 (an empty list reported as truncated) or a
+// negative limit (silently drops the last row).
+const boundedLimit = (max: number) => z.coerce.number().int().min(1).max(max).optional()
 
 const WorkspaceScope = z.object({ workspaceId: OptionalString }).optional()
 
@@ -38,7 +43,7 @@ const ProjectScope = z.object({
 
 const ListWorkItems = ProjectScope.extend({
   orderBy: OptionalString,
-  limit: OptionalFiniteNumber
+  limit: boundedLimit(250)
 })
 
 const GetWorkItem = z.object({
@@ -49,7 +54,7 @@ const GetWorkItem = z.object({
 
 const SearchWorkItems = z.object({
   search: requiredString('Missing search text'),
-  limit: OptionalFiniteNumber,
+  limit: boundedLimit(100),
   projectId: OptionalString,
   workspaceId: OptionalString
 })
@@ -161,7 +166,11 @@ export const PLANE_METHODS: RpcAnyMethod[] = [
   defineMethod({
     name: 'plane.searchWorkItems',
     params: SearchWorkItems,
-    handler: async (params, { runtime }) => runtime.planeSearchWorkItems(params)
+    // Why: search is hit per keystroke. Forwarding the transport signal lets a
+    // disconnecting client release the request instead of running it to
+    // completion against Plane's 60/minute budget.
+    handler: async (params, { runtime, signal }) =>
+      runtime.planeSearchWorkItems({ ...params, ...(signal ? { signal } : {}) })
   }),
   defineMethod({
     name: 'plane.workItemComments',

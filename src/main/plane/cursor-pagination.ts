@@ -38,10 +38,14 @@ export async function listAllPages<T>(
     }
     const typed = (payload ?? {}) as PlanePage<T>
     items.push(...(typed.results ?? []))
+    const hasMore = Boolean(typed.next_page_results && typed.next_cursor)
+    // Why: data ending exactly on the bound is complete, not truncated. Checking
+    // the bound first made a project of exactly 100 items report a false
+    // "results were cut off".
     if (items.length >= maxItems) {
-      return { items: items.slice(0, maxItems), truncated: true }
+      return { items: items.slice(0, maxItems), truncated: hasMore || items.length > maxItems }
     }
-    if (!typed.next_page_results || !typed.next_cursor) {
+    if (!hasMore) {
       return { items, truncated: false }
     }
     cursor = typed.next_cursor

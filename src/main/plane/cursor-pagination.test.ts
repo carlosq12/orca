@@ -56,3 +56,27 @@ describe('listAllPages', () => {
     })
   })
 })
+
+describe('truncation reporting', () => {
+  it('does not claim truncation when the data ends exactly on the bound', async () => {
+    // Regression: a project holding exactly maxItems rows reported truncated,
+    // so the UI showed a false "results were cut off" banner.
+    const fetchPage = vi.fn(async () => ({ results: ['a', 'b'], next_page_results: false }))
+    await expect(listAllPages<string>(fetchPage, { maxItems: 2 })).resolves.toEqual({
+      items: ['a', 'b'],
+      truncated: false
+    })
+  })
+
+  it('claims truncation when the bound is hit and more pages remain', async () => {
+    const fetchPage = vi.fn(async () => ({
+      results: ['a', 'b'],
+      next_cursor: 'c2',
+      next_page_results: true
+    }))
+    await expect(listAllPages<string>(fetchPage, { maxItems: 2 })).resolves.toEqual({
+      items: ['a', 'b'],
+      truncated: true
+    })
+  })
+})
