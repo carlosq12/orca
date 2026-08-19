@@ -66,6 +66,8 @@ export type TabsSlice = {
   renamingTabId: string | null
   groupsByWorktree: Record<string, TabGroup[]>
   activeGroupIdByWorktree: Record<string, string>
+  // Why: recorded rather than inferred per open, so the diff column stops following focus. Not persisted; a stale id fails the caller's liveness check.
+  diffColumnGroupIdByWorktree: Record<string, string>
   layoutByWorktree: Record<string, TabGroupLayoutNode>
   createUnifiedTab: (
     worktreeId: string,
@@ -146,6 +148,7 @@ export type TabsSlice = {
   ) => void
   setUnifiedTabColor: (tabId: string, color: string | null) => void
   setRenamingTabId: (tabId: string | null) => void
+  setDiffColumnGroupId: (worktreeId: string, groupId: string) => void
   pinTab: (tabId: string) => void
   unpinTab: (tabId: string) => void
   closeOtherTabs: (tabId: string) => string[]
@@ -829,6 +832,7 @@ export const createTabsSlice: StateCreator<AppState, [], [], TabsSlice> = (set, 
   renamingTabId: null,
   groupsByWorktree: {},
   activeGroupIdByWorktree: {},
+  diffColumnGroupIdByWorktree: {},
   layoutByWorktree: {},
 
   createUnifiedTab: (worktreeId, contentType, init) => {
@@ -1337,6 +1341,19 @@ export const createTabsSlice: StateCreator<AppState, [], [], TabsSlice> = (set, 
 
   setRenamingTabId: (tabId) => {
     set({ renamingTabId: tabId })
+  },
+
+  setDiffColumnGroupId: (worktreeId, groupId) => {
+    set((state) =>
+      state.diffColumnGroupIdByWorktree[worktreeId] === groupId
+        ? state
+        : {
+            diffColumnGroupIdByWorktree: {
+              ...state.diffColumnGroupIdByWorktree,
+              [worktreeId]: groupId
+            }
+          }
+    )
   },
 
   setTabCustomLabel: (tabId, label, opts) => {
