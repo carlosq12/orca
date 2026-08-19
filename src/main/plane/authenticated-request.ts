@@ -3,7 +3,12 @@ import { ensureElectronProxyFromEnvironment } from '../network/proxy-settings'
 import { withSpan } from '../observability/tracer'
 import type { PlaneWorkspace } from '../../shared/plane-types'
 import { acquire, release } from './request-queue'
-import { getThrottleWaitMs, noteRateLimitHeaders, noteRateLimited } from './request-rate-limit'
+import {
+  getThrottleWaitMs,
+  noteRateLimitHeaders,
+  noteRateLimited,
+  rateLimitBudgetKey
+} from './request-rate-limit'
 
 // Why: Plane authenticates REST calls with a personal access token in
 // X-API-Key; there is no cookie or XSRF path to satisfy. A non-browser UA
@@ -176,6 +181,36 @@ async function readPlaneError(response: Response): Promise<string> {
   return response.statusText || `Plane request failed (${response.status})`
 }
 
+/**
+ * Takes a request-pool slot only while the rate budget is clear.
+ *
+ * Checking the budget before queueing is not enough: requests already waiting
+ * on the pool passed that check while the allowance was positive, and an
+ * earlier response can exhaust it before they are released. Re-checking after
+ * acquire — and giving the slot back if the budget went away — is what stops a
+ * burst from escaping the limiter at exactly the boundary it protects. The
+ * sleep happens without holding a slot so a throttled request cannot starve
+ * the pool.
+ */
+async function admit(budgetKey: string, signal?: AbortSignal | null): Promise<void> {
+  for (let attempt = 0; attempt < MAX_THROTTLE_WAITS; attempt++) {
+    const waitMs = getThrottleWaitMs(budgetKey)
+    if (waitMs > 0) {
+      await sleep(waitMs + jitterMs(), signal)
+      continue
+    }
+    await acquire(signal ?? undefined)
+    if (getThrottleWaitMs(budgetKey) <= 0) {
+      return
+    }
+    release()
+  }
+  throw new PlaneApiError(
+    'Plane is still rate limiting this API token. Try again in a minute.',
+    429
+  )
+}
+
 async function execute(
   budgetKey: string,
   url: string,
@@ -183,16 +218,7 @@ async function execute(
   init: RequestInit | undefined,
   attempt: number
 ): Promise<unknown> {
-  // A single sleep can be shorter than the advertised backoff, so wait until the
-  // budget is actually clear instead of firing into another 429.
-  for (let wait = 0; wait < MAX_THROTTLE_WAITS; wait++) {
-    const waitMs = getThrottleWaitMs(budgetKey)
-    if (waitMs <= 0) {
-      break
-    }
-    await sleep(waitMs + jitterMs(), init?.signal)
-  }
-  await acquire(init?.signal ?? undefined)
+  await admit(budgetKey, init?.signal)
   const deadline = withDeadline(init?.signal)
   let response: Response
   try {
@@ -223,10 +249,8 @@ async function execute(
 
 /**
  * Used by connect/test flows, before a workspace record exists. The rate-limit
- * budget is keyed by base url here and by workspace id afterwards: connect has
- * no workspace id yet, and keeping the two key spaces separate means a 429
- * while connecting throttles further connect attempts to that host without
- * parking an already-working workspace on the same host.
+ * budget is keyed by the token digest, so a connect attempt shares the same
+ * allowance as later requests made with that token.
  */
 export async function requestWithCredentials(
   baseUrl: string,
@@ -234,7 +258,13 @@ export async function requestWithCredentials(
   path: string,
   init?: RequestInit
 ): Promise<unknown> {
-  return execute(baseUrl, `${baseUrl}${API_PREFIX}/${path.replace(/^\/+/, '')}`, apiToken, init, 0)
+  return execute(
+    rateLimitBudgetKey(apiToken),
+    `${baseUrl}${API_PREFIX}/${path.replace(/^\/+/, '')}`,
+    apiToken,
+    init,
+    0
+  )
 }
 
 export async function planeRequest<T>(
@@ -243,7 +273,7 @@ export async function planeRequest<T>(
   init?: RequestInit
 ): Promise<T> {
   const url = `${client.workspace.baseUrl}${API_PREFIX}/${path.replace(/^\/+/, '')}`
-  return (await execute(client.workspace.id, url, client.apiToken, init, 0)) as T
+  return (await execute(rateLimitBudgetKey(client.apiToken), url, client.apiToken, init, 0)) as T
 }
 
 // Spreads the wake-ups of everything parked on one budget; without it they all

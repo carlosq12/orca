@@ -4,6 +4,7 @@ import {
   getThrottleWaitMs,
   noteRateLimited,
   noteRateLimitHeaders,
+  rateLimitBudgetKey,
   resetRateLimitState
 } from './request-rate-limit'
 
@@ -46,9 +47,22 @@ describe('noteRateLimitHeaders', () => {
     expect(getThrottleWaitMs('ws-1', NOW)).toBe(60_000)
   })
 
-  it('keeps each workspace on its own budget', () => {
-    noteRateLimitHeaders('ws-1', headers({ 'x-ratelimit-remaining': '0' }), NOW)
-    expect(getThrottleWaitMs('ws-2', NOW)).toBe(0)
+  it('shares one budget across workspaces using the same api token', () => {
+    // Plane's allowance is per API key. Keying by workspace let one token
+    // connected to two workspaces spend the allowance twice and earn 429s for
+    // both, so the key is a digest of the token.
+    const shared = rateLimitBudgetKey('plane_api_shared')
+    const other = rateLimitBudgetKey('plane_api_other')
+    noteRateLimitHeaders(shared, headers({ 'x-ratelimit-remaining': '0' }), NOW)
+    expect(getThrottleWaitMs(shared, NOW)).toBe(60_000)
+    expect(getThrottleWaitMs(other, NOW)).toBe(0)
+  })
+
+  it('derives a stable key that never contains the raw token', () => {
+    const key = rateLimitBudgetKey('plane_api_secret')
+    expect(key).toBe(rateLimitBudgetKey('plane_api_secret'))
+    expect(key).not.toContain('plane_api_secret')
+    expect(key).not.toBe(rateLimitBudgetKey('plane_api_other'))
   })
 
   it('expires the park once the window passes', () => {

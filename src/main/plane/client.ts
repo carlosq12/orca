@@ -6,7 +6,6 @@ import type {
   PlaneWorkspace,
   PlaneWorkspaceSelection
 } from '../../shared/plane-types'
-import { clearRateLimit } from './request-rate-limit'
 import {
   credentialErrors,
   deleteToken,
@@ -115,7 +114,6 @@ export async function connect(
       ...(args.appUrl ? { appUrl: args.appUrl } : {})
     })
     saveToken(workspace.id, apiToken)
-    clearRateLimit(workspace.id)
     const file = getWorkspaceFile()
     writeWorkspaceFile({
       version: 1,
@@ -134,7 +132,6 @@ export function disconnect(workspaceId?: string): void {
   const ids = workspaceId ? [workspaceId] : file.workspaces.map((workspace) => workspace.id)
   for (const id of ids) {
     deleteToken(id)
-    clearRateLimit(id)
   }
   writeWorkspaceFile({
     version: 1,
@@ -181,7 +178,6 @@ export async function testConnection(
 
 export function clearToken(workspaceId: string): void {
   deleteToken(workspaceId)
-  clearRateLimit(workspaceId)
   const file = getWorkspaceFile()
   writeWorkspaceFile({
     ...file,

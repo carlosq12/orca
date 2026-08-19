@@ -20,6 +20,12 @@ export function normalizePlaneBaseUrl(baseUrl: string): string {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     throw new Error('Plane URL must use http or https.')
   }
+  // Why: the normalized url is persisted in plane-workspaces.json and handed
+  // back by status to any renderer or paired client. A password embedded here
+  // would escape the boundary that keeps the PAT in the encrypted vault.
+  if (url.username || url.password) {
+    throw new Error('Plane URL must not contain a username or password.')
+  }
   url.pathname = url.pathname.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '')
   url.search = ''
   url.hash = ''

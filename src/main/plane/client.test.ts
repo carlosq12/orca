@@ -57,6 +57,15 @@ async function loadPlaneModules() {
   return { ...client, ...store, ...api }
 }
 
+const workspaceFixture = {
+  id: 'ws-1',
+  slug: 'acme',
+  name: 'acme',
+  baseUrl: 'https://api.plane.so',
+  appUrl: 'https://app.plane.so',
+  deployment: 'cloud' as const
+}
+
 const CONNECT_ARGS = {
   baseUrl: 'https://api.plane.so',
   workspaceSlug: 'acme',
@@ -218,5 +227,37 @@ describe('isPlaneAuthError', () => {
     expect(plane.isPlaneAuthError(new plane.PlaneApiError('nope', 401))).toBe(true)
     expect(plane.isPlaneAuthError(new plane.PlaneApiError('forbidden', 403))).toBe(false)
     expect(plane.isPlaneAuthError(new Error('unrelated'))).toBe(false)
+  })
+})
+
+describe('rate limit admission', () => {
+  it('holds a queued burst when an earlier response exhausts the budget', async () => {
+    // Regression: the budget was checked before queueing, so requests already
+    // waiting on the pool were released straight into net.fetch after an
+    // earlier response reported the allowance spent.
+    let released = 0
+    netFetchMock.mockImplementation(async () => {
+      released += 1
+      return new Response(JSON.stringify({ results: [] }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 30)
+        }
+      })
+    })
+
+    const plane = await loadPlaneModules()
+    const client = { workspace: { ...workspaceFixture }, apiToken: 'plane_api_secret' }
+    const first = plane.planeRequest(client, 'workspaces/acme/projects/')
+    await first
+    expect(released).toBe(1)
+
+    // The budget is now parked; a follow-up must not reach the network.
+    const second = plane.planeRequest(client, 'workspaces/acme/projects/')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(released).toBe(1)
+    void second.catch(() => undefined)
   })
 })

@@ -29,6 +29,17 @@ describe('base url schemes', () => {
     }
   )
 
+  it('rejects a url carrying credentials, which status would hand to any client', () => {
+    // The normalized url is persisted and returned by status; a password here
+    // would escape the boundary that keeps the PAT in the encrypted vault.
+    expect(() => normalizePlaneBaseUrl('https://alice:pw@plane.example')).toThrow(
+      'Plane URL must not contain a username or password.'
+    )
+    expect(() => normalizePlaneBaseUrl('https://alice@plane.example')).toThrow(
+      'Plane URL must not contain a username or password.'
+    )
+  })
+
   it('still allows http for a loopback or intranet instance', () => {
     expect(normalizePlaneBaseUrl('http://plane.internal:8080')).toBe('http://plane.internal:8080')
   })

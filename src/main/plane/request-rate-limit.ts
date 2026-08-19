@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /**
  * Plane allows 60 requests per minute per API key and advertises
  * `X-RateLimit-Remaining` / `X-RateLimit-Reset`. Spending the last request
@@ -8,15 +10,25 @@
 const WINDOW_MS = 60_000
 const MAX_WAIT_MS = 60_000
 
-const throttledUntilByWorkspace = new Map<string, number>()
+const throttledUntilByBudget = new Map<string, number>()
 
-export function getThrottleWaitMs(workspaceId: string, now = Date.now()): number {
-  const until = throttledUntilByWorkspace.get(workspaceId)
+/**
+ * Plane's 60/minute allowance is per API key, so state is keyed by a digest of
+ * the token rather than by workspace. Keying by workspace let one token
+ * connected to two workspaces spend the allowance twice and earn 429s for both.
+ * The raw token is never used as a key or logged.
+ */
+export function rateLimitBudgetKey(apiToken: string): string {
+  return createHash('sha256').update(apiToken).digest('base64url').slice(0, 16)
+}
+
+export function getThrottleWaitMs(budgetKey: string, now = Date.now()): number {
+  const until = throttledUntilByBudget.get(budgetKey)
   if (until === undefined) {
     return 0
   }
   if (until <= now) {
-    throttledUntilByWorkspace.delete(workspaceId)
+    throttledUntilByBudget.delete(budgetKey)
     return 0
   }
   return Math.min(until - now, MAX_WAIT_MS)
@@ -24,7 +36,7 @@ export function getThrottleWaitMs(workspaceId: string, now = Date.now()): number
 
 /** Records the advertised budget. Only an exhausted budget parks the workspace. */
 export function noteRateLimitHeaders(
-  workspaceId: string,
+  budgetKey: string,
   headers: { get(name: string): string | null },
   now = Date.now()
 ): void {
@@ -34,12 +46,12 @@ export function noteRateLimitHeaders(
   if (remaining === null || remaining > 0) {
     return
   }
-  parkWorkspace(workspaceId, resetAt(headers.get('x-ratelimit-reset'), now))
+  parkBudget(budgetKey, resetAt(headers.get('x-ratelimit-reset'), now))
 }
 
 /** A 429 is authoritative even when the budget headers are absent. */
 export function noteRateLimited(
-  workspaceId: string,
+  budgetKey: string,
   headers: { get(name: string): string | null },
   now = Date.now()
 ): number {
@@ -48,16 +60,16 @@ export function noteRateLimited(
     retryAfter === null
       ? resetAt(headers.get('x-ratelimit-reset'), now)
       : now + Math.max(0, retryAfter) * 1000
-  parkWorkspace(workspaceId, until)
-  return getThrottleWaitMs(workspaceId, now)
+  parkBudget(budgetKey, until)
+  return getThrottleWaitMs(budgetKey, now)
 }
 
-export function clearRateLimit(workspaceId: string): void {
-  throttledUntilByWorkspace.delete(workspaceId)
+export function clearRateLimit(budgetKey: string): void {
+  throttledUntilByBudget.delete(budgetKey)
 }
 
 export function resetRateLimitState(): void {
-  throttledUntilByWorkspace.clear()
+  throttledUntilByBudget.clear()
 }
 
 function readNumericHeader(
@@ -72,9 +84,9 @@ function readNumericHeader(
   return Number.isFinite(value) ? value : null
 }
 
-function parkWorkspace(workspaceId: string, until: number): void {
-  const current = throttledUntilByWorkspace.get(workspaceId) ?? 0
-  throttledUntilByWorkspace.set(workspaceId, Math.max(current, until))
+function parkBudget(budgetKey: string, until: number): void {
+  const current = throttledUntilByBudget.get(budgetKey) ?? 0
+  throttledUntilByBudget.set(budgetKey, Math.max(current, until))
 }
 
 // Plane sends a unix timestamp in seconds; tolerate instances that report a
