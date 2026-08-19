@@ -74,9 +74,17 @@ export function resetPlaneConnectionState(): void {
 }
 
 export function usePlaneConnection(): PlaneConnectionState & { refresh: () => Promise<void> } {
-  const settings = useAppStore((appState) => appState.settings)
+  // Why: subscribing to the whole settings object re-created `refresh` on any
+  // unrelated change (theme, terminal options, ...), re-firing the effect in
+  // every consumer and flipping `checking` for a connection that had not moved.
+  const activeRuntimeEnvironmentId = useAppStore(
+    (appState) => appState.settings?.activeRuntimeEnvironmentId
+  )
   const snapshot = useSyncExternalStore(subscribe, () => state)
-  const refresh = useCallback(() => refreshPlaneConnection(settings), [settings])
+  const refresh = useCallback(
+    () => refreshPlaneConnection({ activeRuntimeEnvironmentId }),
+    [activeRuntimeEnvironmentId]
+  )
 
   useEffect(() => {
     void refresh()

@@ -86,6 +86,21 @@ export async function getWorkItemByKey(
 }
 
 /**
+ * A payload can expand `state` while still returning bare ids for labels or
+ * assignees. Mapping then succeeds and silently yields empty arrays, so a
+ * null result is not a sufficient trigger for the fallback — compare what the
+ * payload offered against what resolved.
+ */
+function droppedRelationships(raw: unknown, mapped: PlaneWorkItem): boolean {
+  const record = (raw ?? {}) as Record<string, unknown>
+  const offered = (value: unknown): number => (Array.isArray(value) ? value.length : 0)
+  return (
+    mapped.labels.length < offered(record.labels) ||
+    mapped.assignees.length < offered(record.assignees)
+  )
+}
+
+/**
  * Maps one read, retrying through the relationship fallback when a deployment
  * ignored `expand` and returned bare ids. Without this a direct read of such a
  * work item resolved to null and looked like "not found".
@@ -96,11 +111,11 @@ async function mapWithFallback(
   raw: unknown
 ): Promise<PlaneWorkItem | null> {
   const mapped = mapPlaneWorkItem(raw, { workspace: client.workspace, project })
-  if (mapped) {
+  if (mapped && !droppedRelationships(raw, mapped)) {
     return mapped
   }
   const fallback = await loadRelationshipFallback(client, project)
-  return mapPlaneWorkItem(raw, { workspace: client.workspace, project, ...fallback })
+  return mapPlaneWorkItem(raw, { workspace: client.workspace, project, ...fallback }) ?? mapped
 }
 
 /**
@@ -164,7 +179,10 @@ export async function listWorkItems(
   )
   const context = { workspace: client.workspace, project }
   const mapped = items.map((raw) => mapPlaneWorkItem(raw, context))
-  if (!mapped.includes(null)) {
+  const needsFallback = mapped.some(
+    (item, index) => item === null || droppedRelationships(items[index], item)
+  )
+  if (!needsFallback) {
     return { items: mapped as PlaneWorkItem[], truncated }
   }
   // Re-map against the project's relationships rather than returning a

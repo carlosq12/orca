@@ -204,6 +204,37 @@ describe('listWorkItems', () => {
     expect(requestedUrls().some((url) => url.includes('/members/'))).toBe(true)
   })
 
+  it('falls back when the state expanded but labels and assignees are bare ids', async () => {
+    // Regression: mapping succeeded on the expanded state, so the fallback was
+    // skipped and the bare label/assignee ids were silently dropped to [].
+    netFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ ...rawWorkItem(1), assignees: ['u-1'], labels: ['l-1'] }],
+          next_page_results: false
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ id: 's-todo', name: 'Todo', group: 'unstarted' }],
+          next_page_results: false
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ results: [{ id: 'l-1', name: 'backend' }], next_page_results: false })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [{ member: { id: 'u-1', display_name: 'Ada' } }],
+          next_page_results: false
+        })
+      )
+    const { listWorkItems } = await loadWorkItems()
+    const result = await listWorkItems(client, project)
+    expect(result.items[0]?.labels.map((label) => label.name)).toEqual(['backend'])
+    expect(result.items[0]?.assignees.map((member) => member.displayName)).toEqual(['Ada'])
+  })
+
   it('does not spend a states request when every row already mapped', async () => {
     netFetchMock.mockResolvedValueOnce(
       jsonResponse({ results: [rawWorkItem(1)], next_page_results: false })
