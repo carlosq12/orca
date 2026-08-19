@@ -35,6 +35,7 @@ export function useAiVaultSessionSearch(args: {
     })
   }, [filters.projectLabelByKey, filters.sessionProjectById, sessions])
 
+  // Why: keystrokes must filter the in-panel list immediately; AI ranking is opt-in via runAiSearch.
   const lexicalSessions = useMemo(
     () =>
       filterAiVaultSessions(sessions, filters, {

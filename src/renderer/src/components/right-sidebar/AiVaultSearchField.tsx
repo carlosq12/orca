@@ -1,28 +1,53 @@
 import type React from 'react'
-import { LoaderCircle, Search, Sparkles, X } from 'lucide-react'
+import { LoaderCircle, RefreshCw, Search, Sparkles, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
-import { cn } from '@/lib/utils'
+
+export const AI_VAULT_SEARCH_UNCONFIGURED_HINT =
+  'Pick an agent in Settings -> Git -> Source Control AI.'
 
 export function AiVaultSearchField({
   query,
   loading,
-  aiEnabled,
   aiLoading,
   usedModel,
+  aiAgentConfigured,
   onQueryChange,
-  onAiEnabledChange,
   onAiSearch
 }: {
   query: string
   loading: boolean
-  aiEnabled: boolean
   aiLoading: boolean
   usedModel: boolean
+  aiAgentConfigured: boolean
   onQueryChange: (query: string) => void
-  onAiEnabledChange: (enabled: boolean) => void
   onAiSearch: () => void
 }): React.JSX.Element {
+  const queryReady = query.trim().length > 0
+  const canRunAi = aiAgentConfigured && queryReady && !aiLoading
+  const searchSessionsLabel = translate(
+    'auto.components.right.sidebar.AiVaultPanel.searchSessions',
+    'Search sessions'
+  )
+  const searchSessionsWithAiLabel = translate(
+    'auto.components.right.sidebar.AiVaultPanel.searchSessionsWithAi',
+    'Search sessions with AI'
+  )
+  let generateDisabledReason: string | undefined
+  if (aiLoading) {
+    generateDisabledReason = translate(
+      'auto.components.right.sidebar.AiVaultPanel.searchingSessions',
+      'Searching…'
+    )
+  } else if (!aiAgentConfigured) {
+    generateDisabledReason = AI_VAULT_SEARCH_UNCONFIGURED_HINT
+  } else if (!queryReady) {
+    generateDisabledReason = translate(
+      'auto.components.right.sidebar.AiVaultPanel.enterQueryToSearchWithAi',
+      'Enter a query to search sessions with AI.'
+    )
+  }
+
   return (
     <div className="mt-2">
       <div className="flex h-8 items-center gap-1.5 rounded-md border border-sidebar-border bg-input/50 px-2 focus-within:border-sidebar-ring focus-within:ring-[2px] focus-within:ring-sidebar-ring/30">
@@ -31,28 +56,18 @@ export function AiVaultSearchField({
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && aiEnabled && query.trim()) {
+            // Why: Enter is a shortcut when the field is focused; the labeled button is the primary AI affordance.
+            if (event.key === 'Enter' && canRunAi) {
               event.preventDefault()
               onAiSearch()
             }
           }}
-          placeholder={
-            aiEnabled
-              ? translate(
-                  'auto.components.right.sidebar.AiVaultPanel.askPastSessions',
-                  'Ask about past sessions'
-                )
-              : translate(
-                  'auto.components.right.sidebar.AiVaultPanel.searchSessions',
-                  'Search sessions'
-                )
-          }
+          placeholder={searchSessionsLabel}
+          aria-label={searchSessionsLabel}
           className="min-w-0 flex-1 bg-transparent py-1.5 text-xs text-foreground outline-none placeholder:text-muted-foreground/50"
           spellCheck={false}
         />
-        {loading || aiLoading ? (
-          <LoaderCircle className="size-3 animate-spin text-muted-foreground" />
-        ) : null}
+        {loading ? <LoaderCircle className="size-3 animate-spin text-muted-foreground" /> : null}
         {query ? (
           <Button
             type="button"
@@ -68,40 +83,38 @@ export function AiVaultSearchField({
             <X className="size-3" />
           </Button>
         ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className={cn(
-            'size-5 rounded-sm',
-            aiEnabled
-              ? 'text-foreground hover:text-foreground'
-              : 'text-muted-foreground hover:text-foreground'
-          )}
-          aria-pressed={aiEnabled}
-          aria-label={translate('auto.components.right.sidebar.AiVaultPanel.aiSearch', 'AI search')}
-          onClick={() => {
-            if (aiEnabled && query.trim()) {
-              onAiSearch()
-              return
-            }
-            onAiEnabledChange(!aiEnabled)
-          }}
-        >
-          <Sparkles className="size-3" />
-        </Button>
       </div>
-      {aiEnabled ? (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className="mt-1.5 w-full"
+        disabled={!canRunAi}
+        aria-busy={aiLoading}
+        onClick={() => {
+          if (!canRunAi) {
+            return
+          }
+          onAiSearch()
+        }}
+        title={generateDisabledReason ?? searchSessionsWithAiLabel}
+        aria-label={searchSessionsWithAiLabel}
+      >
+        {aiLoading ? (
+          <RefreshCw className="size-3 animate-spin" />
+        ) : (
+          <Sparkles className="size-3" />
+        )}
+        {aiLoading
+          ? translate('auto.components.right.sidebar.AiVaultPanel.searchingSessions', 'Searching…')
+          : translate('auto.components.right.sidebar.AiVaultPanel.searchWithAi', 'Search with AI')}
+      </Button>
+      {usedModel ? (
         <div className="mt-1 truncate text-[11px] text-muted-foreground">
-          {usedModel
-            ? translate(
-                'auto.components.right.sidebar.AiVaultPanel.aiRankedSessions',
-                'AI ranked these sessions'
-              )
-            : translate(
-                'auto.components.right.sidebar.AiVaultPanel.aiSearchHint',
-                'Press Enter to rank with the auto-rename agent'
-              )}
+          {translate(
+            'auto.components.right.sidebar.AiVaultPanel.aiRankedSessions',
+            'AI ranked these sessions'
+          )}
         </div>
       ) : null}
     </div>

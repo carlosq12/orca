@@ -34,9 +34,9 @@ type AiVaultPanelHeaderProps = {
   timeRange: AiVaultTimeRange
   hosts: readonly AiVaultSessionHost[]
   adjustmentCount: number
-  aiEnabled: boolean
   aiLoading: boolean
   usedModel: boolean
+  aiAgentConfigured: boolean
   onQueryChange: (query: string) => void
   onScopeChange: (scope: AiVaultScope) => void
   onExecutionHostScopeChange: (scope: ExecutionHostScope) => void
@@ -48,7 +48,6 @@ type AiVaultPanelHeaderProps = {
   onSessionLimitChange: (limit: AiVaultSessionLimit) => void
   onTimeRangeChange: (timeRange: AiVaultTimeRange) => void
   onHostEnabledChange: (host: AiVaultSessionHost, enabled: boolean) => void
-  onAiEnabledChange: (enabled: boolean) => void
   onAiSearch: () => void
   onReset: () => void
   onRefresh: () => void
@@ -73,9 +72,9 @@ export function AiVaultPanelHeader({
   timeRange,
   hosts,
   adjustmentCount,
-  aiEnabled,
   aiLoading,
   usedModel,
+  aiAgentConfigured,
   onQueryChange,
   onScopeChange,
   onExecutionHostScopeChange,
@@ -87,7 +86,6 @@ export function AiVaultPanelHeader({
   onSessionLimitChange,
   onTimeRangeChange,
   onHostEnabledChange,
-  onAiEnabledChange,
   onAiSearch,
   onReset,
   onRefresh
@@ -193,11 +191,10 @@ export function AiVaultPanelHeader({
       <AiVaultSearchField
         query={query}
         loading={loading}
-        aiEnabled={aiEnabled}
         aiLoading={aiLoading}
         usedModel={usedModel}
+        aiAgentConfigured={aiAgentConfigured}
         onQueryChange={onQueryChange}
-        onAiEnabledChange={onAiEnabledChange}
         onAiSearch={onAiSearch}
       />
     </div>
