@@ -63,7 +63,8 @@ describe('environment scoping', () => {
   it('does not hand a pending request for one environment to another', async () => {
     // Regression: the shared in-flight promise was returned regardless of
     // environment, so switching hosts showed the previous host's status.
-    const { refreshPlaneConnection, resetPlaneConnectionState } = await loadHook()
+    const { refreshPlaneConnection, resetPlaneConnectionState, getPlaneConnectionSnapshot } =
+      await loadHook()
     resetPlaneConnectionState()
 
     let resolveFirst: ((value: unknown) => void) | undefined
@@ -75,8 +76,11 @@ describe('environment scoping', () => {
     expect(first).not.toBe(second)
     expect(planeStatusMock).toHaveBeenCalledTimes(2)
 
+    // env-a resolves last and disagrees; the newer env-b result must survive.
     resolveFirst?.({ connected: false, viewer: null })
     await Promise.all([first, second])
+    expect(getPlaneConnectionSnapshot().status.connected).toBe(true)
+    expect(getPlaneConnectionSnapshot().checking).toBe(false)
   })
 
   it('still collapses repeat refreshes for the same environment', async () => {

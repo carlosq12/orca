@@ -83,6 +83,11 @@ async function runStatusCheck(settings: PlaneConnectionSettings, current: number
   }
 }
 
+/** Current shared snapshot, for callers outside React and for assertions. */
+export function getPlaneConnectionSnapshot(): PlaneConnectionState {
+  return state
+}
+
 /** Test seam: drops the shared state so suites cannot leak into each other. */
 export function resetPlaneConnectionState(): void {
   state = { status: DISCONNECTED, checking: true, error: null }
