@@ -1312,7 +1312,10 @@ export async function generateTextFromPrompt(
   params: GenerateCommitMessageParams,
   target: CommitMessageGenerationTarget
 ): Promise<GenerateCommitMessageResult> {
-  const planned = planCommitMessageGeneration(params, prompt)
+  const planned = planCommitMessageGeneration(
+    { ...params, backslash: commandBackslashMode(target) },
+    prompt
+  )
   if (!planned.ok) {
     return { success: false, error: planned.error }
   }
@@ -1320,13 +1323,12 @@ export async function generateTextFromPrompt(
   const internalResult =
     target.kind === 'remote'
       ? await runRemotePlan(planned.plan, target, 'search ranking', 'session-history-search')
-      : await runLocalPlan(
+      : await runLocalPlanForAgent(
+          params.agentId,
           planned.plan,
-          target.cwd,
-          target.env,
+          target,
           'search ranking',
-          'session-history-search',
-          target.wslDistro
+          'session-history-search'
         )
   if (!internalResult.success) {
     return internalResult

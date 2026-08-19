@@ -68,7 +68,7 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   })
 
   it('treats rg exit 1 as no matches and still reports usedRg', async () => {
-    spawnMock.mockReturnValue(createFakeRgChild({ code: 1 }) as never)
+    spawnMock.mockImplementation(() => createFakeRgChild({ code: 1 }) as never)
 
     await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
       matchedIds: [],
@@ -78,7 +78,7 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   })
 
   it('does not claim usedRg when rg exits with an error code', async () => {
-    spawnMock.mockReturnValue(createFakeRgChild({ code: 2 }) as never)
+    spawnMock.mockImplementation(() => createFakeRgChild({ code: 2 }) as never)
 
     await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
       matchedIds: [],
@@ -88,7 +88,7 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   })
 
   it('does not claim usedRg when rg fails to spawn', async () => {
-    spawnMock.mockReturnValue(createFakeRgChild({ error: new Error('ENOENT') }) as never)
+    spawnMock.mockImplementation(() => createFakeRgChild({ error: new Error('ENOENT') }) as never)
 
     await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
       matchedIds: [],
@@ -98,7 +98,9 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   })
 
   it('returns matching session ids when rg exits 0', async () => {
-    spawnMock.mockReturnValue(createFakeRgChild({ code: 0, stdout: `${filePath}\n` }) as never)
+    spawnMock.mockImplementation(
+      () => createFakeRgChild({ code: 0, stdout: `${filePath}\n` }) as never
+    )
 
     await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
       matchedIds: ['claude:1'],

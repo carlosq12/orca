@@ -5,7 +5,7 @@ import {
   resolveTextGenerationParams
 } from '../text-generation/commit-message-text-generation'
 import { resolveAiVaultSessionSearchGenerationParams } from './session-ai-rerank'
-import type { GlobalSettings } from '../../shared/types'
+import type { GlobalSettings } from '../../shared/global-settings-types'
 
 function settings(): GlobalSettings {
   const base = getDefaultSettings('/tmp')

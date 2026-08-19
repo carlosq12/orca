@@ -4,7 +4,7 @@ import {
   resolveBranchNameSourceControlAi,
   resolveSourceControlAiForOperation
 } from './source-control-ai'
-import type { GlobalSettings } from './types'
+import type { GlobalSettings } from './global-settings-types'
 
 function settingsWithDivergentOperations(): GlobalSettings {
   const base = getDefaultSettings('/tmp')
