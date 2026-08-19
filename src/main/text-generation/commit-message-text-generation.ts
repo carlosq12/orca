@@ -46,6 +46,7 @@ import {
 import type { CommandTemplateBackslash } from '../../shared/commit-message-prompt'
 import { LOCAL_COMMIT_MESSAGE_HOST_KEY } from '../../shared/commit-message-host-key'
 import {
+  resolveBranchNameSourceControlAi,
   resolveSourceControlAiForOperation,
   type ResolvedSourceControlAiGenerationParams
 } from '../../shared/source-control-ai'
@@ -175,6 +176,19 @@ export function resolveTextGenerationParams(
   repo?: Pick<Repo, 'sourceControlAi'> | null
 ): ResolveCommitMessageSettingsResult {
   return resolveCommitMessageSettings(settings, discoveryHostKey, operation, repo)
+}
+
+export function resolveBranchNameGenerationParams(
+  settings: GlobalSettings,
+  discoveryHostKey = LOCAL_COMMIT_MESSAGE_HOST_KEY,
+  repo?: Pick<Repo, 'sourceControlAi'> | null
+): ResolveCommitMessageSettingsResult {
+  const resolved = resolveBranchNameSourceControlAi({
+    settings,
+    repo,
+    discoveryHostKey
+  })
+  return resolved.ok ? { ok: true, params: resolved.value.params } : resolved
 }
 
 function formatAgentCliFailureMessage(

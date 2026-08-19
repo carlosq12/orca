@@ -11375,7 +11375,7 @@
             "askPastSessions": "Ask about past sessions",
             "aiSearch": "AI search",
             "aiRankedSessions": "AI ranked these sessions",
-            "aiSearchHint": "Press Enter to rank with Source Control AI"
+            "aiSearchHint": "Press Enter to rank with the auto-rename agent"
           },
           "AiVaultPanelControls": {
             "scanningSessions": "正在扫描会话",

@@ -223,7 +223,8 @@ export function registerCoreHandlers(
       resolveRuntimeAiVaultSessionTitles(app.getPath('userData'), environmentId, args),
     prepareRuntimeSessionResume: async (environmentId, args) =>
       prepareRuntimeAiVaultSessionResume(app.getPath('userData'), environmentId, args),
-    getSettings: () => store.getSettings()
+    getSettings: () => store.getSettings(),
+    getRepo: (repoId) => store.getRepo(repoId)
   })
   registerNativeChatHandlers()
   registerClipboardHandlers(store)

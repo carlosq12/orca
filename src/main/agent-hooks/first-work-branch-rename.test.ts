@@ -9,7 +9,7 @@ const {
   getSshGitUsernameMock,
   getSshGitProviderMock,
   generateBranchNameMock,
-  resolveTextGenerationParamsMock,
+  resolveBranchNameGenerationParamsMock,
   prepareLocalEnvMock,
   computeBranchNameMock,
   getConfiguredBranchPrefixMock
@@ -19,7 +19,7 @@ const {
   getSshGitUsernameMock: vi.fn(async () => 'you'),
   getSshGitProviderMock: vi.fn(() => undefined),
   generateBranchNameMock: vi.fn(),
-  resolveTextGenerationParamsMock: vi.fn(),
+  resolveBranchNameGenerationParamsMock: vi.fn(),
   prepareLocalEnvMock: vi.fn(async () => ({ ok: true as const })),
   computeBranchNameMock: vi.fn((leaf: string) => `you/${leaf}`),
   // Mirror computeBranchNameMock's `you/` strategy so prefix stripping is realistic.
@@ -34,7 +34,7 @@ vi.mock('../git/git-username', () => ({
 vi.mock('../providers/ssh-git-dispatch', () => ({ getSshGitProvider: getSshGitProviderMock }))
 vi.mock('../text-generation/commit-message-text-generation', () => ({
   generateBranchNameFromContext: generateBranchNameMock,
-  resolveTextGenerationParams: resolveTextGenerationParamsMock
+  resolveBranchNameGenerationParams: resolveBranchNameGenerationParamsMock
 }))
 vi.mock('../text-generation/commit-message-agent-environment', () => ({
   prepareLocalCommitMessageAgentEnv: prepareLocalEnvMock
@@ -73,7 +73,7 @@ describe('maybeAutoRenameBranchOnFirstWork', () => {
     getSshGitProviderMock.mockReturnValue(undefined)
     computeBranchNameMock.mockImplementation((leaf: string) => `you/${leaf}`)
     prepareLocalEnvMock.mockResolvedValue({ ok: true })
-    resolveTextGenerationParamsMock.mockReturnValue({
+    resolveBranchNameGenerationParamsMock.mockReturnValue({
       ok: true,
       params: { agentId: 'claude', model: 'm' }
     })
@@ -90,10 +90,9 @@ describe('maybeAutoRenameBranchOnFirstWork', () => {
       ['branch', '-m', 'you/fix-auth'],
       expect.objectContaining({ cwd: '/repo/wt' })
     )
-    expect(resolveTextGenerationParamsMock).toHaveBeenCalledWith(
+    expect(resolveBranchNameGenerationParamsMock).toHaveBeenCalledWith(
       expect.anything(),
       'local',
-      'branchName',
       expect.objectContaining({ id: REPO_ID })
     )
     expect(setDisplayName).toHaveBeenCalledWith(WORKTREE_ID, 'Fix auth')
@@ -223,10 +222,9 @@ describe('maybeAutoRenameBranchOnFirstWork', () => {
     await maybeAutoRenameBranchOnFirstWork(workingEvent({ prompt: 'Fix auth from note #1' }), deps)
 
     expect(gitExecFileAsyncMock).not.toHaveBeenCalled()
-    expect(resolveTextGenerationParamsMock).toHaveBeenCalledWith(
+    expect(resolveBranchNameGenerationParamsMock).toHaveBeenCalledWith(
       expect.anything(),
       'local',
-      'branchName',
       null
     )
     expect(setDisplayName).toHaveBeenCalledWith(FOLDER_WORKTREE_ID, 'Fix auth')
@@ -327,7 +325,7 @@ describe('maybeAutoRenameBranchOnFirstWork', () => {
   })
 
   it('records a user-facing error when no generation agent is configured', async () => {
-    resolveTextGenerationParamsMock.mockReturnValueOnce({
+    resolveBranchNameGenerationParamsMock.mockReturnValueOnce({
       ok: false,
       error: 'No agent configured.'
     })

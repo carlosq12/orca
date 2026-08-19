@@ -100,7 +100,7 @@ export function AiVaultSearchField({
               )
             : translate(
                 'auto.components.right.sidebar.AiVaultPanel.aiSearchHint',
-                'Press Enter to rank with Source Control AI'
+                'Press Enter to rank with the auto-rename agent'
               )}
         </div>
       ) : null}

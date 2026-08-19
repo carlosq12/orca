@@ -256,7 +256,8 @@ export default function AiVaultPanel(): React.JSX.Element {
   )
   const { filteredSessions, aiLoading, aiError, usedModel, runAiSearch } = useAiVaultSessionSearch({
     sessions,
-    filters: sessionFilters
+    filters: sessionFilters,
+    repoId: activeRepo?.id ?? null
   })
 
   const groups = useMemo(

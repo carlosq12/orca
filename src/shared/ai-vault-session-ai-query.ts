@@ -33,6 +33,7 @@ export type AiVaultSessionRerankFn = (
 export type AiVaultRankSessionsArgs = {
   query: string
   cards: readonly AiVaultSessionRankCard[]
+  repoId?: string | null
 }
 
 export type AiVaultRankSessionsResult =

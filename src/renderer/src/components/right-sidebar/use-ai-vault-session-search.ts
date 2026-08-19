@@ -13,6 +13,7 @@ import type { AiVaultSession } from '../../../../shared/ai-vault-types'
 export function useAiVaultSessionSearch(args: {
   sessions: readonly AiVaultSession[]
   filters: AiVaultSessionFilterState
+  repoId?: string | null
 }): {
   filteredSessions: AiVaultSession[]
   aiLoading: boolean
@@ -20,7 +21,7 @@ export function useAiVaultSessionSearch(args: {
   usedModel: boolean
   runAiSearch: () => Promise<void>
 } {
-  const { sessions, filters } = args
+  const { sessions, filters, repoId } = args
   const indexRef = useRef(new AiVaultSessionSearchIndex())
   const [aiResult, setAiResult] = useState<AiVaultAiSearchResult | null>(null)
   const [aiLoading, setAiLoading] = useState(false)
@@ -67,7 +68,7 @@ export function useAiVaultSessionSearch(args: {
         filters,
         options: { index: indexRef.current },
         rerank: async (query, cards) => {
-          const ranked = await window.api.aiVault.rankSessions({ query, cards })
+          const ranked = await window.api.aiVault.rankSessions({ query, cards, repoId })
           if (!ranked.ok && ranked.error) {
             throw new Error(ranked.error)
           }
@@ -86,7 +87,7 @@ export function useAiVaultSessionSearch(args: {
         setAiLoading(false)
       }
     }
-  }, [filters, sessions])
+  }, [filters, repoId, sessions])
 
   return {
     filteredSessions: aiResult?.sessions ?? lexicalSessions,

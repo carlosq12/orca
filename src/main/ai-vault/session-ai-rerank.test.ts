@@ -1,16 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GlobalSettings } from '../../shared/global-settings-types'
-import { rankAiVaultSessionsWithModel } from './session-ai-rerank'
+import {
+  rankAiVaultSessionsWithModel,
+  resolveAiVaultSessionSearchGenerationParams
+} from './session-ai-rerank'
 
 vi.mock('../text-generation/commit-message-text-generation', () => ({
-  resolveCommitMessageSettings: vi.fn(),
+  resolveBranchNameGenerationParams: vi.fn(),
   generateTextFromPrompt: vi.fn()
 }))
 
-const { resolveCommitMessageSettings, generateTextFromPrompt } =
+const { resolveBranchNameGenerationParams, generateTextFromPrompt } =
   await import('../text-generation/commit-message-text-generation')
 
-const resolveMock = vi.mocked(resolveCommitMessageSettings)
+const resolveMock = vi.mocked(resolveBranchNameGenerationParams)
 const generateMock = vi.mocked(generateTextFromPrompt)
 
 const cards = [
@@ -40,7 +43,7 @@ describe('rankAiVaultSessionsWithModel', () => {
     generateMock.mockReset()
   })
 
-  it('reranks with the existing source-control AI path', async () => {
+  it('reranks with the branchName auto-rename generation params', async () => {
     resolveMock.mockReturnValue({
       ok: true,
       params: {
@@ -55,17 +58,25 @@ describe('rankAiVaultSessionsWithModel', () => {
     })
 
     await expect(
-      rankAiVaultSessionsWithModel({ query: 'onboarding wizard', cards }, {} as GlobalSettings)
+      rankAiVaultSessionsWithModel({ query: 'onboarding wizard', cards }, {} as GlobalSettings, {
+        connectionId: null,
+        sourceControlAi: { customAgentCommand: 'repo-agent {prompt}' }
+      })
     ).resolves.toEqual({
       ok: true,
       rankedIds: ['codex:2', 'claude:1'],
       usedModel: true,
       agentLabel: 'Claude'
     })
+    expect(resolveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'local',
+      expect.objectContaining({ sourceControlAi: { customAgentCommand: 'repo-agent {prompt}' } })
+    )
     expect(generateMock).toHaveBeenCalledOnce()
   })
 
-  it('falls back to lexical order when source-control AI is not configured', async () => {
+  it('falls back to lexical order when branchName rename AI is not configured', async () => {
     resolveMock.mockReturnValue({ ok: false, error: 'Choose an agent' })
 
     await expect(
@@ -76,5 +87,22 @@ describe('rankAiVaultSessionsWithModel', () => {
       usedModel: false
     })
     expect(generateMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveAiVaultSessionSearchGenerationParams', () => {
+  it('delegates to the shared branchName generation helper', () => {
+    resolveMock.mockReturnValue({
+      ok: true,
+      params: { agentId: 'codex', model: 'gpt-5.4' }
+    })
+    const settings = {} as GlobalSettings
+    const repo = { connectionId: 'ssh-1', sourceControlAi: { enabled: true } }
+
+    expect(resolveAiVaultSessionSearchGenerationParams(settings, repo)).toEqual({
+      ok: true,
+      params: { agentId: 'codex', model: 'gpt-5.4' }
+    })
+    expect(resolveMock).toHaveBeenCalledWith(settings, 'ssh:ssh-1', repo)
   })
 })

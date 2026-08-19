@@ -66,7 +66,7 @@ export type ResolveSourceControlAiResult =
   | { ok: true; value: ResolvedSourceControlAiOperation }
   | { ok: false; error: string }
 
-type ResolveSourceControlAiInput = {
+export type ResolveSourceControlAiInput = {
   settings: Pick<
     GlobalSettings,
     'defaultTuiAgent' | 'agentCmdOverrides' | 'commitMessageAi' | 'sourceControlAi'
@@ -1191,6 +1191,17 @@ export function resolveSourceControlActionRecipe(input: {
         ? { agentArgs: '' }
         : {})
   }
+}
+
+export function resolveBranchNameSourceControlAi(
+  input: Omit<ResolveSourceControlAiInput, 'operation'>
+): ResolveSourceControlAiResult {
+  // Why: auto-rename and Session History AI search must share this exact
+  // branchName resolution so a later commit-message default cannot drift them.
+  return resolveSourceControlAiForOperation({
+    ...input,
+    operation: 'branchName'
+  })
 }
 
 export function resolveSourceControlAiForOperation(

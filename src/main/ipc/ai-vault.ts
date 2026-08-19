@@ -62,6 +62,7 @@ import type {
   AiVaultRankSessionsResult
 } from '../../shared/ai-vault-session-ai-query'
 import type { GlobalSettings } from '../../shared/global-settings-types'
+import type { Repo } from '../../shared/repo-types'
 import { rankAiVaultSessionsWithModel } from '../ai-vault/session-ai-rerank'
 import { getAiVaultSessionFtsStore } from '../ai-vault/session-search-store'
 
@@ -80,6 +81,7 @@ type AiVaultHandlerOptions = AiVaultSessionSources &
     scanRuntimeAiVaultSessions?: RuntimeAiVaultScanner
     resolveRuntimeAiVaultSessionTitles?: RuntimeAiVaultSessionTitleResolver
     getSettings?: () => GlobalSettings
+    getRepo?: (repoId: string) => Repo | undefined
   }
 
 let scanCoordinator = new AiVaultScanCoordinator()
@@ -358,7 +360,8 @@ async function rankListedAiVaultSessions(
       usedModel: false
     }
   }
-  return rankAiVaultSessionsWithModel(args, settings)
+  const repo = args.repoId ? (handlerOptions.getRepo?.(args.repoId) ?? null) : null
+  return rankAiVaultSessionsWithModel(args, settings, repo)
 }
 
 function resetAiVaultCacheForTests(): void {
