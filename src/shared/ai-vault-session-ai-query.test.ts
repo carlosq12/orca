@@ -36,7 +36,8 @@ describe('searchAiVaultSessionsWithAi', () => {
         scope: 'all',
         sort: 'updated',
         activeWorktreePaths: [],
-        hideEmptySessions: true
+        hideEmptySessions: true,
+        searchScope: 'summary'
       },
       options: { index },
       rerank
@@ -64,7 +65,8 @@ describe('searchAiVaultSessionsWithAi', () => {
         scope: 'all',
         sort: 'updated',
         activeWorktreePaths: [],
-        hideEmptySessions: true
+        hideEmptySessions: true,
+        searchScope: 'title'
       },
       options: { index }
     })

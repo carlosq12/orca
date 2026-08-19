@@ -8,7 +8,11 @@ import {
   type AiVaultSessionFilterState
 } from '../../../../shared/ai-vault-session-filters'
 import { AiVaultSessionSearchIndex } from '../../../../shared/ai-vault-session-index'
+import { parseVaultQuery } from '../../../../shared/ai-vault-session-query'
+import { isAiVaultRgSearchScope } from '../../../../shared/ai-vault-session-search-scope'
 import type { AiVaultSession } from '../../../../shared/ai-vault-types'
+
+const RG_SEARCH_DEBOUNCE_MS = 280
 
 export function useAiVaultSessionSearch(args: {
   sessions: readonly AiVaultSession[]
@@ -19,6 +23,9 @@ export function useAiVaultSessionSearch(args: {
   aiLoading: boolean
   aiError: string | null
   usedModel: boolean
+  rgLoading: boolean
+  rgHitCount: number | null
+  usedRg: boolean
   runAiSearch: () => Promise<void>
 } {
   const { sessions, filters, repoId } = args
@@ -26,9 +33,13 @@ export function useAiVaultSessionSearch(args: {
   const [aiResult, setAiResult] = useState<AiVaultAiSearchResult | null>(null)
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState<string | null>(null)
+  const [rgMatchedIds, setRgMatchedIds] = useState<string[] | null>(null)
+  const [rgLoading, setRgLoading] = useState(false)
+  const [usedRg, setUsedRg] = useState(false)
+  const [rgUnavailable, setRgUnavailable] = useState(false)
   const requestIdRef = useRef(0)
+  const rgRequestIdRef = useRef(0)
 
-  // Why: sync during render so the first keystroke/list paint uses the index, not an empty post-effect cache.
   const lexicalSessions = useMemo(() => {
     indexRef.current.sync(sessions, {
       sessionProjectById: filters.sessionProjectById,
@@ -39,6 +50,11 @@ export function useAiVaultSessionSearch(args: {
     })
   }, [filters, sessions])
 
+  const searchTerms = useMemo(() => parseVaultQuery(filters.query).terms, [filters.query])
+  const usesRgScope = isAiVaultRgSearchScope(filters.searchScope ?? 'full')
+  const rgQueryActive = usesRgScope && searchTerms.length > 0
+  const candidateIdKey = lexicalSessions.map((session) => session.id).join('\n')
+
   useEffect(() => {
     setAiResult(null)
     setAiError(null)
@@ -48,10 +64,91 @@ export function useAiVaultSessionSearch(args: {
     filters.hosts,
     filters.query,
     filters.scope,
+    filters.searchScope,
     filters.sort,
     filters.timeRange,
     sessions
   ])
+
+  useEffect(() => {
+    if (!rgQueryActive) {
+      rgRequestIdRef.current += 1
+      setRgMatchedIds(null)
+      setRgLoading(false)
+      setUsedRg(false)
+      setRgUnavailable(false)
+      return
+    }
+
+    const requestId = rgRequestIdRef.current + 1
+    rgRequestIdRef.current = requestId
+    setRgLoading(true)
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await window.api.aiVault.searchSessions({
+            query: searchTerms.join(' '),
+            searchScope:
+              filters.searchScope === 'title' || filters.searchScope === 'summary'
+                ? 'full'
+                : (filters.searchScope ?? 'full'),
+            sessionIds: candidateIdKey.split('\n').filter(Boolean)
+          })
+          if (rgRequestIdRef.current !== requestId) {
+            return
+          }
+          if (!result.usedRg) {
+            setRgMatchedIds(null)
+            setUsedRg(false)
+            setRgUnavailable(true)
+            return
+          }
+          setRgMatchedIds(result.matchedIds)
+          setUsedRg(true)
+          setRgUnavailable(false)
+        } catch {
+          if (rgRequestIdRef.current === requestId) {
+            setRgMatchedIds(null)
+            setUsedRg(false)
+            setRgUnavailable(true)
+          }
+        } finally {
+          if (rgRequestIdRef.current === requestId) {
+            setRgLoading(false)
+          }
+        }
+      })()
+    }, RG_SEARCH_DEBOUNCE_MS)
+
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [candidateIdKey, filters.searchScope, rgQueryActive, searchTerms])
+
+  const cardFallbackSessions = useMemo(() => {
+    if (!rgQueryActive || !rgUnavailable) {
+      return null
+    }
+    return filterAiVaultSessions(sessions, filters, {
+      index: indexRef.current,
+      forceCardTerms: true
+    })
+  }, [filters, rgQueryActive, rgUnavailable, sessions])
+
+  const retrievalSessions = useMemo(() => {
+    if (!rgQueryActive) {
+      return lexicalSessions
+    }
+    if (cardFallbackSessions) {
+      return cardFallbackSessions
+    }
+    if (!usedRg || rgMatchedIds === null) {
+      // Why: keep the panel usable while rg is in flight; do not block typing.
+      return lexicalSessions
+    }
+    const allowed = new Set(rgMatchedIds)
+    return lexicalSessions.filter((session) => allowed.has(session.id))
+  }, [cardFallbackSessions, lexicalSessions, rgMatchedIds, rgQueryActive, usedRg])
 
   const runAiSearch = useCallback(async () => {
     const requestId = requestIdRef.current + 1
@@ -60,8 +157,9 @@ export function useAiVaultSessionSearch(args: {
     setAiError(null)
     try {
       const result = await searchAiVaultSessionsWithAi({
-        sessions,
+        sessions: retrievalSessions,
         filters,
+        candidates: retrievalSessions,
         options: { index: indexRef.current },
         rerank: async (query, cards) => {
           const ranked = await window.api.aiVault.rankSessions({ query, cards, repoId })
@@ -83,13 +181,16 @@ export function useAiVaultSessionSearch(args: {
         setAiLoading(false)
       }
     }
-  }, [filters, repoId, sessions])
+  }, [filters, repoId, retrievalSessions])
 
   return {
-    filteredSessions: aiResult?.sessions ?? lexicalSessions,
+    filteredSessions: aiResult?.sessions ?? retrievalSessions,
     aiLoading,
     aiError,
     usedModel: aiResult?.usedModel ?? false,
+    rgLoading,
+    rgHitCount: rgQueryActive && usedRg && rgMatchedIds ? rgMatchedIds.length : null,
+    usedRg,
     runAiSearch
   }
 }

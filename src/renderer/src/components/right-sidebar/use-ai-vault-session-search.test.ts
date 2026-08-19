@@ -18,7 +18,8 @@ describe('session history AI retrieval', () => {
         scope: 'all',
         sort: 'updated',
         activeWorktreePaths: [],
-        hideEmptySessions: true
+        hideEmptySessions: true,
+        searchScope: 'title'
       },
       rerank
     })

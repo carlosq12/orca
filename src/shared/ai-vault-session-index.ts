@@ -24,6 +24,8 @@ export type AiVaultIndexedSession = {
   projectKey: string | null
   repoLabel: string
   searchable: string
+  titleSearchable: string
+  summarySearchable: string
   tokens: readonly string[]
 }
 
@@ -189,6 +191,8 @@ function buildIndexedSession(
     projectKey: sessionProject?.key ?? null,
     repoLabel,
     searchable,
+    titleSearchable: session.title.toLowerCase(),
+    summarySearchable: sessionPreviewSearchText(session).toLowerCase(),
     tokens: uniqueIndexTokens(tokenizeIndexText(searchable))
   }
 }

@@ -10,6 +10,7 @@ import type {
   AiVaultTimeRange
 } from '../../../../shared/ai-vault-types'
 import type { ExecutionHostScope } from '../../../../shared/execution-host'
+import type { AiVaultSearchScope } from '../../../../shared/ai-vault-session-search-scope'
 import { VaultHostScopeMenu, VaultScopeSwitch, VaultViewMenu } from './AiVaultPanelControls'
 import { AiVaultSearchField } from './AiVaultSearchField'
 import type { AiVaultHostScopeOption } from './ai-vault-host-scope'
@@ -37,7 +38,11 @@ type AiVaultPanelHeaderProps = {
   aiLoading: boolean
   usedModel: boolean
   aiAgentConfigured: boolean
+  searchScope: AiVaultSearchScope
+  rgLoading: boolean
+  rgHitCount: number | null
   onQueryChange: (query: string) => void
+  onSearchScopeChange: (searchScope: AiVaultSearchScope) => void
   onScopeChange: (scope: AiVaultScope) => void
   onExecutionHostScopeChange: (scope: ExecutionHostScope) => void
   onAgentEnabledChange: (agent: AiVaultAgent, enabled: boolean) => void
@@ -75,7 +80,11 @@ export function AiVaultPanelHeader({
   aiLoading,
   usedModel,
   aiAgentConfigured,
+  searchScope,
+  rgLoading,
+  rgHitCount,
   onQueryChange,
+  onSearchScopeChange,
   onScopeChange,
   onExecutionHostScopeChange,
   onAgentEnabledChange,
@@ -146,6 +155,7 @@ export function AiVaultPanelHeader({
             sessionLimit={sessionLimit}
             timeRange={timeRange}
             hosts={hosts}
+            searchScope={searchScope}
             adjustmentCount={adjustmentCount}
             onAgentEnabledChange={onAgentEnabledChange}
             onAllAgentsEnabledChange={onAllAgentsEnabledChange}
@@ -155,6 +165,7 @@ export function AiVaultPanelHeader({
             onSessionLimitChange={onSessionLimitChange}
             onTimeRangeChange={onTimeRangeChange}
             onHostEnabledChange={onHostEnabledChange}
+            onSearchScopeChange={onSearchScopeChange}
             onReset={onReset}
           />
           <Button
@@ -194,7 +205,11 @@ export function AiVaultPanelHeader({
         aiLoading={aiLoading}
         usedModel={usedModel}
         aiAgentConfigured={aiAgentConfigured}
+        searchScope={searchScope}
+        rgLoading={rgLoading}
+        rgHitCount={rgHitCount}
         onQueryChange={onQueryChange}
+        onSearchScopeChange={onSearchScopeChange}
         onAiSearch={onAiSearch}
       />
     </div>

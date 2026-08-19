@@ -49,34 +49,40 @@ function hasDisabledAttribute(markup: string): boolean {
   return markup.includes(' disabled=""') || markup.includes('aria-disabled="true"')
 }
 
+function fieldProps(
+  overrides: Partial<Parameters<typeof AiVaultSearchField>[0]> = {}
+): Parameters<typeof AiVaultSearchField>[0] {
+  return {
+    query: 'linux pairing',
+    loading: false,
+    aiLoading: false,
+    usedModel: false,
+    aiAgentConfigured: true,
+    searchScope: 'full',
+    rgLoading: false,
+    rgHitCount: null,
+    onQueryChange: vi.fn(),
+    onSearchScopeChange: vi.fn(),
+    onAiSearch: vi.fn(),
+    ...overrides
+  }
+}
+
 function renderField(overrides: Partial<Parameters<typeof AiVaultSearchField>[0]> = {}): string {
-  return renderToStaticMarkup(
-    <AiVaultSearchField
-      query="linux pairing"
-      loading={false}
-      aiLoading={false}
-      usedModel={false}
-      aiAgentConfigured={true}
-      onQueryChange={vi.fn()}
-      onAiSearch={vi.fn()}
-      {...overrides}
-    />
-  )
+  return renderToStaticMarkup(<AiVaultSearchField {...fieldProps(overrides)} />)
 }
 
 describe('AiVaultSearchField', () => {
   it('filters the in-panel list as the user types and does not start AI search', () => {
     const onQueryChange = vi.fn()
     const onAiSearch = vi.fn()
-    const tree = AiVaultSearchField({
-      query: '',
-      loading: false,
-      aiLoading: false,
-      usedModel: false,
-      aiAgentConfigured: true,
-      onQueryChange,
-      onAiSearch
-    })
+    const tree = AiVaultSearchField(
+      fieldProps({
+        query: '',
+        onQueryChange,
+        onAiSearch
+      })
+    )
 
     const input = findByAriaLabel(tree, 'Search sessions')
     expect(input.props.placeholder).toBe('Search sessions')
@@ -90,15 +96,7 @@ describe('AiVaultSearchField', () => {
 
   it('renders a commit-gen-style button that starts AI search', () => {
     const onAiSearch = vi.fn()
-    const tree = AiVaultSearchField({
-      query: 'linux pairing',
-      loading: false,
-      aiLoading: false,
-      usedModel: false,
-      aiAgentConfigured: true,
-      onQueryChange: vi.fn(),
-      onAiSearch
-    })
+    const tree = AiVaultSearchField(fieldProps({ onAiSearch }))
 
     const markup = renderField({ onAiSearch })
     const button = buttonByLabel(markup, 'Search sessions with AI')
@@ -113,15 +111,7 @@ describe('AiVaultSearchField', () => {
 
   it('lets Enter submit AI search when the field is focused', () => {
     const onAiSearch = vi.fn()
-    const tree = AiVaultSearchField({
-      query: 'linux pairing',
-      loading: false,
-      aiLoading: false,
-      usedModel: false,
-      aiAgentConfigured: true,
-      onQueryChange: vi.fn(),
-      onAiSearch
-    })
+    const tree = AiVaultSearchField(fieldProps({ onAiSearch }))
 
     const input = findByAriaLabel(tree, 'Search sessions')
     const preventDefault = vi.fn()
@@ -146,21 +136,28 @@ describe('AiVaultSearchField', () => {
     expect(button).toContain('Source Control AI')
     expect(AI_VAULT_SEARCH_UNCONFIGURED_HINT).toContain('Source Control AI')
 
-    const tree = AiVaultSearchField({
-      query: 'linux pairing',
-      loading: false,
-      aiLoading: false,
-      usedModel: false,
-      aiAgentConfigured: false,
-      onQueryChange: vi.fn(),
-      onAiSearch
-    })
+    const tree = AiVaultSearchField(
+      fieldProps({
+        aiAgentConfigured: false,
+        onAiSearch
+      })
+    )
     const input = findByAriaLabel(tree, 'Search sessions')
     ;(input.props.onKeyDown as (event: { key: string; preventDefault: () => void }) => void)({
       key: 'Enter',
       preventDefault: vi.fn()
     })
     expect(onAiSearch).not.toHaveBeenCalled()
+  })
+
+  it('exposes a Search in control that includes Full text and Without tools', () => {
+    const markup = renderField()
+    expect(markup).toContain('aria-label="Search in"')
+    expect(markup).toContain('Full text')
+    expect(markup).toContain('Without tools')
+    expect(markup).toContain('Title')
+    expect(markup).toContain('Summary')
+    expect(markup).toContain('Errors')
   })
 
   it('spins and disables the AI button while generating', () => {

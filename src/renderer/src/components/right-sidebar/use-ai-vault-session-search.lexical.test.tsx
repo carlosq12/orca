@@ -3,13 +3,15 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createAiVaultTestSession } from '../../../../shared/ai-vault-session-test-session'
 import type { AiVaultSessionFilterState } from '../../../../shared/ai-vault-session-filters'
+import type { AiVaultSearchScope } from '../../../../shared/ai-vault-session-search-scope'
+import { createAiVaultTestSession } from '../../../../shared/ai-vault-session-test-session'
 import { useAiVaultSessionSearch } from './use-ai-vault-session-search'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const rankSessions = vi.fn()
+const searchSessions = vi.fn()
 const sessions = [
   createAiVaultTestSession({
     id: 'claude:1',
@@ -28,14 +30,21 @@ type HookState = ReturnType<typeof useAiVaultSessionSearch>
 let latestState: HookState | null = null
 const roots: Root[] = []
 
-function HookProbe({ query }: { query: string }): null {
+function HookProbe({
+  query,
+  searchScope
+}: {
+  query: string
+  searchScope: AiVaultSearchScope
+}): null {
   const filters: AiVaultSessionFilterState = {
     query,
     agents,
     scope: 'all',
     sort: 'updated',
     activeWorktreePaths,
-    hideEmptySessions: true
+    hideEmptySessions: true,
+    searchScope
   }
   latestState = useAiVaultSessionSearch({
     sessions,
@@ -45,20 +54,27 @@ function HookProbe({ query }: { query: string }): null {
   return null
 }
 
-async function renderHookProbe(query: string): Promise<Root> {
+async function renderHookProbe(
+  query: string,
+  searchScope: AiVaultSearchScope = 'title'
+): Promise<Root> {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   roots.push(root)
   await act(async () => {
-    root.render(<HookProbe query={query} />)
+    root.render(<HookProbe query={query} searchScope={searchScope} />)
   })
   return root
 }
 
-async function rerenderHookProbe(root: Root, query: string): Promise<void> {
+async function rerenderHookProbe(
+  root: Root,
+  query: string,
+  searchScope: AiVaultSearchScope = 'title'
+): Promise<void> {
   await act(async () => {
-    root.render(<HookProbe query={query} />)
+    root.render(<HookProbe query={query} searchScope={searchScope} />)
   })
 }
 
@@ -75,12 +91,19 @@ describe('useAiVaultSessionSearch live filter', () => {
   beforeEach(() => {
     latestState = null
     rankSessions.mockReset()
+    searchSessions.mockReset()
     rankSessions.mockResolvedValue({ ok: true, rankedIds: ['claude:2'], usedModel: true })
+    searchSessions.mockResolvedValue({
+      matchedIds: ['claude:1'],
+      usedRg: true,
+      truncated: false
+    })
     window.api = {
       ...originalApi,
       aiVault: {
         ...originalApi?.aiVault,
-        rankSessions
+        rankSessions,
+        searchSessions
       }
     } as typeof window.api
   })
@@ -104,7 +127,28 @@ describe('useAiVaultSessionSearch live filter', () => {
 
     expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:1'])
     expect(rankSessions).not.toHaveBeenCalled()
+    expect(searchSessions).not.toHaveBeenCalled()
     expect(hookState().usedModel).toBe(false)
+  })
+
+  it('debounces full-text retrieval through rg instead of the card index', async () => {
+    vi.useFakeTimers()
+    const root = await renderHookProbe('', 'full')
+    await rerenderHookProbe(root, 'pairing', 'full')
+    expect(searchSessions).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    expect(searchSessions).toHaveBeenCalledTimes(1)
+    expect(searchSessions.mock.calls[0]?.[0]).toMatchObject({
+      query: 'pairing',
+      searchScope: 'full'
+    })
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:1'])
+    expect(rankSessions).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 
   it('ranks the current in-panel query only when AI search is requested', async () => {

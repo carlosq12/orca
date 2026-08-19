@@ -1,7 +1,9 @@
 import type React from 'react'
 import { LoaderCircle, RefreshCw, Search, Sparkles, X } from 'lucide-react'
+import type { AiVaultSearchScope } from '../../../../shared/ai-vault-session-search-scope'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
+import { AiVaultSearchScopeControl } from './AiVaultSearchScopeControl'
 
 export const AI_VAULT_SEARCH_UNCONFIGURED_HINT =
   'Pick an agent in Settings -> Git -> Source Control AI.'
@@ -12,7 +14,11 @@ export function AiVaultSearchField({
   aiLoading,
   usedModel,
   aiAgentConfigured,
+  searchScope,
+  rgLoading,
+  rgHitCount,
   onQueryChange,
+  onSearchScopeChange,
   onAiSearch
 }: {
   query: string
@@ -20,7 +26,11 @@ export function AiVaultSearchField({
   aiLoading: boolean
   usedModel: boolean
   aiAgentConfigured: boolean
+  searchScope: AiVaultSearchScope
+  rgLoading: boolean
+  rgHitCount: number | null
   onQueryChange: (query: string) => void
+  onSearchScopeChange: (searchScope: AiVaultSearchScope) => void
   onAiSearch: () => void
 }): React.JSX.Element {
   const queryReady = query.trim().length > 0
@@ -67,7 +77,9 @@ export function AiVaultSearchField({
           className="min-w-0 flex-1 bg-transparent py-1.5 text-xs text-foreground outline-none placeholder:text-muted-foreground/50"
           spellCheck={false}
         />
-        {loading ? <LoaderCircle className="size-3 animate-spin text-muted-foreground" /> : null}
+        {rgLoading || loading ? (
+          <LoaderCircle className="size-3 animate-spin text-muted-foreground" />
+        ) : null}
         {query ? (
           <Button
             type="button"
@@ -84,6 +96,26 @@ export function AiVaultSearchField({
           </Button>
         ) : null}
       </div>
+      <div className="mt-1.5">
+        <AiVaultSearchScopeControl
+          searchScope={searchScope}
+          onSearchScopeChange={onSearchScopeChange}
+        />
+      </div>
+      {rgLoading || rgHitCount !== null ? (
+        <div className="mt-1 truncate text-[11px] text-muted-foreground">
+          {rgLoading
+            ? translate(
+                'auto.components.right.sidebar.AiVaultPanel.searchingTranscripts',
+                'Searching transcripts…'
+              )
+            : translate(
+                'auto.components.right.sidebar.AiVaultPanel.transcriptHits',
+                '{{count}} transcript hit',
+                { count: rgHitCount ?? 0 }
+              )}
+        </div>
+      ) : null}
       <Button
         type="button"
         variant="outline"

@@ -278,12 +278,77 @@ describe('filterAiVaultSessions dimensions', () => {
         scope: 'all',
         sort: 'updated',
         activeWorktreePaths: [],
-        hideEmptySessions: true
+        hideEmptySessions: true,
+        searchScope: 'title'
       },
       { index }
     )
 
     expect(matches.map((entry) => entry.id)).toEqual(['claude:1'])
     expect(index.size).toBe(upsertSpySize)
+  })
+
+  it('uses title and summary card fields and leaves full-text terms for rg', () => {
+    const titled = createAiVaultTestSession({
+      id: 'title-hit',
+      title: 'alpha-title-only',
+      previewMessages: [{ role: 'user', text: 'unrelated preview', timestamp: null }]
+    })
+    const summarized = createAiVaultTestSession({
+      id: 'summary-hit',
+      title: 'Other session',
+      previewMessages: [{ role: 'user', text: 'alpha-summary-only first prompt', timestamp: null }]
+    })
+    const sessions = [titled, summarized]
+    const index = new AiVaultSessionSearchIndex()
+    index.sync(sessions)
+
+    expect(
+      filterAiVaultSessions(
+        sessions,
+        {
+          query: 'alpha-title-only',
+          agents: ['claude'],
+          scope: 'all',
+          sort: 'updated',
+          activeWorktreePaths: [],
+          hideEmptySessions: true,
+          searchScope: 'title'
+        },
+        { index }
+      ).map((session) => session.id)
+    ).toEqual(['title-hit'])
+
+    expect(
+      filterAiVaultSessions(
+        sessions,
+        {
+          query: 'alpha-summary-only',
+          agents: ['claude'],
+          scope: 'all',
+          sort: 'updated',
+          activeWorktreePaths: [],
+          hideEmptySessions: true,
+          searchScope: 'summary'
+        },
+        { index }
+      ).map((session) => session.id)
+    ).toEqual(['summary-hit'])
+
+    expect(
+      filterAiVaultSessions(
+        sessions,
+        {
+          query: 'alpha-title-only',
+          agents: ['claude'],
+          scope: 'all',
+          sort: 'updated',
+          activeWorktreePaths: [],
+          hideEmptySessions: true,
+          searchScope: 'full'
+        },
+        { index }
+      ).map((session) => session.id)
+    ).toEqual(['title-hit', 'summary-hit'])
   })
 })

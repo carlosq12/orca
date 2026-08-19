@@ -12563,7 +12563,17 @@
             "searchSessionsWithAi": "Search sessions with AI",
             "searchingSessions": "Searching…",
             "enterQueryToSearchWithAi": "Enter a query to search sessions with AI.",
-            "searchWithAi": "Search with AI"
+            "searchWithAi": "Search with AI",
+            "searchingTranscripts": "Searching transcripts…",
+            "transcriptHits": "{{count}} transcript hit",
+            "searchScopeFull": "Full text",
+            "searchScopeTitle": "Title",
+            "searchScopeSummary": "Summary",
+            "searchScopeWithoutTools": "Without tools",
+            "searchScopeUser": "User",
+            "searchScopeAssistant": "Assistant",
+            "searchScopeErrors": "Errors",
+            "searchIn": "Search in"
           },
           "AiVaultPanelControls": {
             "scanningSessions": "Scanning sessions",
@@ -12603,7 +12613,8 @@
             "last7Days": "Last 7 days",
             "last30Days": "Last 30 days",
             "wslHost": "WSL",
-            "localHost": "Local"
+            "localHost": "Local",
+            "searchIn": "Search in"
           },
           "AiVaultSessionDetails": {
             "originalAsk": "Original ask",

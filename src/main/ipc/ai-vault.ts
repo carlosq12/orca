@@ -63,7 +63,14 @@ import type {
 } from '../../shared/ai-vault-session-ai-query'
 import type { GlobalSettings } from '../../shared/global-settings-types'
 import type { Repo } from '../../shared/repo-types'
+import type {
+  AiVaultSearchSessionsArgs,
+  AiVaultSearchSessionsResult
+} from '../../shared/ai-vault-session-search-scope'
+import { isAiVaultRgSearchScope } from '../../shared/ai-vault-session-search-scope'
+import type { AiVaultSession } from '../../shared/ai-vault-types'
 import { rankAiVaultSessionsWithModel } from '../ai-vault/session-ai-rerank'
+import { searchAiVaultSessionsWithRg } from '../ai-vault/session-transcript-rg'
 import { getAiVaultSessionFtsStore } from '../ai-vault/session-search-store'
 
 const AI_VAULT_ALL_HOST_RUNTIME_TIMEOUT_MS = 3_000
@@ -85,6 +92,8 @@ type AiVaultHandlerOptions = AiVaultSessionSources &
   }
 
 let scanCoordinator = new AiVaultScanCoordinator()
+// Why: rg search needs the last listed session paths; the renderer only sends ids.
+let lastListedSessions: AiVaultSession[] = []
 let handlerOptions: AiVaultHandlerOptions = {}
 const listCancellations = createSenderScopedRequestCancellations()
 // Shared by the IPC registration and the test internals: a delete must drop
@@ -119,7 +128,7 @@ async function listAiVaultSessions(
   // Why: every renderer request carries its own cancellation signal, so
   // coalescing has to survive them — the coordinator hands all same-key callers
   // one scan and only aborts it once every one of them has cancelled.
-  return scanCoordinator.run({
+  const result = await scanCoordinator.run({
     key: scanKey,
     force: args?.force,
     signal: options.signal,
@@ -137,6 +146,8 @@ async function listAiVaultSessions(
       })
     }
   })
+  lastListedSessions = result.sessions
+  return result
 }
 
 async function scanAiVaultSessionsByHostScope(
@@ -330,6 +341,11 @@ export function registerAiVaultHandlers(options: AiVaultHandlerOptions = {}): vo
     (_event, args: AiVaultRankSessionsArgs): Promise<AiVaultRankSessionsResult> =>
       rankListedAiVaultSessions(args)
   )
+  ipcMain.handle(
+    'aiVault:searchSessions',
+    (_event, args: AiVaultSearchSessionsArgs): Promise<AiVaultSearchSessionsResult> =>
+      searchListedAiVaultSessions(args)
+  )
   // DOM focus/visibility events don't fire in the renderer on macOS app
   // activation, so refresh-on-refocus needs this main-process signal.
   app.on('browser-window-focus', (_event, window) => {
@@ -347,6 +363,25 @@ function syncDurableSessionIndex(result: AiVaultListResult): void {
   } catch (error) {
     console.warn('[ai-vault] Failed to update session search index:', error)
   }
+}
+
+async function searchListedAiVaultSessions(
+  args: AiVaultSearchSessionsArgs
+): Promise<AiVaultSearchSessionsResult> {
+  if (!isAiVaultRgSearchScope(args.searchScope) || typeof args.query !== 'string') {
+    return { matchedIds: [], usedRg: false, truncated: false }
+  }
+  const sessionsById = new Map<string, AiVaultSession>(
+    lastListedSessions.map((session) => [session.id, session])
+  )
+  return searchAiVaultSessionsWithRg(
+    {
+      query: args.query,
+      searchScope: args.searchScope,
+      sessionIds: Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []
+    },
+    sessionsById
+  )
 }
 
 async function rankListedAiVaultSessions(
@@ -368,6 +403,7 @@ function resetAiVaultCacheForTests(): void {
   resetAiVaultHostLegCacheForTests()
   scanCoordinator = new AiVaultScanCoordinator()
   handlerOptions = {}
+  lastListedSessions = []
   // Keep tests isolated from the shared local-leg cache.
   resetAiVaultSessionListCacheForTests()
 }

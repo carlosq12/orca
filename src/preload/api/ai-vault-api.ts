@@ -22,6 +22,10 @@ import type {
   AiVaultRankSessionsArgs,
   AiVaultRankSessionsResult
 } from '../../shared/ai-vault-session-ai-query'
+import type {
+  AiVaultSearchSessionsArgs,
+  AiVaultSearchSessionsResult
+} from '../../shared/ai-vault-session-search-scope'
 
 export type AiVaultApi = {
   listSessions: (args?: AiVaultListArgs) => Promise<AiVaultListResult>
@@ -40,4 +44,6 @@ export type AiVaultApi = {
   onWindowFocused: (callback: () => void) => () => void
   /** Rank currently shown Session History cards with Source Control AI. */
   rankSessions: (args: AiVaultRankSessionsArgs) => Promise<AiVaultRankSessionsResult>
+  /** Ripgrep transcript search over known session files. */
+  searchSessions: (args: AiVaultSearchSessionsArgs) => Promise<AiVaultSearchSessionsResult>
 }

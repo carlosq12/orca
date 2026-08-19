@@ -1665,6 +1665,12 @@ function createAiVaultApi(): NonNullable<Partial<PreloadApi>['aiVault']> {
         ok: true as const,
         rankedIds: cards.map((card) => card.id),
         usedModel: false
+      }),
+    searchSessions: () =>
+      Promise.resolve({
+        matchedIds: [],
+        usedRg: false,
+        truncated: false
       })
   }
 }

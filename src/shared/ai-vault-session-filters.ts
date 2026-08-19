@@ -36,6 +36,11 @@ import {
   timeRangeStartMs,
   type ParsedVaultQuery
 } from './ai-vault-session-query'
+import {
+  DEFAULT_AI_VAULT_SEARCH_SCOPE,
+  isAiVaultRgSearchScope,
+  type AiVaultSearchScope
+} from './ai-vault-session-search-scope'
 
 export type { AiVaultSessionGroup, AiVaultSessionProject }
 export {
@@ -60,6 +65,7 @@ export type AiVaultSessionFilterState = {
   hideEmptySessions: boolean
   timeRange?: AiVaultTimeRange
   hosts?: readonly AiVaultSessionHost[]
+  searchScope?: AiVaultSearchScope
 }
 
 export type AiVaultSessionFilterOptions = {
@@ -67,6 +73,7 @@ export type AiVaultSessionFilterOptions = {
   nowMs?: number
   termMode?: AiVaultIndexQueryMode
   queryTerms?: readonly string[]
+  forceCardTerms?: boolean
 }
 
 export function filterAiVaultSessions(
@@ -82,7 +89,9 @@ export function filterAiVaultSessions(
   const index = options.index ?? createEphemeralIndex(sessions, filters)
   const termMode = options.termMode ?? 'and'
   const queryTerms = options.queryTerms ?? parsedQuery.terms
-  const candidateIds = index.query(queryTerms, termMode)
+  const searchScope = filters.searchScope ?? DEFAULT_AI_VAULT_SEARCH_SCOPE
+  const skipIndexTerms = isAiVaultRgSearchScope(searchScope) && options.forceCardTerms !== true
+  const candidateIds = skipIndexTerms ? null : index.query(queryTerms, termMode)
   const agentSet = new Set(filters.agents)
   const hostSet = new Set(filters.hosts ?? [])
   const rangeStartMs = timeRangeStartMs(filters.timeRange ?? 'all', options.nowMs ?? Date.now())
@@ -110,10 +119,16 @@ export function filterAiVaultSessions(
     ) {
       continue
     }
-    if (parsedQuery.terms.some((term) => !document.searchable.includes(term))) {
-      if (termMode === 'and') {
-        continue
-      }
+    if (
+      !matchesSearchScopeTerms(
+        document,
+        queryTerms,
+        searchScope,
+        termMode,
+        options.forceCardTerms === true
+      )
+    ) {
+      continue
     }
     matches.push(byId.get(session.id) ?? session)
   }
@@ -131,6 +146,30 @@ function createEphemeralIndex(
     projectLabelByKey: filters.projectLabelByKey
   })
   return index
+}
+
+function matchesSearchScopeTerms(
+  document: AiVaultIndexedSession,
+  terms: readonly string[],
+  searchScope: AiVaultSearchScope,
+  termMode: AiVaultIndexQueryMode,
+  forceCardTerms: boolean
+): boolean {
+  if (terms.length === 0) {
+    return true
+  }
+  if (isAiVaultRgSearchScope(searchScope) && !forceCardTerms) {
+    return true
+  }
+  const haystack = forceCardTerms
+    ? document.searchable
+    : searchScope === 'title'
+      ? document.titleSearchable
+      : document.summarySearchable
+  if (termMode === 'or') {
+    return terms.some((term) => haystack.includes(term))
+  }
+  return terms.every((term) => haystack.includes(term))
 }
 
 function matchesIndexedSession(

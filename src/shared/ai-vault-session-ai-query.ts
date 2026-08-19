@@ -127,13 +127,16 @@ export async function searchAiVaultSessionsWithAi(args: {
   options?: AiVaultSessionFilterOptions
   rerank?: AiVaultSessionRerankFn
   candidateLimit?: number
+  candidates?: readonly AiVaultSession[]
 }): Promise<AiVaultAiSearchResult> {
   const expandedTerms = expandAiVaultSearchTerms(args.filters.query)
-  const lexical = filterAiVaultSessions(args.sessions, args.filters, {
-    ...args.options,
-    termMode: expandedTerms.length > 0 ? 'or' : 'and',
-    queryTerms: expandedTerms.length > 0 ? expandedTerms : undefined
-  })
+  const lexical =
+    args.candidates ??
+    filterAiVaultSessions(args.sessions, args.filters, {
+      ...args.options,
+      termMode: expandedTerms.length > 0 ? 'or' : 'and',
+      queryTerms: expandedTerms.length > 0 ? expandedTerms : undefined
+    })
   const scored = [...lexical].sort((left, right) => {
     const delta =
       scoreAiVaultSessionCard(toAiVaultSessionRankCard(right), expandedTerms) -

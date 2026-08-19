@@ -35,7 +35,12 @@ import {
   type AiVaultTimeRange
 } from '../../../../shared/ai-vault-types'
 import { getExecutionHostLabel, type ExecutionHostScope } from '../../../../shared/execution-host'
+import {
+  AI_VAULT_SEARCH_SCOPES,
+  type AiVaultSearchScope
+} from '../../../../shared/ai-vault-session-search-scope'
 import { agentLabel, type AiVaultSessionGroup } from './ai-vault-session-filters'
+import { aiVaultSearchScopeLabel } from './AiVaultSearchScopeControl'
 import { translate } from '@/i18n/i18n'
 import type { AiVaultHostScopeOption } from './ai-vault-host-scope'
 import { AiVaultSessionLimitMenu } from './AiVaultSessionLimitMenu'
@@ -214,6 +219,7 @@ export function VaultViewMenu({
   sessionLimit,
   timeRange,
   hosts,
+  searchScope,
   adjustmentCount,
   onAgentEnabledChange,
   onAllAgentsEnabledChange,
@@ -223,6 +229,7 @@ export function VaultViewMenu({
   onSessionLimitChange,
   onTimeRangeChange,
   onHostEnabledChange,
+  onSearchScopeChange,
   onReset
 }: {
   agents: readonly AiVaultAgent[]
@@ -232,6 +239,7 @@ export function VaultViewMenu({
   sessionLimit: AiVaultSessionLimit
   timeRange: AiVaultTimeRange
   hosts: readonly AiVaultSessionHost[]
+  searchScope: AiVaultSearchScope
   adjustmentCount: number
   onAgentEnabledChange: (agent: AiVaultAgent, enabled: boolean) => void
   onAllAgentsEnabledChange: (enabled: boolean) => void
@@ -241,6 +249,7 @@ export function VaultViewMenu({
   onSessionLimitChange: (limit: AiVaultSessionLimit) => void
   onTimeRangeChange: (timeRange: AiVaultTimeRange) => void
   onHostEnabledChange: (host: AiVaultSessionHost, enabled: boolean) => void
+  onSearchScopeChange: (searchScope: AiVaultSearchScope) => void
   onReset: () => void
 }): React.JSX.Element {
   const allAgentsSelected = agents.length === AI_VAULT_AGENTS.length
@@ -280,6 +289,20 @@ export function VaultViewMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" sideOffset={6} className="w-56">
+        <DropdownMenuLabel>
+          {translate('auto.components.right.sidebar.AiVaultPanelControls.searchIn', 'Search in')}
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={searchScope}
+          onValueChange={(value) => onSearchScopeChange(value as AiVaultSearchScope)}
+        >
+          {AI_VAULT_SEARCH_SCOPES.map((scope) => (
+            <DropdownMenuRadioItem key={scope} value={scope}>
+              {aiVaultSearchScopeLabel(scope)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
         {/* Why: Select all / Clear lets users isolate one agent without unchecking 15 boxes. */}
         <div className="flex items-center justify-between px-2 py-1">
           <span className="text-[11px] font-semibold text-muted-foreground">

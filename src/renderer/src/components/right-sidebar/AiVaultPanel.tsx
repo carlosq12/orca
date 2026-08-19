@@ -58,6 +58,11 @@ import { AgentSessionContinuationDialog } from '@/components/agent-session-conti
 import { AiVaultScanIssueBanners } from './AiVaultScanIssueBanners'
 import { useAiVaultSessionDeleteAction } from './ai-vault-session-delete-action'
 import { hasConfiguredSourceControlTextGenerationDefaults } from './source-control/ai/text-generation-defaults'
+import {
+  persistAiVaultSearchScope,
+  readStoredAiVaultSearchScope
+} from './ai-vault-search-scope-state'
+import type { AiVaultSearchScope } from '../../../../shared/ai-vault-session-search-scope'
 
 export default function AiVaultPanel(): React.JSX.Element {
   const activeWorktreeId = useActiveWorktreeId()
@@ -98,6 +103,7 @@ export default function AiVaultPanel(): React.JSX.Element {
   } = usePersistedAiVaultViewOptions()
   const [timeRange, setTimeRange] = useState<AiVaultTimeRange>('all')
   const [hosts, setHosts] = useState<AiVaultSessionHost[]>([...AI_VAULT_SESSION_HOSTS])
+  const [searchScope, setSearchScope] = useState<AiVaultSearchScope>(readStoredAiVaultSearchScope)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
   const userChangedScopeRef = useRef(false)
   const preferredScopeRef = useRef<AiVaultScope>(DEFAULT_AI_VAULT_SCOPE)
@@ -238,7 +244,8 @@ export default function AiVaultPanel(): React.JSX.Element {
       projectLabelByKey,
       hideEmptySessions,
       timeRange,
-      hosts
+      hosts,
+      searchScope
     }),
     [
       activeProjectKey,
@@ -249,16 +256,18 @@ export default function AiVaultPanel(): React.JSX.Element {
       projectLabelByKey,
       query,
       scope,
+      searchScope,
       sessionProjectById,
       sort,
       timeRange
     ]
   )
-  const { filteredSessions, aiLoading, aiError, usedModel, runAiSearch } = useAiVaultSessionSearch({
-    sessions,
-    filters: sessionFilters,
-    repoId: activeRepo?.id ?? null
-  })
+  const { filteredSessions, aiLoading, aiError, usedModel, rgLoading, rgHitCount, runAiSearch } =
+    useAiVaultSessionSearch({
+      sessions,
+      filters: sessionFilters,
+      repoId: activeRepo?.id ?? null
+    })
   // Why: Session History AI uses the same branchName Source Control AI path as auto-rename.
   const aiAgentConfigured = hasConfiguredSourceControlTextGenerationDefaults({
     actionId: 'branchName',
@@ -328,6 +337,11 @@ export default function AiVaultPanel(): React.JSX.Element {
     setHosts([...AI_VAULT_SESSION_HOSTS])
   }, [resetPersistedViewOptions])
 
+  const handleSearchScopeChange = useCallback((nextScope: AiVaultSearchScope) => {
+    setSearchScope(nextScope)
+    persistAiVaultSearchScope(nextScope)
+  }, [])
+
   const handleScopeChange = useCallback((nextScope: AiVaultScope) => {
     preferredScopeRef.current = nextScope
     userChangedScopeRef.current = nextScope !== DEFAULT_AI_VAULT_SCOPE
@@ -372,7 +386,11 @@ export default function AiVaultPanel(): React.JSX.Element {
         aiLoading={aiLoading}
         usedModel={usedModel}
         aiAgentConfigured={aiAgentConfigured}
+        searchScope={searchScope}
+        rgLoading={rgLoading}
+        rgHitCount={rgHitCount}
         onQueryChange={setQuery}
+        onSearchScopeChange={handleSearchScopeChange}
         onScopeChange={handleScopeChange}
         onExecutionHostScopeChange={onExecutionHostScopeChange}
         onAgentEnabledChange={setAgentEnabled}
