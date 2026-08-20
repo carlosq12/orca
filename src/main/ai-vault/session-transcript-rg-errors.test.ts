@@ -70,9 +70,10 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   it('treats rg exit 1 as no matches and still reports usedRg', async () => {
     spawnMock.mockImplementation(() => createFakeRgChild({ code: 1 }) as never)
 
-    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
+    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toMatchObject({
       matchedIds: [],
       usedRg: true,
+      usedFts: false,
       truncated: false
     })
   })
@@ -80,9 +81,10 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   it('does not claim usedRg when rg exits with an error code', async () => {
     spawnMock.mockImplementation(() => createFakeRgChild({ code: 2 }) as never)
 
-    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
+    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toMatchObject({
       matchedIds: [],
       usedRg: false,
+      usedFts: false,
       truncated: false
     })
   })
@@ -90,9 +92,10 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
   it('does not claim usedRg when rg fails to spawn', async () => {
     spawnMock.mockImplementation(() => createFakeRgChild({ error: new Error('ENOENT') }) as never)
 
-    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
+    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toMatchObject({
       matchedIds: [],
       usedRg: false,
+      usedFts: false,
       truncated: false
     })
   })
@@ -102,9 +105,10 @@ describe('searchAiVaultSessionsWithRg spawn errors', () => {
       () => createFakeRgChild({ code: 0, stdout: `${filePath}\n` }) as never
     )
 
-    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toEqual({
+    await expect(searchAiVaultSessionsWithRg(searchArgs, sessionsById)).resolves.toMatchObject({
       matchedIds: ['claude:1'],
       usedRg: true,
+      usedFts: false,
       truncated: false
     })
   })

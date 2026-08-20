@@ -149,3 +149,16 @@ export async function openAiVaultSessionLogInOrca(session: AiVaultLogSession): P
     inFlightOpenPaths.delete(filePath)
   }
 }
+
+export async function openAiVaultSessionMessageJump(
+  session: AiVaultLogSession,
+  jump: { filePath: string; lineNumber: number; matchLength: number }
+): Promise<void> {
+  await openAiVaultSessionLogInOrca(session)
+  useAppStore.getState().setPendingEditorReveal({
+    filePath: jump.filePath || session.filePath,
+    line: Math.max(1, jump.lineNumber),
+    column: 1,
+    matchLength: Math.max(0, jump.matchLength)
+  })
+}

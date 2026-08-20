@@ -1670,7 +1670,10 @@ function createAiVaultApi(): NonNullable<Partial<PreloadApi>['aiVault']> {
       Promise.resolve({
         matchedIds: [],
         usedRg: false,
-        truncated: false
+        usedFts: false,
+        truncated: false,
+        degraded: false,
+        hits: []
       })
   }
 }

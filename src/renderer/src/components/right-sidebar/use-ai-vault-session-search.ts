@@ -10,6 +10,7 @@ import {
 import { AiVaultSessionSearchIndex } from '../../../../shared/ai-vault-session-index'
 import { parseVaultQuery } from '../../../../shared/ai-vault-session-query'
 import { isAiVaultRgSearchScope } from '../../../../shared/ai-vault-session-search-scope'
+import type { AiVaultSessionMessageHit } from '../../../../shared/ai-vault-session-message-hit'
 import type { AiVaultSession } from '../../../../shared/ai-vault-types'
 
 const RG_SEARCH_DEBOUNCE_MS = 280
@@ -26,6 +27,8 @@ export function useAiVaultSessionSearch(args: {
   rgLoading: boolean
   rgHitCount: number | null
   usedRg: boolean
+  usedFts: boolean
+  messageHitsBySessionId: ReadonlyMap<string, AiVaultSessionMessageHit>
   runAiSearch: () => Promise<void>
 } {
   const { sessions, filters, repoId } = args
@@ -36,6 +39,8 @@ export function useAiVaultSessionSearch(args: {
   const [rgMatchedIds, setRgMatchedIds] = useState<string[] | null>(null)
   const [rgLoading, setRgLoading] = useState(false)
   const [usedRg, setUsedRg] = useState(false)
+  const [usedFts, setUsedFts] = useState(false)
+  const [messageHits, setMessageHits] = useState<AiVaultSessionMessageHit[]>([])
   const [rgUnavailable, setRgUnavailable] = useState(false)
   const requestIdRef = useRef(0)
   const rgRequestIdRef = useRef(0)
@@ -66,6 +71,8 @@ export function useAiVaultSessionSearch(args: {
     setRgMatchedIds(null)
     setRgLoading(false)
     setUsedRg(false)
+    setUsedFts(false)
+    setMessageHits([])
   }, [
     filters.activeProjectKey,
     filters.activeWorktreePaths,
@@ -88,6 +95,8 @@ export function useAiVaultSessionSearch(args: {
       setRgMatchedIds(null)
       setRgLoading(false)
       setUsedRg(false)
+      setUsedFts(false)
+      setMessageHits([])
       setRgUnavailable(false)
       return
     }
@@ -109,19 +118,25 @@ export function useAiVaultSessionSearch(args: {
           if (rgRequestIdRef.current !== requestId) {
             return
           }
-          if (!result.usedRg) {
+          if (!result.usedRg && !result.usedFts) {
             setRgMatchedIds(null)
             setUsedRg(false)
+            setUsedFts(false)
+            setMessageHits([])
             setRgUnavailable(true)
             return
           }
           setRgMatchedIds(result.matchedIds)
-          setUsedRg(true)
+          setUsedRg(result.usedRg)
+          setUsedFts(result.usedFts)
+          setMessageHits(result.hits)
           setRgUnavailable(false)
         } catch {
           if (rgRequestIdRef.current === requestId) {
             setRgMatchedIds(null)
             setUsedRg(false)
+            setUsedFts(false)
+            setMessageHits([])
             setRgUnavailable(true)
           }
         } finally {
@@ -154,13 +169,13 @@ export function useAiVaultSessionSearch(args: {
     if (cardFallbackSessions) {
       return cardFallbackSessions
     }
-    if (!usedRg || rgMatchedIds === null) {
+    if ((!usedRg && !usedFts) || rgMatchedIds === null) {
       // Why: keep the panel usable while rg is in flight; do not block typing.
       return lexicalSessions
     }
     const allowed = new Set(rgMatchedIds)
     return lexicalSessions.filter((session) => allowed.has(session.id))
-  }, [cardFallbackSessions, lexicalSessions, rgMatchedIds, rgQueryActive, usedRg])
+  }, [cardFallbackSessions, lexicalSessions, rgMatchedIds, rgQueryActive, usedFts, usedRg])
 
   const runAiSearch = useCallback(async () => {
     const requestId = requestIdRef.current + 1
@@ -201,8 +216,10 @@ export function useAiVaultSessionSearch(args: {
     aiError,
     usedModel: aiResult?.usedModel ?? false,
     rgLoading,
-    rgHitCount: rgQueryActive && usedRg && rgMatchedIds ? rgMatchedIds.length : null,
+    rgHitCount: rgQueryActive && (usedRg || usedFts) && rgMatchedIds ? rgMatchedIds.length : null,
     usedRg,
+    usedFts,
+    messageHitsBySessionId: new Map(messageHits.map((hit) => [hit.sessionId, hit])),
     runAiSearch
   }
 }

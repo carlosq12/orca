@@ -16,7 +16,7 @@ import { AiVaultSearchField } from './AiVaultSearchField'
 import type { AiVaultHostScopeOption } from './ai-vault-host-scope'
 import type { AiVaultSessionLimit } from './ai-vault-session-limit'
 
-type AiVaultPanelHeaderProps = {
+export type AiVaultPanelHeaderProps = {
   query: string
   loading: boolean
   shownCount: number

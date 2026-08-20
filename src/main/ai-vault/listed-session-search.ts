@@ -4,15 +4,20 @@ import type {
   AiVaultRankSessionsArgs,
   AiVaultRankSessionsResult
 } from '../../shared/ai-vault-session-ai-query'
-import type {
-  AiVaultSearchSessionsArgs,
-  AiVaultSearchSessionsResult
+import {
+  emptyAiVaultSearchSessionsResult,
+  isAiVaultRgSearchScope,
+  type AiVaultSearchSessionsArgs,
+  type AiVaultSearchSessionsResult
 } from '../../shared/ai-vault-session-search-scope'
-import { isAiVaultRgSearchScope } from '../../shared/ai-vault-session-search-scope'
 import type { AiVaultListResult, AiVaultSession } from '../../shared/ai-vault-types'
 import type { GlobalSettings } from '../../shared/global-settings-types'
 import type { Repo } from '../../shared/repo-types'
 import { rankAiVaultSessionsWithModel } from './session-ai-rerank'
+import {
+  getAiVaultSessionMessageFtsStore,
+  type AiVaultMessageFtsSearchResult
+} from './session-message-fts-store'
 import { getAiVaultSessionFtsStore } from './session-search-store'
 import { searchAiVaultSessionsWithRg } from './session-transcript-rg'
 
@@ -41,25 +46,93 @@ export function syncDurableSessionIndex(result: AiVaultListResult): void {
   } catch (error) {
     console.warn('[ai-vault] Failed to update session search index:', error)
   }
+  void indexListedSessionMessages(result.sessions)
+}
+
+async function indexListedSessionMessages(sessions: readonly AiVaultSession[]): Promise<void> {
+  try {
+    const store = await getAiVaultSessionMessageFtsStore(messageFtsDbPath())
+    await store.sync(sessions)
+  } catch (error) {
+    console.warn('[ai-vault] Failed to update message FTS index:', error)
+  }
 }
 
 export async function searchListedAiVaultSessions(
   args: AiVaultSearchSessionsArgs
 ): Promise<AiVaultSearchSessionsResult> {
   if (!isAiVaultRgSearchScope(args.searchScope) || typeof args.query !== 'string') {
-    return { matchedIds: [], usedRg: false, truncated: false }
+    return emptyAiVaultSearchSessionsResult()
   }
+  const sessionIds = Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []
   const sessionsById = new Map<string, AiVaultSession>(
     lastListedSessions.map((session) => [session.id, session])
   )
-  return searchAiVaultSessionsWithRg(
-    {
-      query: args.query,
-      searchScope: args.searchScope,
-      sessionIds: Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []
-    },
+  const fts = await searchListedSessionsWithMessageFts({
+    query: args.query,
+    searchScope: args.searchScope,
+    sessionIds
+  })
+  if (!fts) {
+    return searchAiVaultSessionsWithRg(
+      { query: args.query, searchScope: args.searchScope, sessionIds },
+      sessionsById
+    )
+  }
+  const indexed = new Set(fts.indexedSessionIds)
+  const unindexedIds = sessionIds.filter((id) => !indexed.has(id))
+  if (unindexedIds.length === 0) {
+    return toFtsSearchResult(fts)
+  }
+  // Why: SSH/unreadable transcripts stay off the local FTS index; rg those only
+  // so Without-tools empty FTS hits are not reopened to tool-payload matches.
+  const rg = await searchAiVaultSessionsWithRg(
+    { query: args.query, searchScope: args.searchScope, sessionIds: unindexedIds },
     sessionsById
   )
+  return {
+    matchedIds: uniqueStrings([...fts.matchedIds, ...rg.matchedIds]),
+    usedRg: rg.usedRg,
+    usedFts: true,
+    truncated: rg.truncated,
+    degraded: fts.degraded,
+    hits: fts.hits
+  }
+}
+
+async function searchListedSessionsWithMessageFts(
+  args: AiVaultSearchSessionsArgs
+): Promise<AiVaultMessageFtsSearchResult | null> {
+  try {
+    const store = await getAiVaultSessionMessageFtsStore(messageFtsDbPath())
+    const result = store.search(args)
+    if (result.indexedSessionCount === 0) {
+      return null
+    }
+    return result
+  } catch (error) {
+    console.warn('[ai-vault] Message FTS search failed; falling back to rg:', error)
+    return null
+  }
+}
+
+function toFtsSearchResult(result: AiVaultMessageFtsSearchResult): AiVaultSearchSessionsResult {
+  return {
+    matchedIds: result.matchedIds,
+    usedRg: false,
+    usedFts: true,
+    truncated: false,
+    degraded: result.degraded,
+    hits: result.hits
+  }
+}
+
+function uniqueStrings(values: readonly string[]): string[] {
+  return [...new Set(values)]
+}
+
+function messageFtsDbPath(): string {
+  return join(app.getPath('userData'), 'ai-vault-session-message-fts.sqlite')
 }
 
 export async function rankListedAiVaultSessions(

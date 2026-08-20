@@ -101,7 +101,10 @@ describe('useAiVaultSessionSearch live filter', () => {
     searchSessions.mockResolvedValue({
       matchedIds: ['claude:1'],
       usedRg: true,
-      truncated: false
+      usedFts: false,
+      truncated: false,
+      degraded: false,
+      hits: []
     })
     window.api = {
       ...originalApi,
@@ -209,7 +212,10 @@ describe('useAiVaultSessionSearch live filter', () => {
     const deferred: ((value: {
       matchedIds: string[]
       usedRg: boolean
+      usedFts: boolean
       truncated: boolean
+      degraded: boolean
+      hits: []
     }) => void)[] = []
     searchSessions.mockImplementation(
       () =>
@@ -232,12 +238,26 @@ describe('useAiVaultSessionSearch live filter', () => {
     expect(searchSessions).toHaveBeenCalledTimes(2)
 
     await act(async () => {
-      deferred[1]?.({ matchedIds: ['claude:2'], usedRg: true, truncated: false })
+      deferred[1]?.({
+        matchedIds: ['claude:2'],
+        usedRg: true,
+        usedFts: false,
+        truncated: false,
+        degraded: false,
+        hits: []
+      })
     })
     expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:2'])
 
     await act(async () => {
-      deferred[0]?.({ matchedIds: ['claude:1'], usedRg: true, truncated: false })
+      deferred[0]?.({
+        matchedIds: ['claude:1'],
+        usedRg: true,
+        usedFts: false,
+        truncated: false,
+        degraded: false,
+        hits: []
+      })
     })
     expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:2'])
     vi.useRealTimers()

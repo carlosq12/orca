@@ -1,3 +1,10 @@
+import type { AiVaultSessionMessageHit } from './ai-vault-session-message-hit'
+
+export type {
+  AiVaultSessionMessageHit,
+  AiVaultSessionMessageJump
+} from './ai-vault-session-message-hit'
+
 export const AI_VAULT_SEARCH_SCOPES = [
   'full',
   'title',
@@ -47,5 +54,19 @@ export type AiVaultSearchSessionsArgs = {
 export type AiVaultSearchSessionsResult = {
   matchedIds: string[]
   usedRg: boolean
+  usedFts: boolean
   truncated: boolean
+  degraded: boolean
+  hits: AiVaultSessionMessageHit[]
+}
+
+export function emptyAiVaultSearchSessionsResult(): AiVaultSearchSessionsResult {
+  return {
+    matchedIds: [],
+    usedRg: false,
+    usedFts: false,
+    truncated: false,
+    degraded: false,
+    hits: []
+  }
 }

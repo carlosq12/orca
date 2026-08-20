@@ -44,6 +44,6 @@ export type AiVaultApi = {
   onWindowFocused: (callback: () => void) => () => void
   /** Rank currently shown Session History cards with Source Control AI. */
   rankSessions: (args: AiVaultRankSessionsArgs) => Promise<AiVaultRankSessionsResult>
-  /** Ripgrep transcript search over known session files. */
+  /** Message-level FTS5 trigram search, with rg fallback when the index is cold. */
   searchSessions: (args: AiVaultSearchSessionsArgs) => Promise<AiVaultSearchSessionsResult>
 }

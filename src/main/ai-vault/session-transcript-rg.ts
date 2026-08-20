@@ -8,10 +8,11 @@ import {
   buildAiVaultSessionRgArgs,
   parentTranscriptDirectory
 } from '../../shared/ai-vault-session-rg-args'
-import type {
-  AiVaultRgSearchScope,
-  AiVaultSearchSessionsArgs,
-  AiVaultSearchSessionsResult
+import {
+  emptyAiVaultSearchSessionsResult,
+  type AiVaultRgSearchScope,
+  type AiVaultSearchSessionsArgs,
+  type AiVaultSearchSessionsResult
 } from '../../shared/ai-vault-session-search-scope'
 import { transcriptLineMatchesSearchScope } from '../../shared/ai-vault-session-transcript-scope'
 import type { AiVaultSession } from '../../shared/ai-vault-types'
@@ -25,7 +26,7 @@ export async function searchAiVaultSessionsWithRg(
 ): Promise<AiVaultSearchSessionsResult> {
   const query = args.query.trim()
   if (!query) {
-    return { matchedIds: [], usedRg: false, truncated: false }
+    return emptyAiVaultSearchSessionsResult()
   }
 
   const candidates: AiVaultSession[] = []
@@ -59,17 +60,17 @@ export async function searchAiVaultSessionsWithRg(
   }
 
   if (targets.length === 0) {
-    return { matchedIds: [], usedRg: false, truncated: false }
+    return emptyAiVaultSearchSessionsResult()
   }
 
   const rgAvailable = await checkRgAvailable(parentTranscriptDirectory(targets[0] ?? '.'))
   if (!rgAvailable) {
-    return { matchedIds: [], usedRg: false, truncated: false }
+    return emptyAiVaultSearchSessionsResult()
   }
 
   const matchedPaths = await runAiVaultSessionRg(query, uniquePaths(targets))
   if (matchedPaths.failed) {
-    return { matchedIds: [], usedRg: false, truncated: false }
+    return emptyAiVaultSearchSessionsResult()
   }
   const matchedIds = new Set<string>()
   for (const matchedPath of matchedPaths.paths) {
@@ -92,6 +93,7 @@ export async function searchAiVaultSessionsWithRg(
 
   if (args.searchScope === 'full') {
     return {
+      ...emptyAiVaultSearchSessionsResult(),
       matchedIds: [...matchedIds],
       usedRg: true,
       truncated: matchedPaths.truncated || targetsTruncated
@@ -108,6 +110,7 @@ export async function searchAiVaultSessionsWithRg(
     }
   }
   return {
+    ...emptyAiVaultSearchSessionsResult(),
     matchedIds: scopedIds,
     usedRg: true,
     truncated: matchedPaths.truncated || targetsTruncated

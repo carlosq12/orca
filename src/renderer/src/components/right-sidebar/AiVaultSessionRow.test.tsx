@@ -62,6 +62,20 @@ function renderRow(
     worktreeInfo?: AiVaultSessionWorktreeInfo | null
     onToggleDetails?: () => void
     onRequestDelete?: () => void
+    searchHit?: {
+      sessionId: string
+      role: 'user'
+      snippet: string
+      jump: {
+        sessionId: string
+        messageId: number
+        filePath: string
+        lineNumber: number
+        byteOffset: number
+        matchLength: number
+      }
+    }
+    onJumpToHit?: () => void
   } = {}
 ) {
   return render(
@@ -88,6 +102,8 @@ function renderRow(
         onCopyId={vi.fn()}
         onCopyPath={vi.fn()}
         onRequestDelete={overrides.onRequestDelete ?? vi.fn()}
+        searchHit={overrides.searchHit}
+        onJumpToHit={overrides.onJumpToHit}
       />
     </TooltipProvider>
   )
@@ -149,6 +165,32 @@ describe('VaultSessionRow agent metadata line', () => {
     // The details panel replaces the one-line preview with the full turns.
     expect(screen.getByText('Latest turns')).toBeTruthy()
     expect(screen.queryByText(': Ready when you are')).toBeNull()
+  })
+
+  it('shows the matched message snippet and jumps without expanding', async () => {
+    const onJumpToHit = vi.fn()
+    const onToggleDetails = vi.fn()
+    renderRow({
+      onJumpToHit,
+      onToggleDetails,
+      searchHit: {
+        sessionId: session.id,
+        role: 'user',
+        snippet: '…please generate 二维码…',
+        jump: {
+          sessionId: session.id,
+          messageId: 12,
+          filePath: session.filePath,
+          lineNumber: 3,
+          byteOffset: 40,
+          matchLength: 3
+        }
+      }
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /二维码/ }))
+    expect(onJumpToHit).toHaveBeenCalledTimes(1)
+    expect(onToggleDetails).not.toHaveBeenCalled()
   })
 
   it('renders the worktree badge once when expanded', () => {
