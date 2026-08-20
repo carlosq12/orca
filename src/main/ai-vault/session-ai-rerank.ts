@@ -35,18 +35,21 @@ export function resolveAiVaultSessionSearchGenerationParams(
 export function resolveAiVaultSessionSearchGenerationTarget(
   repo?: AiVaultSessionSearchRepo | null,
   context: AiVaultSessionSearchTargetContext = {}
-): CommitMessageGenerationTarget {
+): CommitMessageGenerationTarget | null {
   const cwd = repo?.path ?? homedir()
   if (repo?.connectionId) {
     const provider = getSshGitProvider(repo.connectionId)
-    if (provider) {
-      return {
-        kind: 'remote',
-        cwd,
-        execute: (plan, planCwd, timeoutMs, operation) =>
-          provider.executeCommitMessagePlan(plan, planCwd, timeoutMs, operation),
-        missingBinaryLocation: 'remote PATH'
-      }
+    if (!provider) {
+      // Why: SSH-scoped settings must not run against a local cwd that is a
+      // remote path when the SSH provider is gone.
+      return null
+    }
+    return {
+      kind: 'remote',
+      cwd,
+      execute: (plan, planCwd, timeoutMs, operation) =>
+        provider.executeCommitMessagePlan(plan, planCwd, timeoutMs, operation),
+      missingBinaryLocation: 'remote PATH'
     }
   }
   const wslDistro = context.wslDistro ?? parseWslPath(cwd)?.distro
@@ -69,10 +72,15 @@ export async function rankAiVaultSessionsWithModel(
     return { ok: true, rankedIds: fallbackIds, usedModel: false }
   }
 
+  const target = resolveAiVaultSessionSearchGenerationTarget(repo, context)
+  if (!target) {
+    return { ok: true, rankedIds: fallbackIds, usedModel: false }
+  }
+
   const generated = await generateTextFromPrompt(
     buildAiVaultRerankPrompt(args.query, args.cards),
     resolved.params,
-    resolveAiVaultSessionSearchGenerationTarget(repo, context)
+    target
   )
   if (!generated.success) {
     return {

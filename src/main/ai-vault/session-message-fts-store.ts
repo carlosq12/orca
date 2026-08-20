@@ -1,9 +1,6 @@
-import { constants as fsConstants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
 import type { Database } from 'fts5-sql-bundle'
 import { sessionIndexRevision } from '../../shared/ai-vault-session-index'
 import type { AiVaultSessionMessageHit } from '../../shared/ai-vault-session-message-hit'
-import { aiVaultSessionRgTargets } from '../../shared/ai-vault-session-rg-args'
 import type { AiVaultRgSearchScope } from '../../shared/ai-vault-session-search-scope'
 import {
   aiVaultFtsQueryIsDegraded,
@@ -11,6 +8,11 @@ import {
   splitAiVaultFtsQuerySegments
 } from '../../shared/ai-vault-session-trigram-query'
 import type { AiVaultSession } from '../../shared/ai-vault-types'
+import {
+  ensureMessageFtsSchema,
+  readFileMtimeMs,
+  sessionHasLocalTranscript
+} from './session-message-fts-access'
 import { openAiVaultSqlJsDatabase, persistAiVaultSqlJsDatabase } from './session-message-fts-engine'
 import {
   searchMessageFtsLike,
@@ -23,31 +25,6 @@ import {
   type AiVaultSessionMessageUnit
 } from './session-message-units'
 
-const MESSAGE_FTS_DDL = `
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY,
-  revision TEXT NOT NULL,
-  file_path TEXT NOT NULL,
-  file_mtime INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  role TEXT NOT NULL,
-  byte_offset INTEGER NOT NULL,
-  line_number INTEGER NOT NULL,
-  text TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS messages_session_idx ON messages(session_id);
-CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-  text,
-  content='messages',
-  content_rowid='id',
-  tokenize='trigram'
-);
-`
-
 export type AiVaultMessageFtsSearchResult = {
   hits: AiVaultSessionMessageHit[]
   matchedIds: string[]
@@ -56,12 +33,20 @@ export type AiVaultMessageFtsSearchResult = {
   indexedSessionIds: string[]
 }
 
+// Why: tests pause before an exclusive sync so two callers can enqueue first.
+export const aiVaultMessageFtsSyncGate = {
+  wait: async (): Promise<void> => {}
+}
+
 export class AiVaultSessionMessageFtsStore {
+  private pendingSync: readonly AiVaultSession[] | null = null
+  private inflightSync: Promise<{ upserted: number; deleted: number }> | null = null
+
   private constructor(
     private readonly dbPath: string,
     private readonly db: Database
   ) {
-    this.db.run(MESSAGE_FTS_DDL)
+    ensureMessageFtsSchema(this.db)
   }
 
   static async open(dbPath: string): Promise<AiVaultSessionMessageFtsStore> {
@@ -73,33 +58,72 @@ export class AiVaultSessionMessageFtsStore {
   }
 
   async sync(sessions: readonly AiVaultSession[]): Promise<{ upserted: number; deleted: number }> {
+    this.pendingSync = sessions
+    if (!this.inflightSync) {
+      this.inflightSync = this.drainPendingSync().finally(() => {
+        this.inflightSync = null
+      })
+    }
+    return this.inflightSync
+  }
+
+  private async drainPendingSync(): Promise<{ upserted: number; deleted: number }> {
+    let last = { upserted: 0, deleted: 0 }
+    while (this.pendingSync) {
+      const batch = this.pendingSync
+      this.pendingSync = null
+      await aiVaultMessageFtsSyncGate.wait()
+      last = await this.syncExclusive(batch)
+    }
+    return last
+  }
+
+  private async syncExclusive(
+    sessions: readonly AiVaultSession[]
+  ): Promise<{ upserted: number; deleted: number }> {
     const existing = this.selectSessionRevisions()
     const seen = new Set<string>()
+    const alreadyDeleted = new Set<string>()
     let upserted = 0
     let deleted = 0
     this.db.run('BEGIN')
     try {
       for (const session of sessions) {
-        seen.add(session.id)
+        // Why: check locality before the revision skip so a vanished file is
+        // dropped and rg can search it instead of serving stale FTS hits.
+        if (!(await sessionHasLocalTranscript(session))) {
+          if (existing.has(session.id)) {
+            this.deleteSession(session.id)
+            alreadyDeleted.add(session.id)
+            deleted += 1
+          }
+          continue
+        }
         const revision = sessionIndexRevision(session)
         if (existing.get(session.id) === revision) {
+          seen.add(session.id)
           continue
         }
-        // Why: SSH/missing transcripts stay unindexed so rg can still search them.
-        if (!(await sessionHasLocalTranscript(session))) {
+        const extracted = await extractAiVaultSessionMessageUnits(session)
+        if (!extracted.ok) {
+          if (existing.has(session.id)) {
+            this.deleteSession(session.id)
+            alreadyDeleted.add(session.id)
+            deleted += 1
+          }
           continue
         }
-        const units = await extractAiVaultSessionMessageUnits(session)
+        seen.add(session.id)
         this.replaceSessionMessages(
           session,
           revision,
           await readFileMtimeMs(session.filePath),
-          units
+          extracted.units
         )
         upserted += 1
       }
       for (const id of existing.keys()) {
-        if (!seen.has(id)) {
+        if (!seen.has(id) && !alreadyDeleted.has(id)) {
           this.deleteSession(id)
           deleted += 1
         }
@@ -175,8 +199,16 @@ export class AiVaultSessionMessageFtsStore {
     ])
     for (const unit of units) {
       this.db.run(
-        'INSERT INTO messages (session_id, seq, role, byte_offset, line_number, text) VALUES (?, ?, ?, ?, ?, ?)',
-        [session.id, unit.seq, unit.role, unit.byteOffset, unit.lineNumber, unit.text]
+        'INSERT INTO messages (session_id, seq, role, file_path, byte_offset, line_number, text) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [
+          session.id,
+          unit.seq,
+          unit.role,
+          unit.filePath,
+          unit.byteOffset,
+          unit.lineNumber,
+          unit.text
+        ]
       )
       const row = selectSqlJsAll(this.db, 'SELECT last_insert_rowid() AS id', [])[0] as {
         id: number
@@ -212,30 +244,6 @@ export function getAiVaultSessionMessageFtsStore(
   const opened = AiVaultSessionMessageFtsStore.open(dbPath)
   storesByPath.set(dbPath, opened)
   return opened
-}
-
-async function sessionHasLocalTranscript(session: AiVaultSession): Promise<boolean> {
-  const targets = aiVaultSessionRgTargets(session)
-  if (targets.length === 0) {
-    return true
-  }
-  for (const target of targets) {
-    try {
-      await access(target, fsConstants.R_OK)
-      return true
-    } catch {
-      // Try the next transcript path for this session.
-    }
-  }
-  return false
-}
-
-async function readFileMtimeMs(filePath: string): Promise<number> {
-  try {
-    return (await stat(filePath)).mtimeMs
-  } catch {
-    return 0
-  }
 }
 
 function toMessageHit(

@@ -140,15 +140,20 @@ async function fileMatchesRgScope(
       const raw = await readFile(filePath, 'utf-8')
       return transcriptLineMatchesSearchScope(raw, query, searchScope)
     }
+    const input = createReadStream(filePath, { encoding: 'utf-8' })
     const lines = createInterface({
-      input: createReadStream(filePath, { encoding: 'utf-8' }),
+      input,
       crlfDelay: Infinity
     })
-    for await (const line of lines) {
-      if (transcriptLineMatchesSearchScope(line, query, searchScope)) {
-        lines.close()
-        return true
+    try {
+      for await (const line of lines) {
+        if (transcriptLineMatchesSearchScope(line, query, searchScope)) {
+          return true
+        }
       }
+    } finally {
+      lines.close()
+      input.destroy()
     }
   } catch {
     return false

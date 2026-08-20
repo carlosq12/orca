@@ -161,6 +161,27 @@ describe('rankAiVaultSessionsWithModel', () => {
     })
   })
 
+  it('keeps lexical order when the SSH provider is missing', async () => {
+    getSshGitProviderMock.mockReturnValue(undefined)
+    resolveMock.mockReturnValue({
+      ok: true,
+      params: { agentId: 'claude', model: 'claude-sonnet-4-5' }
+    })
+
+    await expect(
+      rankAiVaultSessionsWithModel({ query: 'pairing', cards }, {} as GlobalSettings, {
+        path: '/remote/repo',
+        connectionId: 'ssh-1',
+        sourceControlAi: {}
+      })
+    ).resolves.toEqual({
+      ok: true,
+      rankedIds: ['claude:1', 'codex:2'],
+      usedModel: false
+    })
+    expect(generateMock).not.toHaveBeenCalled()
+  })
+
   it('falls back to lexical order when branchName rename AI is not configured', async () => {
     resolveMock.mockReturnValue({ ok: false, error: 'Choose an agent' })
 
@@ -180,6 +201,17 @@ describe('resolveAiVaultSessionSearchGenerationTarget', () => {
     getSshGitProviderMock.mockReset()
     parseWslPathMock.mockReset()
     parseWslPathMock.mockReturnValue(null)
+  })
+
+  it('does not fall back to a local target when the SSH provider is missing', () => {
+    getSshGitProviderMock.mockReturnValue(undefined)
+    expect(
+      resolveAiVaultSessionSearchGenerationTarget({
+        path: '/remote/repo',
+        connectionId: 'ssh-1',
+        sourceControlAi: {}
+      })
+    ).toBeNull()
   })
 
   it('reads the WSL distro from a UNC repo path when IPC does not supply one', () => {

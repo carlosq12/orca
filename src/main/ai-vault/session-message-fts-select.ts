@@ -52,7 +52,7 @@ export function searchMessageFtsMatch(
     db,
     `SELECT m.id, m.session_id, m.role, m.byte_offset, m.line_number, m.text,
             snippet(messages_fts, 0, '', '', '…', 16) AS snippet,
-            s.file_path
+            m.file_path
      FROM messages_fts
      JOIN messages m ON m.id = messages_fts.rowid
      JOIN sessions s ON s.id = m.session_id
@@ -77,7 +77,7 @@ export function searchMessageFtsLike(
   return selectSqlJsAll(
     db,
     `SELECT m.id, m.session_id, m.role, m.byte_offset, m.line_number, m.text,
-            m.text AS snippet, s.file_path
+            m.text AS snippet, m.file_path
      FROM messages m
      JOIN sessions s ON s.id = m.session_id
      WHERE ${likeSql} AND m.session_id IN (${sessionPlaceholders}) ${roleSql}

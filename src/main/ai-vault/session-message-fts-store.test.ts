@@ -1,14 +1,18 @@
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync, unlinkSync } from 'node:fs'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAiVaultTestSession } from '../../shared/ai-vault-session-test-session'
-import { AiVaultSessionMessageFtsStore } from './session-message-fts-store'
+import {
+  aiVaultMessageFtsSyncGate,
+  AiVaultSessionMessageFtsStore
+} from './session-message-fts-store'
 
 const tempDirs: string[] = []
 
 afterEach(() => {
+  aiVaultMessageFtsSyncGate.wait = async () => {}
   for (const directory of tempDirs.splice(0)) {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -112,6 +116,150 @@ describe('AiVaultSessionMessageFtsStore', () => {
     })
     expect(result.degraded).toBe(true)
     expect(result.matchedIds).toEqual(['claude:short'])
+    store.close()
+  })
+
+  it('serializes overlapping syncs so the latest list wins', async () => {
+    const firstPath = await writeTranscript([
+      JSON.stringify({ type: 'user', message: { content: 'first-only-token' } })
+    ])
+    const secondPath = await writeTranscript([
+      JSON.stringify({ type: 'user', message: { content: 'second-only-token' } })
+    ])
+    const first = createAiVaultTestSession({ id: 'claude:first', filePath: firstPath })
+    const second = createAiVaultTestSession({ id: 'claude:second', filePath: secondPath })
+    const store = await createStore()
+    let release!: () => void
+    let held = false
+    aiVaultMessageFtsSyncGate.wait = () => {
+      if (held) {
+        return Promise.resolve()
+      }
+      held = true
+      return new Promise<void>((resolve) => {
+        release = resolve
+      })
+    }
+    const firstSync = store.sync([first])
+    await vi.waitFor(() => {
+      expect(release).toEqual(expect.any(Function))
+    })
+    const secondSync = store.sync([first, second])
+    release()
+    await Promise.all([firstSync, secondSync])
+    expect(
+      store.search({
+        query: 'second-only-token',
+        searchScope: 'user',
+        sessionIds: [first.id, second.id]
+      }).matchedIds
+    ).toEqual(['claude:second'])
+    store.close()
+  })
+
+  it('drops a previously indexed transcript that is no longer local', async () => {
+    const filePath = await writeTranscript([
+      JSON.stringify({ type: 'user', message: { content: 'vanished-token-xyz' } })
+    ])
+    const session = createAiVaultTestSession({ id: 'claude:gone', filePath })
+    const store = await createStore()
+    await store.sync([session])
+    expect(
+      store.search({
+        query: 'vanished-token-xyz',
+        searchScope: 'user',
+        sessionIds: [session.id]
+      }).indexedSessionCount
+    ).toBe(1)
+    unlinkSync(filePath)
+    expect(await store.sync([session])).toEqual({ upserted: 0, deleted: 1 })
+    const result = store.search({
+      query: 'vanished-token-xyz',
+      searchScope: 'user',
+      sessionIds: [session.id]
+    })
+    expect(result.indexedSessionCount).toBe(0)
+    expect(result.matchedIds).toEqual([])
+    store.close()
+  })
+
+  it('jumps to the transcript file that produced the match', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ai-vault-msg-fts-grok-'))
+    tempDirs.push(directory)
+    const filePath = join(directory, 'summary.json')
+    const chatPath = join(directory, 'chat_history.jsonl')
+    await writeFile(
+      filePath,
+      `${JSON.stringify({ type: 'user', message: { content: 'summary-only-token' } })}\n`,
+      'utf-8'
+    )
+    await writeFile(
+      chatPath,
+      `${JSON.stringify({ type: 'user', message: { content: 'chat-history-only-token' } })}\n`,
+      'utf-8'
+    )
+    const session = createAiVaultTestSession({
+      id: 'grok:two',
+      agent: 'grok',
+      filePath
+    })
+    const store = await createStore()
+    await store.sync([session])
+    const summaryHit = store.search({
+      query: 'summary-only-token',
+      searchScope: 'user',
+      sessionIds: [session.id]
+    })
+    expect(summaryHit.hits[0]?.jump.filePath).toBe(filePath)
+    const chatHit = store.search({
+      query: 'chat-history-only-token',
+      searchScope: 'user',
+      sessionIds: [session.id]
+    })
+    expect(chatHit.hits[0]?.jump.filePath).toBe(chatPath)
+    store.close()
+  })
+
+  it('keeps CRLF byte offsets aligned with the file', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ai-vault-msg-fts-crlf-'))
+    tempDirs.push(directory)
+    const filePath = join(directory, 'session.jsonl')
+    const first = JSON.stringify({ type: 'user', message: { content: 'crlf-first-line' } })
+    const second = JSON.stringify({ type: 'user', message: { content: 'crlf-second-line' } })
+    await writeFile(filePath, `${first}\r\n${second}\r\n`, 'utf-8')
+    const session = createAiVaultTestSession({ id: 'claude:crlf', filePath })
+    const store = await createStore()
+    await store.sync([session])
+    const result = store.search({
+      query: 'crlf-second-line',
+      searchScope: 'user',
+      sessionIds: [session.id]
+    })
+    expect(result.hits[0]?.jump.lineNumber).toBe(2)
+    expect(result.hits[0]?.jump.byteOffset).toBe(Buffer.byteLength(`${first}\r\n`, 'utf8'))
+    store.close()
+  })
+
+  it('leaves a session unindexed when a local transcript cannot be read', async () => {
+    const filePath = await writeTranscript([
+      JSON.stringify({ type: 'user', message: { content: 'readable-then-dir' } })
+    ])
+    const session = createAiVaultTestSession({ id: 'claude:unreadable', filePath })
+    const store = await createStore()
+    await store.sync([session])
+    unlinkSync(filePath)
+    mkdirSync(filePath)
+    expect(await store.sync([{ ...session, messageCount: session.messageCount + 1 }])).toEqual({
+      upserted: 0,
+      deleted: 1
+    })
+    expect(
+      store.search({
+        query: 'readable-then-dir',
+        searchScope: 'user',
+        sessionIds: [session.id]
+      }).indexedSessionCount
+    ).toBe(0)
     store.close()
   })
 })

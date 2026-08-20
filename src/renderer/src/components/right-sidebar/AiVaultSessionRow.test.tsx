@@ -4,6 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import type { AiVaultSessionMessageHit } from '../../../../shared/ai-vault-session-message-hit'
 import type { AiVaultSession } from '../../../../shared/ai-vault-types'
 import type { AiVaultSessionWorktreeInfo } from './ai-vault-session-worktree'
 import { VaultSessionRow } from './AiVaultSessionRow'
@@ -62,19 +63,7 @@ function renderRow(
     worktreeInfo?: AiVaultSessionWorktreeInfo | null
     onToggleDetails?: () => void
     onRequestDelete?: () => void
-    searchHit?: {
-      sessionId: string
-      role: 'user'
-      snippet: string
-      jump: {
-        sessionId: string
-        messageId: number
-        filePath: string
-        lineNumber: number
-        byteOffset: number
-        matchLength: number
-      }
-    }
+    searchHit?: AiVaultSessionMessageHit
     onJumpToHit?: () => void
   } = {}
 ) {

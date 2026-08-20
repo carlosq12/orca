@@ -60,7 +60,11 @@ export async function scanAiVaultSessionsByHostScope(
 
   const parsed = parseExecutionHostId(executionHostScope)
   if (parsed?.kind === 'ssh') {
-    return scanSshAiVaultSessions(parsed.targetId, args, { signal })
+    return scanSshAiVaultSessions(parsed.targetId, args, {
+      signal,
+      timeoutMs: AI_VAULT_ALL_HOST_SSH_TIMEOUT_MS,
+      relayTimeoutMs: AI_VAULT_ALL_HOST_SSH_RELAY_TIMEOUT_MS
+    })
   }
   if (parsed?.kind === 'runtime') {
     return scanRuntimeAiVaultSessions({
