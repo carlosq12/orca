@@ -11,6 +11,7 @@ import type { AgentStartedTelemetry } from '@/lib/worktree-startup-payload'
 
 export type WorktreeActivationStore = Partial<WorktreeRuntimeOwnerState> & {
   tabsByWorktree: Record<string, { id: string }[]>
+  strandedSleepingAgentRescuesByWorktreeId?: Record<string, number>
   defaultTerminalTabsAppliedByWorktreeId: Record<string, true>
   createTab: (
     worktreeId: string,
