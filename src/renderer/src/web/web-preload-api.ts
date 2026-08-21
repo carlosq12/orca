@@ -3463,7 +3463,7 @@ function createSshApi(): NonNullable<Partial<PreloadApi>['ssh']> {
       return state
     },
     disconnect: () => Promise.resolve(),
-    terminateSessions: () => Promise.resolve({ unreachableExpired: 0 }),
+    terminateSessions: () => Promise.resolve({ status: 'exited' as const }),
     resetRelay: () => Promise.resolve(),
     getState: async (args) => {
       if (!requireActiveEnvironmentOrNull()) {

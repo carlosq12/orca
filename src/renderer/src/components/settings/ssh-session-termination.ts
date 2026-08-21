@@ -1,11 +1,13 @@
 import { SSH_TERMINATE_RECONNECT_REQUIRED } from '../../../../shared/constants'
+import {
+  describeUnconfirmedStop,
+  type PtyLivenessVerdict
+} from '../../../../shared/pty-liveness-verdict'
 import { translate } from '@/i18n/i18n'
-
-export type TerminateSshSessionsResult = { unreachableExpired: number }
 
 export async function terminateSshSessionsWithReconnect(
   targetId: string
-): Promise<TerminateSshSessionsResult> {
+): Promise<PtyLivenessVerdict> {
   try {
     return await window.api.ssh.terminateSessions({ targetId })
   } catch (err) {
@@ -25,22 +27,26 @@ export async function terminateSshSessionsWithReconnect(
  * cleanup but cannot reach the remote shells — that outcome must never be
  * presented as a successful remote kill.
  */
-export function describeTerminateOutcome(result: TerminateSshSessionsResult): {
+export function describeTerminateOutcome(verdict: PtyLivenessVerdict): {
   tone: 'success' | 'warning'
   message: string
 } {
-  if (result.unreachableExpired > 0) {
+  if (verdict.status === 'exited') {
     return {
-      tone: 'warning',
-      message: translate(
-        'auto.components.settings.SshPane.terminateUnreachableExpired',
-        'Local cleanup done, but {{value0}} remote session(s) could not be stopped — the relay is offline. Reconnect and end remote terminals again.',
-        { value0: result.unreachableExpired }
-      )
+      tone: 'success',
+      message: translate('auto.components.settings.SshPane.90e308c98b', 'Remote terminals ended')
     }
   }
+  const detail =
+    verdict.status === 'live'
+      ? `${verdict.ptyIds.length} remote session(s) are still live`
+      : describeUnconfirmedStop(verdict.reason)
   return {
-    tone: 'success',
-    message: translate('auto.components.settings.SshPane.90e308c98b', 'Remote terminals ended')
+    tone: 'warning',
+    message: translate(
+      'auto.components.settings.SshPane.terminateUnreachableExpired',
+      'Local cleanup done, but the remote sessions could not be confirmed stopped. {{value0}} Reconnect and end remote terminals again.',
+      { value0: detail }
+    )
   }
 }
