@@ -93,7 +93,7 @@ index 8c4fca9022a6d6f015bca87f61625cde2278f428..0a01730616488119aa21ef441cf3c441
  //# sourceMappingURL=conpty_console_list_agent.js.map
 \ No newline at end of file
 diff --git a/lib/unixTerminal.js b/lib/unixTerminal.js
-index 1ec12f796a822c78fba9ad7f6448c3987e325c23..cec8b67aef02f8199e5606a0d257088bf1865877 100644
+index 1ec12f796a822c78fba9ad7f6448c3987e325c23..1712d5e8b524d823a653aab84cc10a70ec4c5215 100644
 --- a/lib/unixTerminal.js
 +++ b/lib/unixTerminal.js
 @@ -28,8 +28,12 @@ var native = utils_1.loadNativeModule('pty');
@@ -111,6 +111,64 @@ index 1ec12f796a822c78fba9ad7f6448c3987e325c23..cec8b67aef02f8199e5606a0d257088b
  var DEFAULT_FILE = 'sh';
  var DEFAULT_NAME = 'xterm';
  var DESTROY_SOCKET_TIMEOUT_MS = 200;
+@@ -273,6 +277,12 @@ var UnixTerminal = /** @class */ (function (_super) {
+     return UnixTerminal;
+ }(terminal_1.Terminal));
+ exports.UnixTerminal = UnixTerminal;
++/**
++ * How long to wait before re-attempting a write that returned EAGAIN. Large enough to
++ * stop the retry from monopolising the thread while a reader is stalled, small enough
++ * to be invisible to interactive writes (which do not reach the EAGAIN branch at all).
++ */
++var EAGAIN_RETRY_DELAY_MS = 5;
+ /**
+  * A custom write stream that writes directly to a file descriptor with proper
+  * handling of backpressure and errors. This avoids some event loop exhaustion
+@@ -283,9 +293,11 @@ var CustomWriteStream = /** @class */ (function () {
+         this._fd = _fd;
+         this._encoding = _encoding;
+         this._writeQueue = [];
++        this._isDisposed = false;
+     }
+     CustomWriteStream.prototype.dispose = function () {
+-        clearImmediate(this._writeImmediate);
++        this._isDisposed = true;
++        clearTimeout(this._writeImmediate);
+         this._writeImmediate = undefined;
+     };
+     CustomWriteStream.prototype.write = function (data) {
+@@ -303,6 +315,9 @@ var CustomWriteStream = /** @class */ (function () {
+     };
+     CustomWriteStream.prototype._processWriteQueue = function () {
+         var _this = this;
++        if (this._isDisposed) {
++            return;
++        }
+         this._writeImmediate = undefined;
+         if (this._writeQueue.length === 0) {
+             return;
+@@ -312,11 +327,18 @@ var CustomWriteStream = /** @class */ (function () {
+         // than using the `net.Socket`/`tty.WriteStream` wrappers which swallow and
+         // mask errors like EAGAIN and can cause the thread to block indefinitely.
+         fs.write(this._fd, task.buffer, task.offset, function (err, written) {
++            // The fd may have been closed while this write was in flight; anything
++            // below would re-arm the retry or write again against a dead fd.
++            if (_this._isDisposed) {
++                return;
++            }
+             if (err) {
+                 if ('code' in err && err.code === 'EAGAIN') {
+-                    // `setImmediate` is used to yield to the event loop and re-attempt
+-                    // the write later.
+-                    _this._writeImmediate = setImmediate(function () { return _this._processWriteQueue(); });
++                    // Re-attempt the write later. `setTimeout` rather than `setImmediate`:
++                    // a reader that has stopped draining the pty keeps this branch EAGAIN-ing,
++                    // and `setImmediate` re-attempts within microseconds, so the retry becomes a
++                    // busy-loop that saturates the thread. A small delay paces the retry instead.
++                    _this._writeImmediate = setTimeout(function () { return _this._processWriteQueue(); }, EAGAIN_RETRY_DELAY_MS);
+                 }
+                 else {
+                     // Stop processing immediately on unexpected error and log
 diff --git a/src/conpty_console_list_agent.ts b/src/conpty_console_list_agent.ts
 index 181ccabbbe9c4948a9725fb1db907a68e9de01fc..67f31facf85562b67adbfbd04ce28ddd8eeb4a79 100644
 --- a/src/conpty_console_list_agent.ts
@@ -429,3 +487,75 @@ index 7b4b9e1f990fbf95b51528bb56dc9717f5b87532..383df0c9c48355547c65e6c9bbba593d
    }
  }
  #endif
+diff --git a/src/unixTerminal.ts b/src/unixTerminal.ts
+index 98733dc0cd752b554bd94e45904ca341ad141bba..bb4799cb88a6099dba5eb4045941ff61d1afeca1 100644
+--- a/src/unixTerminal.ts
++++ b/src/unixTerminal.ts
+@@ -306,6 +306,13 @@ interface IWriteTask {
+   offset: number;
+ }
+
++/**
++ * How long to wait before re-attempting a write that returned EAGAIN. Large enough to
++ * stop the retry from monopolising the thread while a reader is stalled, small enough
++ * to be invisible to interactive writes (which do not reach the EAGAIN branch at all).
++ */
++const EAGAIN_RETRY_DELAY_MS = 5;
++
+ /**
+  * A custom write stream that writes directly to a file descriptor with proper
+  * handling of backpressure and errors. This avoids some event loop exhaustion
+@@ -314,7 +321,8 @@ interface IWriteTask {
+ class CustomWriteStream implements IDisposable {
+
+   private readonly _writeQueue: IWriteTask[] = [];
+-  private _writeImmediate: NodeJS.Immediate | undefined;
++  private _writeImmediate: NodeJS.Timeout | undefined;
++  private _isDisposed: boolean = false;
+
+   constructor(
+     private readonly _fd: number,
+@@ -323,7 +331,8 @@ class CustomWriteStream implements IDisposable {
+   }
+
+   dispose(): void {
+-    clearImmediate(this._writeImmediate);
++    this._isDisposed = true;
++    clearTimeout(this._writeImmediate);
+     this._writeImmediate = undefined;
+   }
+
+@@ -343,6 +352,10 @@ class CustomWriteStream implements IDisposable {
+   }
+
+   private _processWriteQueue(): void {
++    if (this._isDisposed) {
++      return;
++    }
++
+     this._writeImmediate = undefined;
+
+     if (this._writeQueue.length === 0) {
+@@ -355,11 +368,19 @@ class CustomWriteStream implements IDisposable {
+     // than using the `net.Socket`/`tty.WriteStream` wrappers which swallow and
+     // mask errors like EAGAIN and can cause the thread to block indefinitely.
+     fs.write(this._fd, task.buffer, task.offset, (err, written) => {
++      // The fd may have been closed while this write was in flight; anything
++      // below would re-arm the retry or write again against a dead fd.
++      if (this._isDisposed) {
++        return;
++      }
++
+       if (err) {
+         if ('code' in err && err.code === 'EAGAIN') {
+-          // `setImmediate` is used to yield to the event loop and re-attempt
+-          // the write later.
+-          this._writeImmediate = setImmediate(() => this._processWriteQueue());
++          // Re-attempt the write later. `setTimeout` rather than `setImmediate`:
++          // a reader that has stopped draining the pty keeps this branch EAGAIN-ing,
++          // and `setImmediate` re-attempts within microseconds, so the retry becomes a
++          // busy-loop that saturates the thread. A small delay paces the retry instead.
++          this._writeImmediate = setTimeout(() => this._processWriteQueue(), EAGAIN_RETRY_DELAY_MS);
+         } else {
+           // Stop processing immediately on unexpected error and log
+           this._writeQueue.length = 0;
