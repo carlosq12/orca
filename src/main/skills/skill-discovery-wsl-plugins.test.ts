@@ -6,6 +6,7 @@ const execFileMock = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: execFileMock }))
 
 import { buildSkillDiscoverySources } from './skill-discovery-sources'
+import { rootMayContainSourceKind } from './skill-discovery-source-filter'
 import { discoverSkillsInWsl } from './skill-discovery-wsl'
 
 function record(...fields: string[]): string {
@@ -21,6 +22,58 @@ function completeExecFileCall(callIndex: number, stdout: string): void {
 
 describe('WSL Claude plugin skill discovery', () => {
   beforeEach(() => execFileMock.mockReset())
+
+  it('skips workspace roots and plugin metadata when discovery has no cwd', async () => {
+    execFileMock.mockImplementationOnce((..._args: unknown[]) => {
+      queueMicrotask(() => completeExecFileCall(0, ''))
+    })
+
+    const result = await discoverSkillsInWsl({ distro: 'Ubuntu', homeDir: '/home/alice' })
+
+    expect(execFileMock).toHaveBeenCalledTimes(1)
+    const scanArgs = execFileMock.mock.calls[0]?.[1] as string[]
+    const encoded = /printf %s '([^']+)'/.exec(scanArgs[5] ?? '')?.[1]
+    const scanScript = Buffer.from(encoded ?? '', 'base64').toString('utf8')
+    expect(scanScript.match(/'\/home\/alice\/\.agents\/skills'/g)).toHaveLength(1)
+    expect(scanScript.match(/'\/home\/alice\/\.claude\/skills'/g)).toHaveLength(1)
+    const expectedRoots = buildSkillDiscoverySources({
+      homeDir: '/home/alice',
+      cwd: undefined,
+      repos: [],
+      includeCwd: false,
+      pathApi: pathPosix
+    })
+    expect(result.sources).toHaveLength(expectedRoots.length)
+  })
+
+  it('skips plugin metadata and unrelated roots for filtered home discovery', async () => {
+    execFileMock.mockImplementationOnce((..._args: unknown[]) => {
+      queueMicrotask(() => completeExecFileCall(0, ''))
+    })
+
+    const result = await discoverSkillsInWsl({
+      distro: 'Ubuntu',
+      homeDir: '/home/alice',
+      cwd: '/work/orca',
+      names: ['orchestration'],
+      sourceKinds: ['home']
+    })
+
+    expect(execFileMock).toHaveBeenCalledTimes(1)
+    const scanArgs = execFileMock.mock.calls[0]?.[1] as string[]
+    const encoded = /printf %s '([^']+)'/.exec(scanArgs[5] ?? '')?.[1]
+    const scanScript = Buffer.from(encoded ?? '', 'base64').toString('utf8')
+    expect(scanScript).not.toContain('/work/orca')
+    expect(scanScript).not.toContain("'/home/alice/.codex/plugins/cache'")
+    const expectedRoots = buildSkillDiscoverySources({
+      homeDir: '/home/alice',
+      cwd: '/work/orca',
+      repos: [],
+      includeCwd: true,
+      pathApi: pathPosix
+    }).filter((root) => rootMayContainSourceKind(root, ['home']))
+    expect(result.sources).toHaveLength(expectedRoots.length)
+  })
 
   it('reads enabled plugin metadata and scans the selected install inside the distro', async () => {
     const homeDir = '/home/alice'
