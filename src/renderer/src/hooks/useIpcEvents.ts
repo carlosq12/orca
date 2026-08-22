@@ -1535,6 +1535,18 @@ export function useIpcEvents(): void {
 
     unsubs.push(
       window.api.ui.onActivateWorktree(({ repoId, worktreeId, setup, startup, defaultTabs }) => {
+        if (!repoId) {
+          if (isRuntimeEnvironmentActive()) {
+            return
+          }
+          activateAndRevealWorktree(worktreeId, {
+            ...(setup ? { setup } : {}),
+            ...(startup ? { startup } : {}),
+            ...(defaultTabs ? { defaultTabs } : {}),
+            notifyHostRuntime: false
+          })
+          return
+        }
         void activateNotifiedWorktree(
           {
             type: 'activateWorktree',

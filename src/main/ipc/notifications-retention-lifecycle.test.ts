@@ -37,7 +37,7 @@ describe('registerNotificationHandlers', () => {
     resetNotificationDispatchMocks()
   })
 
-  it('focuses the originating terminal pane in the main window when a dashboard popout is open', async () => {
+  it('sends an originating-pane navigation intent to the main window when a dashboard popout is open', async () => {
     const popoutSend = vi.fn()
     const popoutFocus = vi.fn()
     const webContentsSend = vi.fn()
@@ -133,6 +133,8 @@ describe('registerNotificationHandlers', () => {
       worktreeId: 'folder:folder-1',
       notificationPaneKey: paneKey
     })
+    expect(webContentsSend).not.toHaveBeenCalledWith('ui:focusTerminal', expect.anything())
+    expect(webContentsSend).toHaveBeenCalledTimes(1)
   })
 
   it('clears the retained notification fallback timer when the native notification closes', async () => {
