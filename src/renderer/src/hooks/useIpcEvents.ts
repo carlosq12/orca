@@ -939,27 +939,53 @@ export function useIpcEvents(): void {
         setup,
         startup,
         defaultTabs,
-        notificationPaneKey
+        notificationPaneKey,
+        executionHostId
       }: Omit<Extract<RuntimeClientEvent, { type: 'activateWorktree' }>, 'repoId'> & {
         repoId?: string
         notificationPaneKey?: string | null
+        executionHostId?: ExecutionHostId
       },
-      options: { allowRuntimeEnvironment: boolean }
+      options: { allowRuntimeEnvironment: boolean; isCurrentLocalIntent?: () => boolean }
     ): Promise<boolean> => {
       if (!options.allowRuntimeEnvironment && isRuntimeEnvironmentActive()) {
         // Why: local CLI worktree events carry local ids; runtime activation comes via the remote stream, allowed separately.
         return false
       }
+      if (notificationPaneKey !== undefined && !executionHostId && isRuntimeEnvironmentActive()) {
+        // Why: legacy notifications lack owner identity; under a runtime, an unscoped fetch can select a same-id workspace on the wrong host.
+        return false
+      }
       if (!repoId) {
-        if (notificationPaneKey === undefined) {
+        if (notificationPaneKey === undefined && !executionHostId) {
           return activateAndRevealWorkspace(worktreeId) !== false
         }
-        return activateAndRevealWorkspace(worktreeId, { providesInitialSurface: true }) !== false
+        return (
+          activateAndRevealWorkspace(worktreeId, {
+            ...(executionHostId ? { executionHostId } : {}),
+            ...(notificationPaneKey !== undefined ? { providesInitialSurface: true } : {})
+          }) !== false
+        )
       }
-      const existedBeforeFetch = Boolean(useAppStore.getState().getKnownWorktreeById(worktreeId))
+      const existedBeforeFetch = Boolean(
+        executionHostId
+          ? useAppStore.getState().getKnownWorktreeById(worktreeId, executionHostId)
+          : useAppStore.getState().getKnownWorktreeById(worktreeId)
+      )
       // Why: fetch first so activation can resolve the CLI-created worktree; it arrived from main, not yet in renderer state.
-      await useAppStore.getState().fetchWorktrees(repoId)
-      const existsAfterFetch = Boolean(useAppStore.getState().getKnownWorktreeById(worktreeId))
+      if (executionHostId) {
+        await useAppStore.getState().fetchWorktrees(repoId, { executionHostId })
+      } else {
+        await useAppStore.getState().fetchWorktrees(repoId)
+      }
+      if (options.isCurrentLocalIntent && !options.isCurrentLocalIntent()) {
+        return false
+      }
+      const existsAfterFetch = Boolean(
+        executionHostId
+          ? useAppStore.getState().getKnownWorktreeById(worktreeId, executionHostId)
+          : useAppStore.getState().getKnownWorktreeById(worktreeId)
+      )
       // Why: use the canonical activation path so the CLI switch records a back/forward visit, or the nav buttons ignore it.
       return (
         activateAndRevealWorktree(worktreeId, {
@@ -967,6 +993,7 @@ export function useIpcEvents(): void {
           ...(startup ? { startup } : {}),
           ...(defaultTabs ? { defaultTabs } : {}),
           ...(!existedBeforeFetch && existsAfterFetch ? { sidebarRevealBehavior: 'auto' } : {}),
+          ...(executionHostId ? { executionHostId } : {}),
           ...(notificationPaneKey !== undefined ? { providesInitialSurface: true } : {}),
           // Why: this activation came from the host runtime stream; echoing it back can create a selection loop.
           notifyHostRuntime: false
@@ -1547,9 +1574,19 @@ export function useIpcEvents(): void {
       })
     )
 
+    let latestLocalActivateWorktreeIntent = 0
     unsubs.push(
       window.api.ui.onActivateWorktree(
-        ({ repoId, worktreeId, setup, startup, defaultTabs, notificationPaneKey }) => {
+        ({
+          repoId,
+          worktreeId,
+          setup,
+          startup,
+          defaultTabs,
+          notificationPaneKey,
+          executionHostId
+        }) => {
+          const intent = ++latestLocalActivateWorktreeIntent
           void activateNotifiedWorktree(
             {
               type: 'activateWorktree',
@@ -1558,12 +1595,20 @@ export function useIpcEvents(): void {
               ...(setup ? { setup } : {}),
               ...(startup ? { startup } : {}),
               ...(defaultTabs ? { defaultTabs } : {}),
-              ...(notificationPaneKey !== undefined ? { notificationPaneKey } : {})
+              ...(notificationPaneKey !== undefined ? { notificationPaneKey } : {}),
+              ...(executionHostId ? { executionHostId } : {})
             },
-            { allowRuntimeEnvironment: notificationPaneKey !== undefined }
+            {
+              allowRuntimeEnvironment: notificationPaneKey !== undefined,
+              isCurrentLocalIntent: () => intent === latestLocalActivateWorktreeIntent
+            }
           )
             .then((activated) => {
-              if (!activated || !notificationPaneKey) {
+              if (
+                !activated ||
+                !notificationPaneKey ||
+                intent !== latestLocalActivateWorktreeIntent
+              ) {
                 return
               }
               const state = useAppStore.getState()
@@ -1572,6 +1617,9 @@ export function useIpcEvents(): void {
               }
               const pane = parsePaneKey(notificationPaneKey)
               if (!pane) {
+                return
+              }
+              if (intent !== latestLocalActivateWorktreeIntent) {
                 return
               }
               activateTabAndFocusPane(pane.tabId, pane.leafId, {

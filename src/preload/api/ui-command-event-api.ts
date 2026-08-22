@@ -1,4 +1,5 @@
 import type { PersistedUIState } from '../../shared/persisted-ui-state-types'
+import type { ExecutionHostId } from '../../shared/execution-host'
 import type { TuiAgent } from '../../shared/tui-agent'
 import type {
   WorktreeDefaultTabsLaunch,
@@ -40,6 +41,8 @@ export type UiActivateWorktreePayload = {
   defaultTabs?: WorktreeDefaultTabsLaunch
   /** Present only for native-notification navigation; null means project-only fallback. */
   notificationPaneKey?: string | null
+  /** Captured native-notification owner; absent for legacy and ordinary CLI intents. */
+  executionHostId?: ExecutionHostId
 }
 
 export type UiCommandEventApi = {

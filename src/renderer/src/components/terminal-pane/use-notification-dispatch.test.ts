@@ -6,6 +6,7 @@ import {
 } from '../../../../shared/agent-status-types'
 import type { TerminalLayoutSnapshot } from '../../../../shared/terminal-tab-types'
 import { buildAgentNotificationId } from '../../../../shared/agent-notification-id'
+import { toRemoteRuntimePtyId } from '../../../../shared/remote-runtime-pty-id'
 
 type MockState = {
   activeWorktreeId: string | null
@@ -25,6 +26,7 @@ type MockState = {
       displayName?: string
       branch?: string
       workspaceStatus?: string
+      hostId?: string
     }[]
   >
   repos: { id: string; displayName?: string; connectionId?: string | null }[]
@@ -188,6 +190,67 @@ describe('dispatchTerminalNotification', () => {
     expect(mockState.markWorktreeUnread).toHaveBeenCalledWith('wt-primary')
     expect(mockState.markTerminalTabUnread).toHaveBeenCalledWith('tab-1')
     expect(mockState.markTerminalPaneUnread).toHaveBeenCalledWith(paneKey)
+    expect(getLastNotificationDispatchArg()).toEqual(
+      expect.objectContaining({ executionHostId: 'local' })
+    )
+  })
+
+  it('captures the exact pane execution host for native notification routing', () => {
+    const runtimePtyId = toRemoteRuntimePtyId('pty-1', 'runtime-a')
+    mockState.tabsByWorktree['wt-primary'][0].ptyId = runtimePtyId
+    mockState.ptyIdsByTabId['tab-1'] = [runtimePtyId]
+    const layout = mockState.terminalLayoutsByTabId['tab-1']
+    if (!layout?.ptyIdsByLeafId) {
+      throw new Error('Expected pane PTY layout')
+    }
+    layout.ptyIdsByLeafId[liveLeafId] = runtimePtyId
+
+    dispatchTerminalNotification('wt-primary', {
+      source: 'agent-task-complete',
+      terminalTitle: 'codex',
+      paneKey
+    })
+
+    expect(window.api.notifications.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ executionHostId: 'runtime:runtime-a' })
+    )
+  })
+
+  it('keeps a hostless app pane local when worktree owners collide', () => {
+    mockState.worktreesByRepo.repo1.push({
+      id: 'wt-primary',
+      repoId: 'repo1',
+      hostId: 'ssh:other-host'
+    })
+
+    dispatchTerminalNotification('wt-primary', {
+      source: 'agent-task-complete',
+      terminalTitle: 'codex',
+      paneKey
+    })
+
+    expect(getLastNotificationDispatchArg()).toEqual(
+      expect.objectContaining({ executionHostId: 'local' })
+    )
+  })
+
+  it('does not fall back to the worktree owner for a foreign pane PTY', () => {
+    const foreignPtyId = 'remote:unscoped-pty'
+    mockState.tabsByWorktree['wt-primary'][0].ptyId = foreignPtyId
+    mockState.ptyIdsByTabId['tab-1'] = [foreignPtyId]
+    const layout = mockState.terminalLayoutsByTabId['tab-1']
+    if (!layout?.ptyIdsByLeafId) {
+      throw new Error('Expected pane PTY layout')
+    }
+    layout.ptyIdsByLeafId[liveLeafId] = foreignPtyId
+
+    dispatchTerminalNotification('wt-primary', {
+      source: 'agent-task-complete',
+      terminalTitle: 'codex',
+      paneKey
+    })
+
+    expect(getLastNotificationDispatchArg()).not.toHaveProperty('executionHostId')
   })
 
   it('builds the notification id from a completion snapshot, not the pinned working row', () => {

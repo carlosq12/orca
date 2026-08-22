@@ -29,7 +29,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
       callOrder.push('focus pane')
     })
     const settings = { activeRuntimeEnvironmentId: null as string | null, terminalFontSize: 13 }
-    const nativeChatTab = { id: 'tab-native', ptyId: 'pty-native', viewMode: 'native-chat' }
+    const nativeChatTab = { id: 'tab-native', ptyId: 'pty-native', viewMode: 'chat' }
     let tabsByWorktree: Record<string, (typeof nativeChatTab)[]> = {
       'wt-existing': [nativeChatTab]
     }
@@ -46,6 +46,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
             worktreeId: string
             setup?: { runnerScriptPath: string; envVars: Record<string, string> }
             notificationPaneKey?: string | null
+            executionHostId?: 'local' | `ssh:${string}` | `runtime:${string}`
           }) => void)
         | null
     } = { current: null }
@@ -331,7 +332,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
         scrollToBottomIfOutputSinceLastView: true
       }
     )
-    expect(nativeChatTab.viewMode).toBe('native-chat')
+    expect(nativeChatTab.viewMode).toBe('chat')
 
     activateAndRevealWorktree.mockClear()
     activateTabAndFocusPane.mockClear()
@@ -442,10 +443,74 @@ describe('useIpcEvents CLI-created worktree activation', () => {
       notificationPaneKey: null
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).not.toHaveBeenCalled()
+
+    activateAndRevealWorktree.mockClear()
+    fetchWorktrees.mockClear()
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: null,
+      executionHostId: 'ssh:notification-origin'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchWorktrees).toHaveBeenCalledWith('repo-1', {
+      executionHostId: 'ssh:notification-origin'
+    })
     expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'ssh:notification-origin',
       notifyHostRuntime: false,
       providesInitialSurface: true
     })
+
+    activateAndRevealWorkspace.mockClear()
+    activateWorktreeListenerRef.current({
+      worktreeId: 'folder:folder-1',
+      notificationPaneKey: null,
+      executionHostId: 'ssh:folder-origin'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorkspace).toHaveBeenLastCalledWith('folder:folder-1', {
+      executionHostId: 'ssh:folder-origin',
+      providesInitialSurface: true
+    })
+
+    const oldFetch = Promise.withResolvers<void>()
+    const newFetch = Promise.withResolvers<void>()
+    tabsByWorktree = { 'wt-new-intent': [nativeChatTab] }
+    fetchWorktrees.mockImplementation((repoId: string) =>
+      repoId === 'repo-old' ? oldFetch.promise : newFetch.promise
+    )
+    activateAndRevealWorktree.mockClear()
+    activateTabAndFocusPane.mockClear()
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-old',
+      worktreeId: 'wt-old-intent',
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
+    })
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-new',
+      worktreeId: 'wt-new-intent',
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
+    })
+    newFetch.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    oldFetch.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).toHaveBeenCalledTimes(1)
+    expect(activateAndRevealWorktree).toHaveBeenCalledWith('wt-new-intent', {
+      executionHostId: 'local',
+      notifyHostRuntime: false,
+      providesInitialSurface: true
+    })
+    expect(activateTabAndFocusPane).toHaveBeenCalledTimes(1)
+    expect(activateTabAndFocusPane).toHaveBeenCalledWith(
+      'tab-native',
+      '123e4567-e89b-42d3-a456-426614174000',
+      expect.anything()
+    )
   })
 
   it('routes local and runtime worktree events to their owning hosts', async () => {

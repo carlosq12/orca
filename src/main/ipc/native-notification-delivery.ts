@@ -90,7 +90,8 @@ export function deliverNativeNotification(
       win.webContents.send('ui:activateWorktree', {
         ...(repoId ? { repoId } : {}),
         worktreeId: args.worktreeId,
-        notificationPaneKey: args.paneKey ?? null
+        notificationPaneKey: args.paneKey ?? null,
+        ...(args.executionHostId ? { executionHostId: args.executionHostId } : {})
       })
     }
     notification.on('click', clickHandler)

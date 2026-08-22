@@ -77,7 +77,15 @@ describe('registerNotificationHandlers', () => {
     const paneKey = 'tab-1:11111111-1111-4111-8111-111111111111'
     const handler = getDispatchHandler()
     expect(
-      await handler({}, { source: 'agent-task-complete', worktreeId: 'repo::wt1', paneKey })
+      await handler(
+        {},
+        {
+          source: 'agent-task-complete',
+          worktreeId: 'repo::wt1',
+          paneKey,
+          executionHostId: 'ssh:build-box'
+        }
+      )
     ).toEqual({ delivered: true })
     expect(vi.getTimerCount()).toBe(1)
 
@@ -94,7 +102,8 @@ describe('registerNotificationHandlers', () => {
     expect(webContentsSend).toHaveBeenCalledWith('ui:activateWorktree', {
       repoId: 'repo',
       worktreeId: 'repo::wt1',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'ssh:build-box'
     })
     expect(webContentsSend).not.toHaveBeenCalledWith('ui:focusTerminal', expect.anything())
   })
@@ -124,14 +133,23 @@ describe('registerNotificationHandlers', () => {
     const paneKey = 'tab-1:11111111-1111-4111-8111-111111111111'
     const handler = getDispatchHandler()
     expect(
-      await handler({}, { source: 'agent-task-complete', worktreeId: 'folder:folder-1', paneKey })
+      await handler(
+        {},
+        {
+          source: 'agent-task-complete',
+          worktreeId: 'folder:folder-1',
+          paneKey,
+          executionHostId: 'runtime:folder-host'
+        }
+      )
     ).toEqual({ delivered: true })
 
     getNotificationEventHandler('click')()
 
     expect(webContentsSend).toHaveBeenCalledWith('ui:activateWorktree', {
       worktreeId: 'folder:folder-1',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'runtime:folder-host'
     })
     expect(webContentsSend).not.toHaveBeenCalledWith('ui:focusTerminal', expect.anything())
     expect(webContentsSend).toHaveBeenCalledTimes(1)
