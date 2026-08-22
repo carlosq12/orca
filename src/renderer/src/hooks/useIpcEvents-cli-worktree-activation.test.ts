@@ -349,6 +349,22 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     expect(activateTabAndFocusPane).not.toHaveBeenCalled()
 
     activateAndRevealWorktree.mockClear()
+    tabsByWorktree = { 'wt-existing': [] }
+    terminalLayoutsByTabId = {}
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: paneKey
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
+    expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      notifyHostRuntime: false,
+      providesInitialSurface: true
+    })
+    expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
+    activateAndRevealWorktree.mockClear()
     tabsByWorktree = { 'wt-existing': [nativeChatTab] }
     terminalLayoutsByTabId = {
       'tab-native': {
