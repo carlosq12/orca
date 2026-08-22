@@ -129,7 +129,11 @@ function appState(overrides: Record<string, unknown> = {}): AppState {
 function createHarness(
   state: AppState,
   get: (args: { targetId: string }) => Promise<RemoteWorkspaceSnapshot | null>,
-  patchResult: RemoteWorkspacePatchResult = { ok: true, snapshot: snapshot(1) }
+  patchResult: RemoteWorkspacePatchResult = { ok: true, snapshot: snapshot(1) },
+  reconcileSnapshot?: (args: {
+    targetId: string
+    snapshot: RemoteWorkspaceSnapshot
+  }) => Promise<RemoteWorkspaceSnapshot | null>
 ) {
   const setForConnectedTargets = vi.fn(async () => [
     {
@@ -169,7 +173,11 @@ function createHarness(
   const finalizeHydratedTerminals = vi.fn(() => 1)
   const sync = createRemoteWorkspaceTargetSync({
     store: { getState: () => state },
-    remoteWorkspace: { get, setForConnectedTargets },
+    remoteWorkspace: {
+      get,
+      setForConnectedTargets,
+      ...(reconcileSnapshot ? { reconcileSnapshot } : {})
+    },
     getCurrentAuthority: () => (current ? owner : null),
     isPreparationTokenCurrent: () => current,
     capturePreparationInput,
@@ -262,6 +270,172 @@ describe('createRemoteWorkspaceTargetSync', () => {
       phase: 'pulling',
       direction: 'pull'
     })
+  })
+
+  it('keeps a terminal tab created after the snapshot request starts', async () => {
+    const hydrateTabsSession = vi.fn()
+    const state = appState({ hydrateTabsSession })
+    const pendingGet = deferred<RemoteWorkspaceSnapshot | null>()
+    const harness = createHarness(state, () => pendingGet.promise)
+
+    const pending = harness.sync.syncAfterConnect(token())
+    await flush()
+    state.tabsByWorktree = {
+      'repo-a::/remote/work': [
+        {
+          id: 'fresh-tab',
+          worktreeId: 'repo-a::/remote/work',
+          ptyId: 'ssh:target-a@@pty-fresh',
+          generation: 1,
+          title: 'Fresh terminal',
+          customTitle: null,
+          color: null,
+          sortOrder: 0,
+          createdAt: 1
+        }
+      ]
+    }
+    state.ptyIdsByTabId = { 'fresh-tab': ['ssh:target-a@@pty-fresh'] }
+    state.terminalLayoutsByTabId = {
+      'fresh-tab': {
+        root: { type: 'leaf', leafId: 'leaf-fresh' },
+        activeLeafId: 'leaf-fresh',
+        expandedLeafId: null
+      }
+    }
+    pendingGet.resolve(
+      snapshot(4, {
+        '/remote/work': [
+          {
+            id: 'remote-tab',
+            worktreePath: '/remote/work',
+            ptyId: 'ssh:target-a@@pty-remote',
+            generation: 1
+          } as RemoteWorkspaceSnapshot['session']['tabsByWorktreePath'][string][number]
+        ]
+      })
+    )
+    await pending
+
+    const merged = hydrateTabsSession.mock.calls[0][0]
+    expect(
+      merged.tabsByWorktree['repo-a::/remote/work'].map((tab: { id: string }) => tab.id)
+    ).toEqual(['remote-tab', 'fresh-tab'])
+    expect(merged.terminalLayoutsByTabId['fresh-tab']).toEqual({
+      root: { type: 'leaf', leafId: 'leaf-fresh' },
+      activeLeafId: 'leaf-fresh',
+      expandedLeafId: null
+    })
+  })
+
+  it('keeps a terminal tab closed after the snapshot request starts absent', async () => {
+    const hydrateTabsSession = vi.fn()
+    const staleTab = {
+      id: 'closed-locally',
+      worktreeId: 'repo-a::/remote/work',
+      ptyId: 'ssh:target-a@@pty-stale',
+      generation: 1,
+      title: 'Closed locally',
+      customTitle: null,
+      color: null,
+      sortOrder: 0,
+      createdAt: 1
+    }
+    const state = appState({
+      tabsByWorktree: { 'repo-a::/remote/work': [staleTab] },
+      hydrateTabsSession
+    })
+    const pendingGet = deferred<RemoteWorkspaceSnapshot | null>()
+    const harness = createHarness(state, () => pendingGet.promise)
+
+    const pending = harness.sync.syncAfterConnect(token())
+    await flush()
+    state.tabsByWorktree = { 'repo-a::/remote/work': [] }
+    pendingGet.resolve(
+      snapshot(4, {
+        '/remote/work': [{ ...staleTab, worktreePath: '/remote/work' }]
+      })
+    )
+    await pending
+
+    expect(hydrateTabsSession.mock.calls[0][0].tabsByWorktree['repo-a::/remote/work']).toEqual([])
+  })
+
+  // The merge treats the host as authoritative only for tabs it has been told
+  // about, so a live pre-request tab the snapshot omits survives alongside the
+  // snapshot's own tabs; the intent ledger handles deliberate closes instead.
+  it('keeps a live pre-request tab that a newer snapshot omits', async () => {
+    const hydrateTabsSession = vi.fn()
+    const state = appState({
+      tabsByWorktree: {
+        'repo-a::/remote/work': [
+          {
+            id: 'deleted-remotely',
+            worktreeId: 'repo-a::/remote/work',
+            ptyId: 'ssh:target-a@@pty-old',
+            generation: 1
+          }
+        ]
+      },
+      ptyIdsByTabId: { 'deleted-remotely': ['ssh:target-a@@pty-old'] },
+      hydrateTabsSession
+    })
+    const harness = createHarness(state, async () => null)
+
+    await harness.sync.applyUnsolicitedSnapshot(
+      'target-a',
+      snapshot(5, {
+        '/remote/work': [
+          {
+            id: 'remote-tab',
+            worktreePath: '/remote/work',
+            ptyId: 'ssh:target-a@@pty-remote',
+            generation: 1
+          } as RemoteWorkspaceSnapshot['session']['tabsByWorktreePath'][string][number]
+        ]
+      })
+    )
+
+    const merged = hydrateTabsSession.mock.calls[0][0]
+    expect(
+      merged.tabsByWorktree['repo-a::/remote/work'].map((tab: { id: string }) => tab.id)
+    ).toEqual(['remote-tab', 'deleted-remotely'])
+  })
+
+  it('reconciles an unsolicited snapshot with main-process intent before delivery apply', async () => {
+    const hydrateTabsSession = vi.fn()
+    const state = appState({ hydrateTabsSession })
+    const raw = snapshot(5)
+    const protectedSnapshot = snapshot(5, {
+      '/remote/work': [
+        {
+          id: 'pre-delivery-created',
+          worktreePath: '/remote/work',
+          ptyId: 'ssh:target-a@@pty-created',
+          title: 'Created',
+          customTitle: null,
+          color: null,
+          sortOrder: 0,
+          createdAt: 1
+        }
+      ]
+    })
+    const reconcileSnapshot = vi.fn(async () => protectedSnapshot)
+    const harness = createHarness(
+      state,
+      async () => null,
+      { ok: true, snapshot: snapshot(1) },
+      reconcileSnapshot
+    )
+
+    await harness.sync.applyUnsolicitedSnapshot('target-a', raw)
+
+    expect(reconcileSnapshot).toHaveBeenCalledWith({ targetId: 'target-a', snapshot: raw })
+    expect(
+      hydrateTabsSession.mock.calls[0][0].tabsByWorktree['repo-a::/remote/work'].map(
+        (entry: { id: string }) => entry.id
+      )
+    ).toEqual(['pre-delivery-created'])
   })
 
   it('prepares an unsolicited snapshot once and preserves newer local terminal fields', async () => {

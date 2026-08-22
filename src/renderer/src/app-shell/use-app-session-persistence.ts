@@ -1,7 +1,10 @@
 import { useEffect } from 'react'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '../store'
-import { isRemoteWorkspaceSnapshotApplyInProgress } from '../hooks/useIpcEvents'
+import {
+  isRemoteWorkspaceSnapshotApplyInProgress,
+  subscribeRemoteWorkspaceSnapshotApplyIdle
+} from '../hooks/useIpcEvents'
 import { createSessionWriteSubscriber } from '../lib/session-write-subscriber'
 import { buildActiveViewUnloadPatch } from '../lib/active-view-persist'
 import {
@@ -74,8 +77,9 @@ export function useAppSessionPersistence(): void {
 
   // Why: session persistence only writes to disk; a Zustand subscribe() outside React drops ~15 render-cycle subscriptions and their re-renders on every tab/file/browser change.
   useEffect(() => {
-    return createSessionWriteSubscriber({
+    const unsubscribeWrites = createSessionWriteSubscriber({
       store: useAppStore,
+      subscribeSchedulePersistReady: subscribeRemoteWorkspaceSnapshotApplyIdle,
       shouldSchedulePersist: () => !isRemoteWorkspaceSnapshotApplyInProgress(),
       persist: ({ patch }) => {
         const state = useAppStore.getState()
@@ -105,6 +109,9 @@ export function useAppSessionPersistence(): void {
         }
       }
     })
+    return () => {
+      unsubscribeWrites()
+    }
   }, [])
 
   // On shutdown, capture terminal scrollback buffers and flush all durable

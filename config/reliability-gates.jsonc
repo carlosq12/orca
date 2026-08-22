@@ -2126,7 +2126,7 @@
           "platform": "macos",
           "command": "pnpm exec vitest run --config config/vitest.config.ts src/renderer/src/lib/serve-desktop-promotion-session-continuity.test.ts",
           "result": "passed",
-          "durationSeconds": 2,
+          "durationSeconds": 4,
           "summary": "Six tests passed joining the serve lock owner, the activation gate, and the promoted renderer's resume accounting. Red evidence: reverting the hidden-pane ownership predicate launched two duplicate codex resume tabs; additionally zeroing the live-PTY check made both hydration passes red; removing the duplicate-serve argv guard opened a window for `--serve`; always marking the gate ready removed the fail-closed diagnostic; refusing to open a window dropped both promotion assertions."
         },
         {
@@ -3431,6 +3431,214 @@
         "SSH and remote providers are intentionally unknown-liveness paths and need separate provider-contract gates."
       ],
       "demotionRule": "Demote or quarantine if the gate flakes once without a product bug or harness bug filed to the owner."
+    },
+    {
+      "id": "direct-ssh.remote-workspace-snapshot-ordering",
+      "title": "Direct SSH snapshots reconcile unacknowledged terminal-tab mutations",
+      "maturity": "experimental",
+      "protection": "partial",
+      "owner": "desktop-ssh",
+      "layer": "main-process-remote-workspace-patch-owner",
+      "surfaces": [
+        "direct SSH reconnect",
+        "remote workspace snapshots",
+        "terminal tab and PTY identity",
+        "session write suppression"
+      ],
+      "platforms": ["macos", "linux", "windows"],
+      "providers": ["ssh"],
+      "coveredPlatforms": ["macos"],
+      "coveredProviders": ["ssh"],
+      "coverageNotes": "Deterministic main/renderer tests cover enqueue-time causal patch acknowledgement, target lifecycle and exact Electron sender/process authority, monotonic renderer takeover, initial hydration, workspace/tab/process identity reuse, target-scoped connectedness and split-PTY identity transitions, connected-target admission preference, target-local overflow and cleanup, secondary-overflow all-target cleanup, combined observed-and-historical payload retention, pre-delivery creation/deletion, request fencing, authoritative deletion, bounded writes, duplicate repair, and hot-title target-scan isolation. Sequential layouts grow proportionally below the 2 MiB retained-intent budget, while cross-target live and historical payloads share a 16 MiB ceiling; overflow fails closed only for the incoming target and scoped cleanup permits readmission. A pre-forget queued acknowledgement cannot clear a post-readmission intent whose sequence was reused. The production observer indexes SSH worktree ownership once per configuration state and publishes 1,000 initial targets within a 750 ms unit budget. A real renderer/preload/main IPC run sends 1,000 target observations and proves target 65 plus an unrelated target reconcile without cross-target poisoning. Prior visible and headless macOS Electron runs reached a throwaway Linux Docker OpenSSH target and real Git repository without ssh localhost; both preserved the exact new tab and PTY through a held stale snapshot, proved terminal input on the target, and exited with scoped cleanup. Physical Linux/Windows clients and paired-Orca-server topology remain unrun.",
+      "motivatingLinks": ["https://github.com/stablyai/orca/pull/13013"],
+      "invariant": "A direct SSH snapshot may change acknowledged terminal-tab presence, but it cannot erase an unacknowledged target-local creation or resurrect an unacknowledged target-local deletion. An acknowledgement may clear only the exact target lifecycle, observation sequence, and Electron sender/process authority captured when that exact session was enqueued, and combined observed plus historical payloads must remain globally byte-bounded. Every process-identity input must trigger only its owning target, while SSH connectedness and configuration observation must not rebuild global worktree ownership per target. A relevant session write suppressed by snapshot application must persist after the trailing idle window or at one fixed 60-second ceiling that later mutations cannot postpone.",
+      "oracle": "After 64 authoritative target baselines, admit target 65, close one of its tabs, and require a stale snapshot not to resurrect it; acknowledge the deletion through the captured patch, create a local tab, then require an unsolicited snapshot that omits it to preserve it. Saturate all 64 retained targets with pending mutations and require an untracked target-local mutation to block snapshot application until its own successful patch acknowledgement. Queue an older session behind a held write, observe a newer target-65 mutation, queue its exact session, and require the older acknowledgement to leave reconciliation blocked until the newer write returns. Connect and disconnect one target among 1,000 configured targets, require only that target to publish, then change only its split-pane, tab-binding, and relay-binding PTY identity inputs and require the same isolation. Prove disconnected-first eviction, connected admission, and explicit cleanup. Submit 1 MiB and multibyte-overflow target IDs and require no retained state, accept the documented 512-byte boundary, fail closed above the 2 MiB per-target tab/layout budget and 16 MiB combined live-plus-historical budget, preserve earlier target reconciliation, recover after scoped cleanup, and clear secondary overflow only on authoritative all-target cleanup. Also hold a real remoteWorkspace:get, create a terminal through the visible UI, require its exact tab and PTY identity in the next remote snapshot, and write a proof file through that PTY on a real SSH target.",
+      "commands": [
+        "pnpm exec vitest run --config config/vitest.config.ts src/main/ipc/remote-workspace-tab-intent-retention.test.ts src/main/ipc/remote-workspace-tab-intent-store.test.ts src/main/ipc/remote-workspace-tab-observation-owner.test.ts src/renderer/src/hooks/direct-ssh-tab-intent-observer.test.ts src/renderer/src/lib/direct-ssh-target-scope.test.ts src/renderer/src/hooks/remote-workspace-bidirectional-race-oracle.test.ts src/renderer/src/hooks/remote-workspace-snapshot-apply.test.ts src/renderer/src/hooks/remote-workspace-snapshot-duplicate-tab-repair.test.ts src/renderer/src/hooks/remote-workspace-target-sync.test.ts src/renderer/src/lib/session-write-subscriber.test.ts src/main/ipc/remote-workspace.test.ts src/main/ipc/remote-workspace-patch-queue.test.ts src/relay/workspace-session-handler.test.ts --reporter=dot",
+        "for run in {1..100}; do pnpm exec vitest run --config config/vitest.config.ts src/main/ipc/remote-workspace-tab-intent-retention.test.ts src/main/ipc/remote-workspace-tab-intent-store.test.ts src/main/ipc/remote-workspace-tab-observation-owner.test.ts src/renderer/src/hooks/direct-ssh-tab-intent-observer.test.ts src/renderer/src/hooks/remote-workspace-bidirectional-race-oracle.test.ts --reporter=dot; done",
+        "VITE_EXPOSE_STORE=true pnpm exec electron-vite build --mode e2e",
+        "SKIP_BUILD=1 pnpm exec playwright test tests/e2e/remote-workspace-tab-observation-scale.spec.ts --config tests/playwright.config.ts --project electron-headless --workers=1",
+        "ORCA_E2E_SSH_DOCKER=1 SKIP_BUILD=1 pnpm exec playwright test tests/e2e/ssh-remote-workspace-snapshot-race.spec.ts --config tests/playwright.config.ts --project electron-headful --workers=1",
+        "ORCA_E2E_SSH_DOCKER=1 SKIP_BUILD=1 pnpm exec playwright test tests/e2e/ssh-remote-workspace-snapshot-race.spec.ts --config tests/playwright.config.ts --project electron-headless --workers=1"
+      ],
+      "testFiles": [
+        "src/main/ipc/remote-workspace-tab-intent-retention.test.ts",
+        "src/main/ipc/remote-workspace-tab-intent-store.test.ts",
+        "src/main/ipc/remote-workspace-tab-observation-owner.test.ts",
+        "src/renderer/src/hooks/direct-ssh-tab-intent-observer.test.ts",
+        "src/renderer/src/lib/direct-ssh-target-scope.test.ts",
+        "src/renderer/src/hooks/remote-workspace-bidirectional-race-oracle.test.ts",
+        "src/renderer/src/hooks/remote-workspace-snapshot-apply.test.ts",
+        "src/renderer/src/hooks/remote-workspace-snapshot-duplicate-tab-repair.test.ts",
+        "src/renderer/src/hooks/remote-workspace-target-sync.test.ts",
+        "src/renderer/src/lib/session-write-subscriber.test.ts",
+        "src/main/ipc/remote-workspace.test.ts",
+        "src/main/ipc/remote-workspace-patch-queue.test.ts",
+        "src/relay/workspace-session-handler.test.ts",
+        "tests/e2e/remote-workspace-tab-observation-scale.spec.ts",
+        "tests/e2e/ssh-remote-workspace-snapshot-race.spec.ts"
+      ],
+      "assertionRefs": [
+        {
+          "file": "src/main/ipc/remote-workspace-tab-intent-retention.test.ts",
+          "assertions": [
+            "sequential historical layouts grow proportionally below the 2 MiB target budget",
+            "live worktrees plus historical intents share a 16 MiB cross-target ceiling, preserve earlier reconciliation, fail closed only for overflowing targets, and recover after scoped cleanup"
+          ]
+        },
+        {
+          "file": "src/main/ipc/remote-workspace-tab-intent-store.test.ts",
+          "assertions": [
+            "unacknowledged intent survives renderer restart and only a causally captured successful patch acknowledges it",
+            "worktree, tab, PTY, and process-incarnation reuse cannot acknowledge an older intent",
+            "target 65 preserves deletion and creation intent after 64 baselines, prefers an idle disconnected eviction, and fails closed with target-local recovery when all retained targets are pending",
+            "an older untracked patch acknowledgement cannot clear a newer same-target sequence or renderer-generation fence",
+            "a queued pre-forget acknowledgement cannot clear a post-readmission intent after tracked sequence reuse",
+            "connection-only observations update disconnected-first eviction and explicit cleanup state",
+            "secondary overflow recovers on authoritative all-target cleanup",
+            "1 MiB and multibyte-overflow target IDs are rejected before retention while the 512-byte boundary remains valid",
+            "tab and layout retention fails closed above 2 MiB per target and recovers through a bounded authoritative observation"
+          ]
+        },
+        {
+          "file": "src/main/ipc/remote-workspace-tab-observation-owner.test.ts",
+          "assertions": [
+            "generation leases bind to the actual Electron sender and process incarnation",
+            "old processes, foreign senders, and destroyed renderer leases cannot publish observations"
+          ]
+        },
+        {
+          "file": "src/renderer/src/hooks/direct-ssh-tab-intent-observer.test.ts",
+          "assertions": [
+            "only the target owning a changed worktree is scanned and live title churn emits no observation",
+            "split-pane, tab-binding, and relay-binding PTY-only changes publish only the owning target with a new process identity",
+            "1,000 initial target observations use one global worktree-owner index and complete within 750 ms",
+            "connect and disconnect transitions publish only the changed target and participate in observation deduplication",
+            "removing the final configured target emits authoritative all-target cleanup",
+            "snapshot hydration establishes an authoritative baseline without creating local intent",
+            "immutable worktree identity replacement is reported even when raw path and tab ids are reused"
+          ]
+        },
+        {
+          "file": "src/main/ipc/remote-workspace-patch-queue.test.ts",
+          "assertions": [
+            "an older waiting session captures its intent fence at enqueue and cannot acknowledge a newer saturated target-65 mutation",
+            "same-target writes remain serialized while independent targets patch concurrently"
+          ]
+        },
+        {
+          "file": "src/renderer/src/hooks/remote-workspace-snapshot-apply.test.ts",
+          "assertions": [
+            "a tab created after the snapshot request boundary survives apply with its layout and PTY id",
+            "a newer authoritative snapshot may delete a pre-request tab even while its PTY is attached"
+          ]
+        },
+        {
+          "file": "src/renderer/src/hooks/remote-workspace-bidirectional-race-oracle.test.ts",
+          "assertions": [
+            "a stale requested snapshot cannot resurrect a tab closed after request start",
+            "an unsolicited snapshot cannot erase an unacknowledged local tab created before delivery"
+          ]
+        },
+        {
+          "file": "src/renderer/src/lib/session-write-subscriber.test.ts",
+          "assertions": [
+            "a pending relevant patch persists after snapshot suppression becomes idle",
+            "continuous relevant changes cannot postpone the fixed 60-second ceiling",
+            "suppression uses one deadline timer without predicate polling and cleanup removes its listener"
+          ]
+        },
+        {
+          "file": "tests/e2e/remote-workspace-tab-observation-scale.spec.ts",
+          "assertions": [
+            "1,000 observations traverse the real renderer/preload/main IPC owner",
+            "target 65 remains protected while later authoritative baselines churn and an unrelated target reconciles independently"
+          ]
+        },
+        {
+          "file": "tests/e2e/ssh-remote-workspace-snapshot-race.spec.ts",
+          "assertions": [
+            "headed and headless Electron preserve the exact post-request tab and PTY through a held stale direct SSH snapshot",
+            "the preserved terminal accepts input and writes the expected proof file on the throwaway SSH target"
+          ]
+        }
+      ],
+      "evidenceRuns": [
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "pnpm exec vitest run --config config/vitest.config.ts src/main/ipc/remote-workspace-tab-intent-retention.test.ts src/main/ipc/remote-workspace-tab-intent-store.test.ts src/main/ipc/remote-workspace-tab-observation-owner.test.ts src/renderer/src/hooks/direct-ssh-tab-intent-observer.test.ts src/renderer/src/lib/direct-ssh-target-scope.test.ts src/renderer/src/hooks/remote-workspace-bidirectional-race-oracle.test.ts src/renderer/src/hooks/remote-workspace-snapshot-apply.test.ts src/renderer/src/hooks/remote-workspace-snapshot-duplicate-tab-repair.test.ts src/renderer/src/hooks/remote-workspace-target-sync.test.ts src/renderer/src/lib/session-write-subscriber.test.ts src/main/ipc/remote-workspace.test.ts src/main/ipc/remote-workspace-patch-queue.test.ts src/relay/workspace-session-handler.test.ts --reporter=dot",
+          "result": "passed",
+          "durationSeconds": 3,
+          "summary": "Thirteen focused files passed 118 hydration, lifecycle-fenced acknowledgement, Electron-owner, combined retained-byte, process-input, once-indexed 1,000-target observer, admission, race-oracle, snapshot, persistence, patch-queue, and relay-handler tests."
+        },
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "for run in {1..100}; do pnpm exec vitest run --config config/vitest.config.ts src/main/ipc/remote-workspace-tab-intent-retention.test.ts src/main/ipc/remote-workspace-tab-intent-store.test.ts src/main/ipc/remote-workspace-tab-observation-owner.test.ts src/renderer/src/hooks/direct-ssh-tab-intent-observer.test.ts src/renderer/src/hooks/remote-workspace-bidirectional-race-oracle.test.ts --reporter=dot; done",
+          "result": "passed",
+          "durationSeconds": 236,
+          "summary": "All 100 consecutive production-owner and byte-identical race-oracle iterations passed, including lifecycle-fenced acknowledgement, combined proportional payload bounds, target-65 admission, process-input observation, renderer ownership, and 1,000-target observer latency."
+        },
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "SKIP_BUILD=1 pnpm exec playwright test tests/e2e/remote-workspace-tab-observation-scale.spec.ts --config tests/playwright.config.ts --project electron-headless --workers=1",
+          "result": "passed",
+          "durationSeconds": 3,
+          "summary": "A real renderer/preload/main Electron route processed 1,000 target observations, preserved target 65 through later baseline churn, and kept an unrelated target isolated."
+        },
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "ORCA_E2E_SSH_DOCKER=1 SKIP_BUILD=1 pnpm exec playwright test tests/e2e/ssh-remote-workspace-snapshot-race.spec.ts --config tests/playwright.config.ts --project electron-headful --workers=1",
+          "result": "passed",
+          "durationSeconds": 12,
+          "summary": "A visible Electron client held a real direct SSH snapshot, retained the new tab and PTY, wrote the Linux-target proof marker, disconnected, removed Docker state, and exited cleanly."
+        },
+        {
+          "date": "2026-08-10",
+          "runner": "local",
+          "platform": "macos",
+          "command": "ORCA_E2E_SSH_DOCKER=1 SKIP_BUILD=1 pnpm exec playwright test tests/e2e/ssh-remote-workspace-snapshot-race.spec.ts --config tests/playwright.config.ts --project electron-headless --workers=1",
+          "result": "passed",
+          "durationSeconds": 11,
+          "summary": "The identical real-SSH ordering and terminal-input oracle passed in headless Electron, then disconnected and exited with no lingering Docker target."
+        }
+      ],
+      "runtimeBudget": {
+        "p95Seconds": 300,
+        "scope": "focused renderer/main/relay tests plus one Docker-backed Electron SSH journey"
+      },
+      "flakeHistory": {
+        "status": "unknown",
+        "evidence": "The deterministic production-owner/oracle set passed 100/100 consecutive local iterations and one headed/headless real-SSH run; CI soak history has not started."
+      },
+      "redGreenEvidence": {
+        "status": "complete",
+        "evidence": "The original byte-identical oracle blob 2a9c2c077e9718cadec4058eedbb05fb93fd4e33 fails 0/2 on base bbcf89e221ad5e759b1933bbd4b04b07f770f379, published 587ea496d48b60f9c9473f47092f1246e66687eb, and disabled historical control a1e5811985d1cca20d096e1a59445a6dbba001ac, while historical admission control ee15d7c165b39c30f22e2174cd45cf75275e50a6 passes 2/2. The target-65 store oracle fails 3/12 on candidate d5d8e63c295723d38eba4cb4a336888e6e1a96bd and passes 12/12 on 68a06df85c98638439ca1ed5139636ae289fcd76. The byte-identical causal untracked-ack and oversized-target regressions fail 0/2 on 68a06df85c98638439ca1ed5139636ae289fcd76 and pass 2/2 on rejected final 873973722b188b148bc0c7bf6e7d99a2a7f2db63. The inverse queue and connectedness regressions fail 0/3 on 873973722b188b148bc0c7bf6e7d99a2a7f2db63; the complete new focused set fails 6/31 on unpublished disabled control 52900bdadaa379568735e00ec7ff910b17a3215c and passes 31/31 with production restored."
+      },
+      "performanceBudget": {
+        "required": true,
+        "evidence": "Tab observation reuses cached exact-target scopes, skips unchanged tab/scope references, and publishes connectedness changes only for transitioned targets. Main retains at most 64 full targets with at most 2 MiB of serialized worktree/tab/layout evidence, 2,048 coalesced intents, 2,048 worktrees, and 4,096 tabs per target: at most 128 MiB of serialized observation evidence before fixed map/object overhead. It additionally retains 64 target IDs of at most 512 UTF-8 bytes with fixed-size authority/sequence fences and one global fail-closed authority fence for secondary overflow; removal of the complete configured target set clears that fence without weakening partial cleanup. Admission evicts only intent-free baselines, prefers disconnected baselines for a connected target, and never scans providers. A real 1,000-target IPC control passes with target 65 protected through later baseline churn. Suppression retains one listener and one deadline timer with no predicate polling."
+      },
+      "promotionCriteria": [
+        "Collect 100 consecutive focused CI passes or 14 days of soak history.",
+        "Run the headed journey on Linux and Windows clients, including system-SSH where available.",
+        "Keep the identical baseline, published, corrected, and disabled-control oracle artifacts with the review."
+      ],
+      "knownGaps": [
+        "No physical Linux or native Windows client journey was run; cross-platform relay artifacts only received build coverage.",
+        "Folder workspaces are outside the existing direct-SSH snapshot projection and remain unaffected rather than newly covered.",
+        "Paired remote-runtime snapshots use a separate path and were not changed or exercised by this gate.",
+        "Pending acknowledgement intent is retained only in the main-process session owner, not durably across a full app or host restart.",
+        "A held WSL session was not exercised."
+      ],
+      "demotionRule": "Demote or quarantine if an unacknowledged creation disappears, an unacknowledged deletion is resurrected, mutations cross targets, the write deadline slides, polling returns, or the real-SSH gate flakes without a product or harness bug."
     },
     {
       "id": "terminal-session.layout-pty-ownership",

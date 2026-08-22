@@ -192,8 +192,10 @@ import { createDirectSshReconnectProductTelemetryAdapter } from '@/lib/direct-ss
 import {
   createRemoteWorkspaceTargetSync,
   isDirectSshRemoteWorkspaceApplyInProgress,
+  subscribeDirectSshRemoteWorkspaceApplyIdle,
   type RemoteWorkspaceTargetSync
 } from './remote-workspace-target-sync'
+import { createDirectSshTabIntentObserver } from './direct-ssh-tab-intent-observer'
 import {
   registerDirectSshWakeRouting,
   routeDirectSshConnectedState,
@@ -474,6 +476,10 @@ export function isRemoteWorkspaceSnapshotApplyInProgress(): boolean {
   return isDirectSshRemoteWorkspaceApplyInProgress()
 }
 
+export function subscribeRemoteWorkspaceSnapshotApplyIdle(listener: () => void): () => void {
+  return subscribeDirectSshRemoteWorkspaceApplyIdle(listener)
+}
+
 type BrowserSessionTabTarget =
   | { kind: 'unified-browser'; unifiedTabId: string; workspaceId: string; groupId: string }
   | { kind: 'fallback-browser'; workspaceId: string }
@@ -654,6 +660,18 @@ function getWorktreeRuntimeEnvironmentId(worktreeId: string | null | undefined):
 export function useIpcEvents(): void {
   useEffect(() => {
     const unsubs: (() => void)[] = []
+    const remoteWorkspaceApi = window.api.remoteWorkspace
+    const tabIntentObserver =
+      remoteWorkspaceApi && 'startTabStateObservation' in remoteWorkspaceApi
+        ? createDirectSshTabIntentObserver(remoteWorkspaceApi)
+        : null
+    let unsubscribeTabIntentObserver = (): void => {}
+    if (tabIntentObserver) {
+      tabIntentObserver.observeState(useAppStore.getState())
+      unsubscribeTabIntentObserver = useAppStore.subscribe((state) =>
+        tabIntentObserver.observeState(state)
+      )
+    }
     const reconnectAuthorityByTarget = new Map<string, DirectSshAuthority>()
     const authorityReconciliationDeadlines = new Set<{
       timer: ReturnType<typeof setTimeout>
@@ -752,7 +770,6 @@ export function useIpcEvents(): void {
         remoteWorkspaceTargetSync?.syncAfterConnect(token),
       onTelemetry: createDirectSshReconnectProductTelemetryAdapter()
     })
-    const remoteWorkspaceApi = window.api.remoteWorkspace
     if (remoteWorkspaceApi) {
       remoteWorkspaceTargetSync = createRemoteWorkspaceTargetSync({
         store: useAppStore,
@@ -762,6 +779,7 @@ export function useIpcEvents(): void {
         capturePreparationInput: (authority, reason, snapshotRevision) =>
           hostHydration.capturePreparationInput(authority, reason, snapshotRevision),
         prepareOnly: reconnectCoordinator.prepareOnly,
+        ...(tabIntentObserver ? { tabIntentObserver } : {}),
         finalizeHydratedTerminals: (authority) =>
           directSshAuthoritiesEqual(reconnectAuthorityByTarget.get(authority.targetId), authority)
             ? reconnectCoordinator.finalizeHydratedTerminals(authority)
@@ -3978,6 +3996,8 @@ export function useIpcEvents(): void {
       liveAgentStatusBurstQueue.length = 0
       mobileStateHydrationDisposed = true
       pendingMobileStateEvents.length = 0
+      unsubscribeTabIntentObserver()
+      tabIntentObserver?.clear()
       unsubscribeRuntimeEnvironmentStore()
       unsubscribeAgentStatusStore()
       unsubs.forEach((fn) => fn())

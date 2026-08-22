@@ -15,6 +15,8 @@ import {
   normalizeSnapshot,
   remoteWorkspaceSessionMatchesSnapshot
 } from './remote-workspace-snapshot-normalization'
+import { remoteWorkspaceTabIntents } from './remote-workspace-tab-intent-store'
+import type { RemoteWorkspacePatchIntentCapture } from './remote-workspace-tab-intent-types'
 
 export async function getRemoteSnapshot(
   target: SshTarget
@@ -39,7 +41,8 @@ export async function getRemoteSnapshot(
 
 export async function patchRemoteWorkspaceSession(
   target: SshTarget,
-  session: RemoteWorkspaceSession
+  session: RemoteWorkspaceSession,
+  intentCapture: RemoteWorkspacePatchIntentCapture
 ): Promise<RemoteWorkspacePatchResult | null> {
   const mux = getActiveMultiplexer(target.id)
   if (!mux) {
@@ -48,7 +51,11 @@ export async function patchRemoteWorkspaceSession(
   const namespace = getRemoteWorkspaceNamespace(target)
   const current =
     getCachedRemoteWorkspaceSnapshot(target.id) ?? (await getRemoteSnapshot(target)) ?? undefined
-  if (current && remoteWorkspaceSessionMatchesSnapshot(current, session)) {
+  if (
+    current &&
+    !remoteWorkspaceTabIntents.hasPending(target.id) &&
+    remoteWorkspaceSessionMatchesSnapshot(current, session)
+  ) {
     // Why: a pulled workspace snapshot rehydrates local state and can trigger
     // session persistence. Identical target sessions must stay a local no-op or
     // two clients will echo revisions indefinitely.
@@ -83,6 +90,7 @@ export async function patchRemoteWorkspaceSession(
   const result = await requestPatch(current?.revision)
   if (result.ok) {
     rememberRemoteWorkspaceSnapshot(target.id, result.snapshot)
+    remoteWorkspaceTabIntents.acknowledgePatch(target.id, intentCapture, result)
     return result
   }
   if (result.snapshot) {
@@ -105,6 +113,7 @@ export async function patchRemoteWorkspaceSession(
     const retry = await requestPatch(result.snapshot.revision)
     if (retry.ok) {
       rememberRemoteWorkspaceSnapshot(target.id, retry.snapshot)
+      remoteWorkspaceTabIntents.acknowledgePatch(target.id, intentCapture, retry)
     } else if (retry.snapshot) {
       rememberRemoteWorkspaceSnapshot(target.id, retry.snapshot)
     }

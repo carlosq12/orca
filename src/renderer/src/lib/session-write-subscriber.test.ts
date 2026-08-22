@@ -582,6 +582,149 @@ describe('createSessionWriteSubscriber', () => {
     cleanup()
   })
 
+  it('holds a suppressed write and lands it after shouldSchedulePersist reopens', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = true
+    let notifyReady = (): void => {}
+    const unsubscribeReady = vi.fn()
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule,
+      subscribeSchedulePersistReady: (listener) => {
+        notifyReady = listener
+        return unsubscribeReady
+      }
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    persist.mockClear()
+    shouldSchedule = false
+    useAppStore.setState({ activeTabId: 'tab-created-during-apply' })
+    vi.advanceTimersByTime(1_000)
+    expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    notifyReady()
+    vi.advanceTimersByTime(200)
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0]?.[0]?.patch).toHaveProperty(
+      'activeTabId',
+      'tab-created-during-apply'
+    )
+    cleanup()
+    expect(unsubscribeReady).toHaveBeenCalledOnce()
+  })
+
+  it('holds a write suppressed mid-debounce until the suppression lifts', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = true
+    let notifyReady = (): void => {}
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule,
+      subscribeSchedulePersistReady: (listener) => {
+        notifyReady = listener
+        return () => {}
+      }
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    persist.mockClear()
+    useAppStore.setState({ activeTabId: 'tab-created-before-apply' })
+    vi.advanceTimersByTime(50)
+    shouldSchedule = false
+    vi.advanceTimersByTime(5_000)
+    expect(persist).not.toHaveBeenCalled()
+
+    shouldSchedule = true
+    notifyReady()
+    vi.advanceTimersByTime(200)
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0]?.[0]?.patch).toHaveProperty(
+      'activeTabId',
+      'tab-created-before-apply'
+    )
+    cleanup()
+  })
+
+  it('force-flushes a held write once the suppression hold ceiling passes', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = true
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    persist.mockClear()
+
+    shouldSchedule = false
+    useAppStore.setState({ activeTabId: 'tab-held-past-ceiling' })
+    vi.advanceTimersByTime(30_000)
+    expect(persist).not.toHaveBeenCalled()
+
+    // Why: suppression never lifts — a stream of back-to-back snapshot applies
+    // must not starve persistence forever, so the ceiling flushes anyway.
+    vi.advanceTimersByTime(45_000)
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0]?.[0]?.patch).toHaveProperty('activeTabId', 'tab-held-past-ceiling')
+    cleanup()
+  })
+
+  it('bounds suppression while relevant updates keep resetting the debounce', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = true
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist: () => shouldSchedule,
+      debounceMs: 150
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    persist.mockClear()
+    shouldSchedule = false
+    for (let elapsed = 0; elapsed < 61_000; elapsed += 100) {
+      useAppStore.setState({ activeTabId: `tab-${elapsed}` })
+      vi.advanceTimersByTime(100)
+    }
+
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(persist.mock.calls[0][0].patch.activeTabId).toBe('tab-59900')
+    cleanup()
+  })
+
+  it('waits on one deadline instead of polling a suppressed write', () => {
+    const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
+    let shouldSchedule = true
+    const shouldSchedulePersist = vi.fn(() => shouldSchedule)
+    const cleanup = createSessionWriteSubscriber({
+      store: useAppStore,
+      persist,
+      shouldSchedulePersist
+    })
+
+    useAppStore.setState({ workspaceSessionReady: true, hydrationSucceeded: true })
+    vi.advanceTimersByTime(200)
+    persist.mockClear()
+    shouldSchedulePersist.mockClear()
+    shouldSchedule = false
+    useAppStore.setState({ activeTabId: 'held-without-polling' })
+    vi.advanceTimersByTime(59_000)
+
+    expect(shouldSchedulePersist).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(1)
+    expect(persist).not.toHaveBeenCalled()
+    cleanup()
+  })
+
   it('coalesces multiple relevant mutations within a debounce window', () => {
     const persist = vi.fn<(payload: WorkspaceSessionWrite) => void>()
     const cleanup = createSessionWriteSubscriber({ store: useAppStore, persist })

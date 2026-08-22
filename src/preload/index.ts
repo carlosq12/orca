@@ -3223,6 +3223,13 @@ const api = {
     listConnectedClients: (args) =>
       ipcRenderer.invoke('remoteWorkspace:listConnectedClients', args),
     clientId: () => ipcRenderer.invoke('remoteWorkspace:clientId'),
+    startTabStateObservation: () => ipcRenderer.invoke('remoteWorkspace:startTabStateObservation'),
+    observeTabState: (observation) =>
+      ipcRenderer.invoke('remoteWorkspace:observeTabState', observation),
+    forgetAllTabState: (args) => ipcRenderer.invoke('remoteWorkspace:forgetAllTabState', args),
+    forgetTabState: (args) => ipcRenderer.invoke('remoteWorkspace:forgetTabState', args),
+    flushTabState: () => ipcRenderer.invoke('remoteWorkspace:flushTabState'),
+    reconcileSnapshot: (args) => ipcRenderer.invoke('remoteWorkspace:reconcileSnapshot', args),
     onChanged: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, data: RemoteWorkspaceChangedEvent) =>
         callback(data)

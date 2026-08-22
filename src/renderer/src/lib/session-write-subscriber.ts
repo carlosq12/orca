@@ -147,8 +147,12 @@ export type SessionWriteSubscriberDeps = {
   }
   persist: (payload: WorkspaceSessionWrite) => void
   shouldSchedulePersist?: () => boolean
+  subscribeSchedulePersistReady?: (listener: () => void) => () => void
   debounceMs?: number
 }
+
+// Why: a broken or continuously renewed suppression must not starve durable state indefinitely.
+const SUPPRESSED_WRITE_MAX_HOLD_MS = 60_000
 
 /**
  * Why: factored out so a vitest can drive the real Zustand store and assert
@@ -160,9 +164,12 @@ export function createSessionWriteSubscriber({
   store,
   persist,
   shouldSchedulePersist,
+  subscribeSchedulePersistReady,
   debounceMs = 150
 }: SessionWriteSubscriberDeps): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null
+  let timerDueAt: number | null = null
+  let suppressedSince: number | null = null
   // Why: the subscriber fires on every store update (agent status, usage
   // refreshes, runtime title ticks, …). Without this gate each fire reset
   // the debounce, and when it finally expired buildWorkspaceSessionPayload
@@ -172,6 +179,64 @@ export function createSessionWriteSubscriber({
   // sentinel guarantees the very first fire always proceeds.
   let prev: Record<string, unknown> | null = null
   const pendingChangedFields = new Set<SessionRelevantField>()
+
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+      timerDueAt = null
+    }
+  }
+
+  const scheduleAt = (flush: () => void, dueAt: number): void => {
+    if (timer !== null && timerDueAt !== null && timerDueAt <= dueAt) {
+      return
+    }
+    clearTimer()
+    timerDueAt = dueAt
+    timer = setTimeout(flush, Math.max(0, dueAt - Date.now()))
+  }
+
+  const flush = (): void => {
+    timer = null
+    timerDueAt = null
+    const fresh = store.getState()
+    if (!shouldPersistWorkspaceSession(fresh)) {
+      suppressedSince = null
+      pendingChangedFields.clear()
+      return
+    }
+    if (shouldSchedulePersist && !shouldSchedulePersist()) {
+      const now = Date.now()
+      suppressedSince ??= now
+      const deadline = suppressedSince + SUPPRESSED_WRITE_MAX_HOLD_MS
+      if (now < deadline) {
+        scheduleAt(flush, deadline)
+        return
+      }
+    }
+    suppressedSince = null
+    const changed = new Set(pendingChangedFields)
+    pendingChangedFields.clear()
+    const patch = buildWorkspaceSessionPatch(fresh, changed)
+    if (Object.keys(patch).length > 0) {
+      persist({ patch })
+    }
+  }
+
+  const scheduleSuppressedFlush = (): void => {
+    suppressedSince ??= Date.now()
+    scheduleAt(flush, suppressedSince + SUPPRESSED_WRITE_MAX_HOLD_MS)
+  }
+
+  const unsubscribeReady = subscribeSchedulePersistReady?.(() => {
+    if (pendingChangedFields.size === 0 || (shouldSchedulePersist && !shouldSchedulePersist())) {
+      return
+    }
+    suppressedSince = null
+    clearTimer()
+    scheduleAt(flush, Date.now() + debounceMs)
+  })
 
   const unsub = store.subscribe((state) => {
     if (!shouldPersistWorkspaceSession(state)) {
@@ -199,50 +264,18 @@ export function createSessionWriteSubscriber({
       pendingChangedFields.add(field)
     }
     if (shouldSchedulePersist && !shouldSchedulePersist()) {
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-      pendingChangedFields.clear()
+      scheduleSuppressedFlush()
       return
     }
-    if (timer !== null) {
-      clearTimeout(timer)
-    }
-    timer = setTimeout(() => {
-      timer = null
-      // Why: rebuild from the freshest store state rather than the snapshot
-      // captured when this timer was scheduled. Today this is equivalent
-      // because buildWorkspaceSessionPayload reads only SESSION_RELEVANT_FIELDS
-      // (the same fields gating the timer reset), so the captured `state` is
-      // already current for those fields. Calling getState() guards against a
-      // future refactor that adds a non-relevant field read to the payload
-      // builder — without this, such a change would silently start emitting
-      // stale values for that field.
-      const fresh = store.getState()
-      if (!shouldPersistWorkspaceSession(fresh)) {
-        pendingChangedFields.clear()
-        return
-      }
-      if (shouldSchedulePersist && !shouldSchedulePersist()) {
-        pendingChangedFields.clear()
-        return
-      }
-      const changed = new Set(pendingChangedFields)
-      pendingChangedFields.clear()
-      const patch = buildWorkspaceSessionPatch(fresh, changed)
-      if (Object.keys(patch).length === 0) {
-        return
-      }
-      persist({ patch })
-    }, debounceMs)
+    suppressedSince = null
+    clearTimer()
+    scheduleAt(flush, Date.now() + debounceMs)
   })
 
   return () => {
     unsub()
-    if (timer !== null) {
-      clearTimeout(timer)
-    }
+    unsubscribeReady?.()
+    clearTimer()
     pendingChangedFields.clear()
   }
 }

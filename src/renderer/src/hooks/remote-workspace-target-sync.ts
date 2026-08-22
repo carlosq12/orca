@@ -16,7 +16,12 @@ import type {
 import { buildDirectSshSnapshotApplyToken } from './direct-ssh-reconnect-coordinator'
 import { resolveDirectSshTargetScope } from '../lib/direct-ssh-target-scope'
 import { applyDirectSshRemoteWorkspaceSnapshot } from './remote-workspace-snapshot-apply'
-export { isDirectSshRemoteWorkspaceApplyInProgress } from './remote-workspace-snapshot-apply'
+import type { DirectSshTabMutationReconciliation } from './remote-workspace-tab-presence-reconciliation'
+import type { DirectSshTabIntentObserver } from './direct-ssh-tab-intent-observer'
+export {
+  isDirectSshRemoteWorkspaceApplyInProgress,
+  subscribeDirectSshRemoteWorkspaceApplyIdle
+} from './remote-workspace-snapshot-apply'
 
 const WORKSPACE_HYDRATION_TIMEOUT_MS = 10_000
 
@@ -26,6 +31,10 @@ type RemoteWorkspaceApi = {
     session?: WorkspaceSessionState
     hydratedTargetIds?: string[]
   }) => Promise<{ targetId: string; result: RemoteWorkspacePatchResult }[]>
+  reconcileSnapshot?: (args: {
+    targetId: string
+    snapshot: RemoteWorkspaceSnapshot
+  }) => Promise<RemoteWorkspaceSnapshot | null>
 }
 
 export type RemoteWorkspaceTargetSyncDeps = {
@@ -40,6 +49,8 @@ export type RemoteWorkspaceTargetSyncDeps = {
   ) => Promise<DirectSshPreparationInput | null>
   prepareOnly: (input: DirectSshPreparationInput) => Promise<DirectSshPreparationOutcome>
   finalizeHydratedTerminals: (authority: DirectSshAuthority) => number
+  tabMutations?: DirectSshTabMutationReconciliation
+  tabIntentObserver?: Pick<DirectSshTabIntentObserver, 'beginSnapshotApply'>
 }
 
 export type RemoteWorkspaceTargetSync = {
@@ -59,6 +70,14 @@ function exactTargetWorktreeIds(state: AppState, authority: DirectSshAuthority):
     projectGroups: state.projectGroups,
     restoredRuntimeHostIdByWorkspaceSessionKey: state.restoredRuntimeHostIdByWorkspaceSessionKey
   }).gitWorktreeIds
+}
+
+function targetTabIds(state: AppState, worktreeIds: ReadonlySet<string>): Set<string> {
+  return new Set(
+    [...worktreeIds].flatMap((worktreeId) =>
+      (state.tabsByWorktree[worktreeId] ?? []).map((tab) => tab.id)
+    )
+  )
 }
 
 function applyPatchStatus(
@@ -147,6 +166,7 @@ export function createRemoteWorkspaceTargetSync(
     }
     const stateBeforeGet = deps.store.getState()
     const worktreeIds = exactTargetWorktreeIds(stateBeforeGet, authority)
+    const preexistingLocalTabIds = targetTabIds(stateBeforeGet, worktreeIds)
     const hasLocalTabs = [...worktreeIds].some(
       (worktreeId) => (stateBeforeGet.tabsByWorktree[worktreeId] ?? []).length > 0
     )
@@ -180,7 +200,10 @@ export function createRemoteWorkspaceTargetSync(
           isArrivalCurrent,
           isPreparationTokenCurrent: deps.isPreparationTokenCurrent,
           waitForWorkspaceSessionReady,
-          finalizeHydratedTerminals: deps.finalizeHydratedTerminals
+          finalizeHydratedTerminals: deps.finalizeHydratedTerminals,
+          preexistingLocalTabIds,
+          tabMutations: deps.tabMutations,
+          tabIntentObserver: deps.tabIntentObserver
         })
       }
       return
@@ -206,6 +229,9 @@ export function createRemoteWorkspaceTargetSync(
       return
     }
     const result = results.find((entry) => entry.targetId === authority.targetId)?.result
+    if (result?.snapshot) {
+      deps.tabMutations?.acknowledgeSnapshot(authority.targetId, result.snapshot)
+    }
     applyPatchStatus(deps.store.getState(), authority.targetId, result)
   }
 
@@ -214,14 +240,25 @@ export function createRemoteWorkspaceTargetSync(
     snapshot: RemoteWorkspaceSnapshot
   ): Promise<void> => {
     const arrival = beginArrival(targetId)
+    const reconciledSnapshot = deps.remoteWorkspace.reconcileSnapshot
+      ? await deps.remoteWorkspace.reconcileSnapshot({ targetId, snapshot })
+      : snapshot
+    if (!reconciledSnapshot || !isArrivalCurrent(targetId, arrival)) {
+      return
+    }
     const authority = deps.getCurrentAuthority(targetId)
     if (!authority) {
       return
     }
+    const stateAtArrival = deps.store.getState()
+    const preexistingLocalTabIds = targetTabIds(
+      stateAtArrival,
+      exactTargetWorktreeIds(stateAtArrival, authority)
+    )
     const input = await deps.capturePreparationInput(
       authority,
       'workspace-snapshot',
-      snapshot.revision
+      reconciledSnapshot.revision
     )
     if (!input || !isArrivalCurrent(targetId, arrival)) {
       return
@@ -230,17 +267,20 @@ export function createRemoteWorkspaceTargetSync(
     if (!prepared.token || !isArrivalCurrent(targetId, arrival)) {
       return
     }
-    const applyToken = buildDirectSshSnapshotApplyToken(prepared.token, snapshot.revision)
+    const applyToken = buildDirectSshSnapshotApplyToken(prepared.token, reconciledSnapshot.revision)
     if (applyToken) {
       await applyDirectSshRemoteWorkspaceSnapshot({
         store: deps.store,
-        snapshot,
+        snapshot: reconciledSnapshot,
         token: applyToken,
         arrival,
         isArrivalCurrent,
         isPreparationTokenCurrent: deps.isPreparationTokenCurrent,
         waitForWorkspaceSessionReady,
-        finalizeHydratedTerminals: deps.finalizeHydratedTerminals
+        finalizeHydratedTerminals: deps.finalizeHydratedTerminals,
+        preexistingLocalTabIds,
+        tabMutations: deps.tabMutations,
+        tabIntentObserver: deps.tabIntentObserver
       })
     }
   }
