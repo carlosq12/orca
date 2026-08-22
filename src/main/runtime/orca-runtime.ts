@@ -12550,12 +12550,18 @@ export class OrcaRuntimeService {
 
   /** Cancel the per-PTY title tracker (stale-title timer included) on PTY
    *  teardown so it cannot fire into pruned records. */
-  private disposePtyTitleTracker(ptyId: string): void {
-    const idleSettle = this.agentOutputIdleSettleTimersByPtyId.get(ptyId)
-    if (idleSettle !== undefined) {
-      clearTimeout(idleSettle)
+  // Why: a pending idle settle belongs to one process generation; it must not
+  // stamp a replacement process (same PTY id) as idle.
+  private clearAgentOutputIdleSettle(ptyId: string): void {
+    const timer = this.agentOutputIdleSettleTimersByPtyId.get(ptyId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
       this.agentOutputIdleSettleTimersByPtyId.delete(ptyId)
     }
+  }
+
+  private disposePtyTitleTracker(ptyId: string): void {
+    this.clearAgentOutputIdleSettle(ptyId)
     this.ptyTitleTrackersByPtyId.get(ptyId)?.tracker.dispose()
     this.ptyTitleTrackersByPtyId.delete(ptyId)
     this.ptyDelayedForegroundSnapshotTitleObservations.delete(ptyId)
@@ -12652,13 +12658,7 @@ export class OrcaRuntimeService {
     if (profiles.length === 0) {
       return null
     }
-    const clearIdleSettle = (): void => {
-      const timer = this.agentOutputIdleSettleTimersByPtyId.get(ptyId)
-      if (timer !== undefined) {
-        clearTimeout(timer)
-        this.agentOutputIdleSettleTimersByPtyId.delete(ptyId)
-      }
-    }
+    const clearIdleSettle = (): void => this.clearAgentOutputIdleSettle(ptyId)
     return createAgentOutputStatusObserver(
       {
         startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
@@ -12956,6 +12956,7 @@ export class OrcaRuntimeService {
     this.stopRequestedPtyIds.delete(ptyId)
     this.agentPromptLifecycleByPtyId.delete(ptyId)
     this.agentPromptPermissionSequenceByPtyId.delete(ptyId)
+    this.clearAgentOutputIdleSettle(ptyId)
     this.agentPromptExplicitStatusFloorByPtyId.set(ptyId, Date.now())
     this.legacyWorkerRecoveredPtys.delete(ptyId)
     // Why: a respawn under the same session id needs its own subscriber-driven attach.
