@@ -1,4 +1,5 @@
 import type { TuiAgent } from '../../../src/shared/tui-agent'
+import { DEFAULT_DISABLED_TUI_AGENTS } from '../../../src/shared/tui-agent-selection'
 
 // Why: mobile tests run from the mobile package only, so runtime imports of
 // desktop shared modules can break Vitest transforms in CI. Keep this list
@@ -125,6 +126,11 @@ export function isMobileTuiAgent(value: unknown): value is TuiAgent {
 }
 
 function normalizeDisabledMobileTuiAgents(value: unknown): TuiAgent[] {
+  // Why: an absent field means the host never sent the setting, so keep the
+  // desktop opt-out defaults; an explicit `[]` is a user choice to enable all.
+  if (value === undefined) {
+    return [...DEFAULT_DISABLED_TUI_AGENTS]
+  }
   if (!Array.isArray(value)) {
     return []
   }
