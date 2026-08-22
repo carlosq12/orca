@@ -32,6 +32,16 @@ import type {
   SessionTabCloseResponse
 } from '../../shared/session-tab-close'
 
+export type UiActivateWorktreePayload = {
+  repoId?: string
+  worktreeId: string
+  setup?: WorktreeSetupLaunch
+  startup?: WorktreeStartupLaunch
+  defaultTabs?: WorktreeDefaultTabsLaunch
+  /** Present only for native-notification navigation; null means project-only fallback. */
+  notificationPaneKey?: string | null
+}
+
 export type UiCommandEventApi = {
   get: () => Promise<PersistedUIState>
   set: (args: Partial<PersistedUIState>) => Promise<void>
@@ -116,15 +126,7 @@ export type UiCommandEventApi = {
   onAppMenuPaste: (callback: () => void) => () => void
   onAppMenuSelectionAction: (callback: (action: 'copy' | 'select-all') => void) => () => void
   onEditableContextPaste: (callback: (data: { plainTextOnly: boolean }) => void) => () => void
-  onActivateWorktree: (
-    callback: (data: {
-      repoId: string
-      worktreeId: string
-      setup?: WorktreeSetupLaunch
-      startup?: WorktreeStartupLaunch
-      defaultTabs?: WorktreeDefaultTabsLaunch
-    }) => void
-  ) => () => void
+  onActivateWorktree: (callback: (data: UiActivateWorktreePayload) => void) => () => void
   onCreateTerminal: (
     callback: (data: {
       requestId?: string

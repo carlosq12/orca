@@ -93,15 +93,45 @@ describe('registerNotificationHandlers', () => {
     expect(notificationRemoveListenerMock).toHaveBeenCalledWith('click', expect.any(Function))
     expect(webContentsSend).toHaveBeenCalledWith('ui:activateWorktree', {
       repoId: 'repo',
-      worktreeId: 'repo::wt1'
-    })
-    expect(webContentsSend).toHaveBeenCalledWith('ui:focusTerminal', {
-      tabId: 'tab-1',
       worktreeId: 'repo::wt1',
-      leafId: '11111111-1111-4111-8111-111111111111',
-      ackPaneKeyOnSuccess: paneKey,
-      flashFocusedPane: true,
-      scrollToBottomIfOutputSinceLastView: true
+      notificationPaneKey: paneKey
+    })
+    expect(webContentsSend).not.toHaveBeenCalledWith('ui:focusTerminal', expect.anything())
+  })
+
+  it('binds folder-workspace notifications to one navigation intent', async () => {
+    const webContentsSend = vi.fn()
+    const mainWindow = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      restore: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+      webContents: { send: webContentsSend }
+    }
+    getTrustedUIRendererWindowMock.mockReturnValue(mainWindow)
+    registerNotificationHandlers({
+      getSettings: () => ({
+        notifications: {
+          enabled: true,
+          agentTaskComplete: true,
+          terminalBell: true,
+          suppressWhenFocused: true
+        }
+      })
+    } as never)
+
+    const paneKey = 'tab-1:11111111-1111-4111-8111-111111111111'
+    const handler = getDispatchHandler()
+    expect(
+      await handler({}, { source: 'agent-task-complete', worktreeId: 'folder:folder-1', paneKey })
+    ).toEqual({ delivered: true })
+
+    getNotificationEventHandler('click')()
+
+    expect(webContentsSend).toHaveBeenCalledWith('ui:activateWorktree', {
+      worktreeId: 'folder:folder-1',
+      notificationPaneKey: paneKey
     })
   })
 
