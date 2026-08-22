@@ -1,5 +1,6 @@
 import type * as ReactModule from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toRemoteRuntimePtyId } from '../../../shared/remote-runtime-pty-id'
 
 describe('useIpcEvents CLI-created worktree activation', () => {
   beforeEach(() => {
@@ -7,14 +8,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     vi.unstubAllGlobals()
   })
 
-  // Why: regression guard. The CLI "create agent" flow emits
-  // `ui:activateWorktree` to switch the user to the new workspace. A prior
-  // implementation hand-rolled the activation (setActiveRepo + setActiveView
-  // + setActiveWorktree + ensureWorktreeHasInitialTerminal +
-  // revealWorktreeInSidebar), which bypassed recordWorktreeVisit and left
-  // the back/forward buttons ignoring the CLI-driven switch. This test pins
-  // the handler to the canonical `activateAndRevealWorktree` helper, which
-  // is the single place that records the visit in history.
+  // Why: canonical activation records visit history that a hand-rolled CLI switch skipped.
   it('routes ui:activateWorktree intents through their workspace activation paths', async () => {
     const callOrder: string[] = []
     const activateAndRevealWorktree = vi.fn(() => {
@@ -28,6 +22,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     const activateTabAndFocusPane = vi.fn(() => {
       callOrder.push('focus pane')
     })
+    const activateNotificationRuntimeTarget = vi.fn().mockResolvedValue(true)
     const settings = { activeRuntimeEnvironmentId: null as string | null, terminalFontSize: 13 }
     const nativeChatTab = { id: 'tab-native', ptyId: 'pty-native', viewMode: 'chat' }
     let tabsByWorktree: Record<string, (typeof nativeChatTab)[]> = {
@@ -114,6 +109,15 @@ describe('useIpcEvents CLI-created worktree activation', () => {
       ensureWorktreeHasInitialTerminal: vi.fn()
     }))
     vi.doMock('@/lib/activate-tab-and-focus-pane', () => ({ activateTabAndFocusPane }))
+    vi.doMock('./notification-runtime-navigation', () => ({
+      activateNotificationRuntimeTarget
+    }))
+    vi.doMock('@/runtime/web-runtime-session', () => ({
+      closeWebRuntimeSessionTab: vi.fn(),
+      createWebRuntimeSessionTerminal: vi.fn(),
+      isWebRuntimeSessionActive: (environmentId: string | null | undefined) =>
+        Boolean(environmentId?.trim())
+    }))
     vi.doMock('@/components/sidebar/visible-worktrees', () => ({
       getVisibleWorktreeIds: () => []
     }))
@@ -264,16 +268,10 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    // Worktrees must be fetched first so activateAndRevealWorktree can resolve
-    // the CLI-created worktree out of store state.
+    // Why: fetch makes the CLI-created worktree resolvable before activation.
     expect(fetchWorktrees).toHaveBeenCalledWith('repo-1')
 
-    // The core regression guard: the handler must delegate to the canonical
-    // activation helper (which records the visit in history) rather than
-    // hand-rolling the activation steps and skipping recordWorktreeVisit.
-    // `setup` must be passed through the `setup` opt — not positionally
-    // mis-aliased into `startup`, which was a latent bug in the original
-    // hand-rolled path.
+    // Why: preserve visit history and keep setup from being mis-aliased as startup.
     expect(activateAndRevealWorktree).toHaveBeenCalledTimes(1)
     expect(activateAndRevealWorktree).toHaveBeenCalledWith('wt-new', {
       setup,
@@ -524,8 +522,22 @@ describe('useIpcEvents CLI-created worktree activation', () => {
       providesInitialSurface: true
     })
 
+    tabsByWorktree = { 'wt-existing': [nativeChatTab] }
+    const runtimeIntent = { repoId: 'repo-1', worktreeId: 'wt-existing', notificationPaneKey: paneKey, executionHostId: 'runtime:env-1' as const }
+    nativeChatTab.ptyId = toRemoteRuntimePtyId('pty-native', 'env-1')
+    vi.clearAllMocks()
+    activateWorktreeListenerRef.current(runtimeIntent)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateNotificationRuntimeTarget).toHaveBeenCalledWith({ executionHostId: 'runtime:env-1', worktreeId: 'wt-existing', tabId: 'tab-native', leafId: '123e4567-e89b-42d3-a456-426614174000' })
+    vi.clearAllMocks()
+    activateNotificationRuntimeTarget.mockResolvedValueOnce(false)
+    activateWorktreeListenerRef.current(runtimeIntent)
+    await vi.waitFor(() => expect(activateNotificationRuntimeTarget).toHaveBeenCalledTimes(1))
+    expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
     const oldFetch = Promise.withResolvers<void>()
     const newFetch = Promise.withResolvers<void>()
+    nativeChatTab.ptyId = 'pty-native'
     tabsByWorktree = { 'wt-new-intent': [nativeChatTab] }
     fetchWorktrees.mockImplementation((repoId: string) =>
       repoId === 'repo-old' ? oldFetch.promise : newFetch.promise

@@ -9,7 +9,6 @@ import {
 } from '../../../../shared/agent-status-types'
 import type { TerminalLayoutSnapshot } from '../../../../shared/terminal-tab-types'
 import { buildAgentNotificationId } from '../../../../shared/agent-notification-id'
-import { toRemoteRuntimePtyId } from '../../../../shared/remote-runtime-pty-id'
 
 type MockState = {
   activeWorktreeId: string | null
@@ -185,6 +184,7 @@ describe('dispatchTerminalNotification', () => {
         }),
         worktreeId: 'wt-primary',
         paneKey,
+        executionHostId: 'local',
         isActiveWorktree: false,
         agentState: 'done'
       })
@@ -193,30 +193,6 @@ describe('dispatchTerminalNotification', () => {
     expect(mockState.markTerminalTabUnread).toHaveBeenCalledWith('tab-1')
     expect(mockState.markTerminalPaneUnread).toHaveBeenCalledWith(paneKey)
   })
-
-  it.each([
-    ['runtime', toRemoteRuntimePtyId('pty-1', 'runtime-a'), false, 'runtime:runtime-a'],
-    ['local with a duplicate worktree owner', 'pty-1', true, 'local'],
-    ['foreign', 'remote:unscoped-pty', false, undefined]
-  ])(
-    'routes a %s pane notification to its exact execution host',
-    (_, ptyId, duplicateOwner, hostId) => {
-      if (duplicateOwner) {
-        mockState.worktreesByRepo.repo1.push({
-          id: 'wt-primary',
-          repoId: 'repo1',
-          hostId: 'ssh:other-host'
-        })
-      }
-      mockState.tabsByWorktree['wt-primary'][0]!.ptyId = ptyId
-      mockState.ptyIdsByTabId['tab-1'] = [ptyId]
-      mockState.terminalLayoutsByTabId['tab-1']!.ptyIdsByLeafId![liveLeafId] = ptyId
-
-      dispatchCompletedPane()
-
-      expect(getLastNotificationDispatchArg()!.executionHostId).toBe(hostId)
-    }
-  )
 
   it('builds the notification id from a completion snapshot, not the pinned working row', () => {
     const pinnedWorkingStartedAt = Date.now() - 60_000

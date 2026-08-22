@@ -5,9 +5,6 @@ import { getRepoMapFromState, getWorktreeMapFromState } from '@/store/selectors'
 import { playDesktopNotificationSound } from '@/lib/desktop-notification-sound'
 import { showBlockedNotificationFallbackToast } from '@/lib/blocked-notification-fallback'
 import { buildAgentNotificationId } from '../../../../shared/agent-notification-id'
-import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host'
-import { parsePaneKey } from '../../../../shared/stable-pane-id'
-import { getPtyExecutionHost } from '../../../../shared/terminal-execution-host'
 import { resolveCompatibleAgentTypeForOwner } from '../../../../shared/agent-title-owner'
 import {
   isFreshNonDoneAgentStatus,
@@ -29,31 +26,9 @@ import {
   isOrcaWindowForegroundFocused,
   isVisibleForegroundPaneKey
 } from './terminal-notification-pane-visibility'
-import { getResolvedExecutionHostIdForWorktree } from '@/lib/resolved-worktree-execution-host'
+import { getNotificationNavigationTarget } from './notification-navigation-target'
 
 const AGENT_NOTIFICATION_SNAPSHOT_MAX_AGE_MS = 10_000
-
-function getNotificationExecutionHostId(
-  state: ReturnType<typeof useAppStore.getState>,
-  worktreeId: string,
-  paneKey: string | undefined
-) {
-  const pane = paneKey ? parsePaneKey(paneKey) : null
-  const tab = pane
-    ? (state.tabsByWorktree[worktreeId] ?? []).find((candidate) => candidate.id === pane.tabId)
-    : undefined
-  const ptyId = pane
-    ? (state.terminalLayoutsByTabId[pane.tabId]?.ptyIdsByLeafId?.[pane.leafId] ?? tab?.ptyId)
-    : null
-  if (ptyId) {
-    const ptyHost = getPtyExecutionHost(ptyId)
-    if (ptyHost === 'foreign') {
-      return undefined
-    }
-    return ptyHost ?? LOCAL_EXECUTION_HOST_ID
-  }
-  return getResolvedExecutionHostIdForWorktree(state, worktreeId) ?? undefined
-}
 
 function agentSnapshotMatchesExplicitTitle(
   snapshot: { agentType?: string | null } | undefined,
@@ -213,7 +188,7 @@ export function dispatchTerminalNotification(
   // itself is the source of truth for its owning repo.
   const worktree = getWorktreeMapFromState(state).get(worktreeId)
   const repo = worktree ? getRepoMapFromState(state).get(worktree.repoId) : null
-  const executionHostId = getNotificationExecutionHostId(state, worktreeId, event.paneKey)
+  const notificationTarget = getNotificationNavigationTarget(state, worktreeId, event.paneKey)
   const customSoundId = state.settings?.notifications?.customSoundId ?? 'system'
   const customSoundVolume = state.settings?.notifications?.customSoundVolume ?? null
   // Why: pane keys are reused across turns. A rich OS notification must not
@@ -246,8 +221,7 @@ export function dispatchTerminalNotification(
       source: event.source,
       ...(notificationId ? { notificationId } : {}),
       worktreeId,
-      paneKey: event.paneKey,
-      ...(executionHostId ? { executionHostId } : {}),
+      ...notificationTarget,
       repoLabel: repo?.displayName,
       worktreeLabel: worktree?.displayName || worktree?.branch || worktreeId,
       hasMultipleActiveRepos: countReposNeedingNotificationDisambiguation(state) > 1,

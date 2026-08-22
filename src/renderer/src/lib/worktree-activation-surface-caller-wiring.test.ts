@@ -39,7 +39,7 @@ function listSourceFiles(dir: string): string[] {
 const ACTIVATION_CALL_WITH_OPT_OUT =
   /activateAndReveal(?:Worktree|FolderWorkspace|Workspace)\((?:[^()]|\([^()]*\))*?providesInitialSurface: true/
 const CONDITIONAL_NOTIFICATION_OPT_OUT =
-  /notificationPaneKey !== undefined \? { providesInitialSurface: true } : {}/
+  /notificationPaneKey\s*!==\s*undefined\s*\?\s*\{\s*providesInitialSurface:\s*true\s*\}\s*:\s*\{\s*\}/
 
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')

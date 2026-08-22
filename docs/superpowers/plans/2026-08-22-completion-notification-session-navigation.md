@@ -4,7 +4,7 @@
 
 **Goal:** Make a completion-notification click reliably enter the originating terminal or native chat session after its workspace has activated, with a project-only fallback when the session is gone.
 
-**Architecture:** Keep notification delivery in the main process, but replace the current pair of renderer events with one renderer-local activation payload carrying an optional pane key. The renderer awaits canonical git-worktree or folder-workspace activation, validates the pane against current store state, then reuses `activateTabAndFocusPane`; shared runtime stream types stay unchanged.
+**Architecture:** Keep notification delivery in the main process, but replace the current pair of renderer events with one renderer-local activation payload carrying an optional pane key and required notification `executionHostId`. The renderer awaits canonical host-qualified git-worktree or folder-workspace activation, validates the pane against current workspace and PTY ownership, then reuses `activateTabAndFocusPane`; shared runtime stream types stay unchanged.
 
 **Tech Stack:** Electron IPC, TypeScript, Zustand, Vitest
 
@@ -20,12 +20,24 @@ Related design: `docs/superpowers/specs/2026-08-22-completion-notification-sessi
 - Modify `src/main/ipc/notifications-retention-lifecycle.test.ts`: pin the main-process click payload and folder-workspace coverage.
 - Modify `src/preload/api/ui-command-event-api.ts`: define the renderer-local activation payload contract.
 - Modify `src/preload/index.ts`: forward that typed payload without changing channels.
+- Modify `src/shared/notification-settings-types.ts`: capture the execution host with the notification target.
+- Add `src/renderer/src/components/terminal-pane/notification-navigation-target.ts`: derive a provable pane/workspace host and degrade foreign PTYs to project-only navigation.
+- Add `src/renderer/src/components/terminal-pane/notification-navigation-target.test.ts`: pin exact-host routing and foreign-PTY fallback.
+- Modify `src/renderer/src/components/terminal-pane/use-notification-dispatch.ts`: dispatch the safe navigation target with the notification.
+- Modify `src/renderer/src/components/terminal-pane/use-notification-dispatch.test.ts`: pin notification target forwarding.
+- Modify `src/renderer/src/components/terminal-pane/terminal-notification-state.ts`: verify a pane's PTY owner against the notification host.
+- Add `src/renderer/src/components/terminal-pane/terminal-notification-state-host.test.ts`: pin mismatched-host rejection.
+- Add `src/renderer/src/hooks/notification-runtime-navigation.ts`: confirm an existing runtime tab/leaf or fall back to its worktree without terminal seeding; keep folder fallback on the renderer path.
+- Add `src/renderer/src/hooks/notification-runtime-navigation.test.ts`: pin exact-leaf, rejected-tab, project-only, and folder runtime behavior.
+- Modify `src/renderer/src/runtime/web-runtime-session.ts`: forward the existing optional runtime activation leaf field.
+- Modify `src/renderer/src/runtime/web-runtime-session-tab-activate-close.test.ts`: pin leaf forwarding on the existing wire contract.
 - Modify `src/renderer/src/hooks/useIpcEvents.ts`: await workspace activation, validate the pane, and focus the originating session.
 - Modify `src/renderer/src/hooks/useIpcEvents-cli-worktree-activation.test.ts`: pin ordering, exact-session focus, stale fallback, and folder-workspace routing.
 
 ### Task 1: Send one notification navigation intent
 
 **Files:**
+
 - Modify: `src/main/ipc/notifications-retention-lifecycle.test.ts`
 - Modify: `src/main/ipc/native-notification-delivery.ts`
 - Modify: `src/preload/api/ui-command-event-api.ts`
@@ -39,7 +51,8 @@ Replace the existing click assertions with:
 expect(webContentsSend).toHaveBeenCalledWith('ui:activateWorktree', {
   repoId: 'repo',
   worktreeId: 'repo::wt1',
-  notificationPaneKey: paneKey
+  notificationPaneKey: paneKey,
+  executionHostId: 'ssh:build-box'
 })
 expect(webContentsSend).not.toHaveBeenCalledWith('ui:focusTerminal', expect.anything())
 ```
@@ -70,13 +83,19 @@ it('routes folder workspace notification clicks without a repo id', async () => 
   const paneKey = 'tab-folder:11111111-1111-4111-8111-111111111111'
   await getDispatchHandler()(
     {},
-    { source: 'agent-task-complete', worktreeId: 'folder:folder-1', paneKey }
+    {
+      source: 'agent-task-complete',
+      worktreeId: 'folder:folder-1',
+      paneKey,
+      executionHostId: 'runtime:folder-host'
+    }
   )
   getNotificationEventHandler('click')()
 
   expect(webContentsSend).toHaveBeenCalledWith('ui:activateWorktree', {
     worktreeId: 'folder:folder-1',
-    notificationPaneKey: paneKey
+    notificationPaneKey: paneKey,
+    executionHostId: 'runtime:folder-host'
   })
 })
 ```
@@ -104,6 +123,8 @@ export type UiActivateWorktreePayload = {
   defaultTabs?: WorktreeDefaultTabsLaunch
   /** Present only for native-notification navigation; null means project-only fallback. */
   notificationPaneKey?: string | null
+  /** Required for notification-marked intents; absent only for ordinary CLI events. */
+  executionHostId?: ExecutionHostId
 }
 
 // Inside UiCommandEventApi:
@@ -113,13 +134,9 @@ onActivateWorktree: (callback: (data: UiActivateWorktreePayload) => void) => () 
 In `src/preload/index.ts`, import `UiActivateWorktreePayload` and replace both duplicated inline `onActivateWorktree` payload types:
 
 ```ts
-onActivateWorktree: (
-  callback: (data: UiActivateWorktreePayload) => void
-): (() => void) => {
-  const listener = (
-    _event: Electron.IpcRendererEvent,
-    data: UiActivateWorktreePayload
-  ): void => callback(data)
+onActivateWorktree: (callback: (data: UiActivateWorktreePayload) => void): (() => void) => {
+  const listener = (_event: Electron.IpcRendererEvent, data: UiActivateWorktreePayload): void =>
+    callback(data)
   ipcRenderer.on('ui:activateWorktree', listener)
   return () => ipcRenderer.removeListener('ui:activateWorktree', listener)
 }
@@ -131,9 +148,7 @@ In `src/main/ipc/native-notification-delivery.ts`, remove the `parsePaneKey` imp
 
 ```ts
 if (args.worktreeId) {
-  const repoId = args.worktreeId.includes('::')
-    ? getRepoIdFromWorktreeId(args.worktreeId)
-    : null
+  const repoId = args.worktreeId.includes('::') ? getRepoIdFromWorktreeId(args.worktreeId) : null
   clickHandler = () => {
     release()
     const win = getTrustedUIRendererWindow()
@@ -151,7 +166,8 @@ if (args.worktreeId) {
     win.webContents.send('ui:activateWorktree', {
       ...(repoId ? { repoId } : {}),
       worktreeId: args.worktreeId,
-      notificationPaneKey: args.paneKey ?? null
+      notificationPaneKey: args.paneKey ?? null,
+      ...(args.executionHostId ? { executionHostId: args.executionHostId } : {})
     })
   }
   notification.on('click', clickHandler)
@@ -179,12 +195,13 @@ git commit -m "feat(notifications): route clicks as one navigation intent"
 ### Task 2: Activate first, then enter the originating session
 
 **Files:**
+
 - Modify: `src/renderer/src/hooks/useIpcEvents-cli-worktree-activation.test.ts`
 - Modify: `src/renderer/src/hooks/useIpcEvents.ts`
 
 - [ ] **Step 1: Add renderer tests for ordered session navigation**
 
-Rename the existing first test to `serializes activation and notification focus across workspace shapes`. Extend its harness with `repoId?: string`, `notificationPaneKey?: string | null`, mocked `activateTabAndFocusPane` and `activateAndRevealWorkspace` functions, plus mutable state containing a known tab/pane. Add these assertions after invoking the captured listener:
+Rename the existing first test to `serializes activation and notification focus across workspace shapes`. Extend its harness with `repoId?: string`, `notificationPaneKey?: string | null`, `executionHostId?: ExecutionHostId`, mocked `activateTabAndFocusPane` and `activateAndRevealWorkspace` functions, plus mutable state containing a known tab/pane. Add these assertions after invoking the captured listener:
 
 ```ts
 const leafId = '11111111-1111-4111-8111-111111111111'
@@ -204,7 +221,8 @@ activateTabAndFocusPane.mockImplementation(() => {
 activateWorktreeListenerRef.current({
   repoId: 'repo-1',
   worktreeId: 'wt-existing',
-  notificationPaneKey: paneKey
+  notificationPaneKey: paneKey,
+  executionHostId: 'local'
 })
 await vi.waitFor(() => expect(order).toEqual(['fetch', 'activate', 'focus']))
 expect(activateTabAndFocusPane).toHaveBeenCalledWith('tab-session', leafId, {
@@ -251,7 +269,8 @@ activateTabAndFocusPane.mockClear()
 activateWorktreeListenerRef.current({
   repoId: 'repo-1',
   worktreeId: 'wt-existing',
-  notificationPaneKey: paneKey
+  notificationPaneKey: paneKey,
+  executionHostId: 'local'
 })
 await vi.waitFor(() => expect(activateAndRevealWorktree).toHaveBeenCalledTimes(1))
 expect(activateTabAndFocusPane).not.toHaveBeenCalled()
@@ -261,9 +280,7 @@ Append the folder-workspace assertions:
 
 ```ts
 tabsByWorktree = {
-  'folder:folder-1': [
-    { id: 'tab-session', ptyId: 'pty-session', title: 'Codex', viewMode: 'chat' }
-  ]
+  'folder:folder-1': [{ id: 'tab-session', ptyId: 'pty-session', title: 'Codex', viewMode: 'chat' }]
 }
 activateAndRevealWorkspace.mockReturnValue({ primaryTabId: null })
 activateAndRevealWorkspace.mockClear()
@@ -271,7 +288,8 @@ activateTabAndFocusPane.mockClear()
 fetchWorktrees.mockClear()
 activateWorktreeListenerRef.current({
   worktreeId: 'folder:folder-1',
-  notificationPaneKey: paneKey
+  notificationPaneKey: paneKey,
+  executionHostId: 'local'
 })
 await vi.waitFor(() => expect(activateAndRevealWorkspace).toHaveBeenCalledTimes(1))
 expect(fetchWorktrees).not.toHaveBeenCalled()
@@ -304,6 +322,7 @@ type NotifiedWorktreeActivation = Omit<
 > & {
   repoId?: string
   notificationPaneKey?: string | null
+  executionHostId?: ExecutionHostId
 }
 
 const activateNotifiedWorktree = async (
@@ -338,9 +357,13 @@ Runtime stream callers keep passing the existing required-repository shape. Only
 Import and reuse `isCurrentKnownPaneKey` from `@/components/terminal-pane/terminal-notification-state`. Add this local function:
 
 ```ts
-function focusCompletionNotificationSession(worktreeId: string, paneKey: string): void {
+function focusCompletionNotificationSession(
+  worktreeId: string,
+  paneKey: string,
+  executionHostId: ExecutionHostId
+): void {
   const state = useAppStore.getState()
-  if (!isCurrentKnownPaneKey(state, worktreeId, paneKey)) {
+  if (!isCurrentKnownPaneKey(state, worktreeId, paneKey, executionHostId)) {
     return
   }
   const target = parsePaneKey(paneKey)
@@ -359,8 +382,9 @@ Update the local IPC subscription so focus runs only after activation resolves:
 
 ```ts
 window.api.ui.onActivateWorktree(
-  ({ repoId, worktreeId, setup, startup, defaultTabs, notificationPaneKey }) => {
+  ({ repoId, worktreeId, setup, startup, defaultTabs, notificationPaneKey, executionHostId }) => {
     const notificationClick = notificationPaneKey !== undefined
+    const notificationExecutionHostId = normalizeExecutionHostId(executionHostId)
     void activateNotifiedWorktree(
       {
         type: 'activateWorktree',
@@ -369,13 +393,18 @@ window.api.ui.onActivateWorktree(
         ...(setup ? { setup } : {}),
         ...(startup ? { startup } : {}),
         ...(defaultTabs ? { defaultTabs } : {}),
-        ...(notificationClick ? { notificationPaneKey } : {})
+        ...(notificationClick ? { notificationPaneKey } : {}),
+        ...(notificationExecutionHostId ? { executionHostId: notificationExecutionHostId } : {})
       },
       { allowRuntimeEnvironment: notificationClick }
     )
       .then((activated) => {
-        if (activated && notificationPaneKey) {
-          focusCompletionNotificationSession(worktreeId, notificationPaneKey)
+        if (activated && notificationPaneKey && notificationExecutionHostId) {
+          focusCompletionNotificationSession(
+            worktreeId,
+            notificationPaneKey,
+            notificationExecutionHostId
+          )
         }
       })
       .catch((error) => {
@@ -407,6 +436,7 @@ git commit -m "feat(notifications): enter the originating session on click"
 ### Task 3: Verify the complete change
 
 **Files:**
+
 - Verify only; no additional production files.
 
 - [ ] **Step 1: Run focused notification coverage**

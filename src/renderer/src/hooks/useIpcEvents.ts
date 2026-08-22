@@ -183,6 +183,7 @@ import { getConnectionIdFromState } from '@/lib/connection-context'
 import { isNativeChatTranscriptLocalReadable } from '@/lib/native-chat-transcript-readability'
 import { acquireDirectSshDetectedWorktreeRefresh } from '@/store/slices/worktrees'
 import { createDirectSshWorktreeRefreshScheduler } from './direct-ssh-worktree-refresh-scheduler'
+import { activateNotificationRuntimeTarget } from './notification-runtime-navigation'
 import {
   createDirectSshReconnectCoordinator,
   type DirectSshPreparationInput,
@@ -1605,23 +1606,55 @@ export function useIpcEvents(): void {
               isCurrentLocalIntent: () => intent === latestLocalActivateWorktreeIntent
             }
           )
-            .then((activated) => {
-              if (
-                !activated ||
-                !notificationPaneKey ||
-                intent !== latestLocalActivateWorktreeIntent
-              ) {
+            .then(async (activated) => {
+              if (!activated || intent !== latestLocalActivateWorktreeIntent) {
+                return
+              }
+              const activateRuntimeWorktree = async (): Promise<void> => {
+                if (notificationExecutionHostId) {
+                  await activateNotificationRuntimeTarget({
+                    executionHostId: notificationExecutionHostId,
+                    worktreeId
+                  })
+                }
+              }
+              if (!notificationPaneKey) {
+                await activateRuntimeWorktree()
                 return
               }
               const state = useAppStore.getState()
-              if (!isCurrentKnownPaneKey(state, worktreeId, notificationPaneKey)) {
+              if (
+                !isCurrentKnownPaneKey(
+                  state,
+                  worktreeId,
+                  notificationPaneKey,
+                  notificationExecutionHostId ?? undefined
+                )
+              ) {
+                await activateRuntimeWorktree()
                 return
               }
               const pane = parsePaneKey(notificationPaneKey)
               if (!pane) {
+                await activateRuntimeWorktree()
                 return
               }
-              if (intent !== latestLocalActivateWorktreeIntent) {
+              if (
+                !notificationExecutionHostId ||
+                !(await activateNotificationRuntimeTarget({
+                  executionHostId: notificationExecutionHostId,
+                  worktreeId,
+                  tabId: pane.tabId,
+                  leafId: pane.leafId
+                })) ||
+                intent !== latestLocalActivateWorktreeIntent ||
+                !isCurrentKnownPaneKey(
+                  useAppStore.getState(),
+                  worktreeId,
+                  notificationPaneKey,
+                  notificationExecutionHostId
+                )
+              ) {
                 return
               }
               activateTabAndFocusPane(pane.tabId, pane.leafId, {
