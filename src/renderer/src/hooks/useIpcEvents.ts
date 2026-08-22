@@ -35,6 +35,7 @@ import type { RateLimitState } from '../../../shared/rate-limit-types'
 import type { DirectSshAuthority, SshConnectionState } from '../../../shared/ssh-types'
 import {
   LOCAL_EXECUTION_HOST_ID,
+  normalizeExecutionHostId,
   toRuntimeExecutionHostId,
   toSshExecutionHostId,
   type ExecutionHostId
@@ -952,8 +953,8 @@ export function useIpcEvents(): void {
         // Why: local CLI worktree events carry local ids; runtime activation comes via the remote stream, allowed separately.
         return false
       }
-      if (notificationPaneKey !== undefined && !executionHostId && isRuntimeEnvironmentActive()) {
-        // Why: legacy notifications lack owner identity; under a runtime, an unscoped fetch can select a same-id workspace on the wrong host.
+      if (notificationPaneKey !== undefined && !executionHostId) {
+        // Why: notifications must name their owner; an unscoped fetch can select a same-id workspace on another host.
         return false
       }
       if (!repoId) {
@@ -1585,6 +1586,7 @@ export function useIpcEvents(): void {
           executionHostId
         }) => {
           const intent = ++latestLocalActivateWorktreeIntent
+          const notificationExecutionHostId = normalizeExecutionHostId(executionHostId)
           void activateNotifiedWorktree(
             {
               type: 'activateWorktree',
@@ -1594,7 +1596,9 @@ export function useIpcEvents(): void {
               ...(startup ? { startup } : {}),
               ...(defaultTabs ? { defaultTabs } : {}),
               ...(notificationPaneKey !== undefined ? { notificationPaneKey } : {}),
-              ...(executionHostId ? { executionHostId } : {})
+              ...(notificationExecutionHostId
+                ? { executionHostId: notificationExecutionHostId }
+                : {})
             },
             {
               allowRuntimeEnvironment: notificationPaneKey !== undefined,

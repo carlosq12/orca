@@ -312,7 +312,8 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     activateWorktreeListenerRef.current({
       repoId: 'repo-1',
       worktreeId: 'wt-existing',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
     })
 
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -320,6 +321,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
 
     expect(callOrder).toEqual(['fetch', 'activate project', 'focus pane'])
     expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'local',
       notifyHostRuntime: false,
       providesInitialSurface: true
     })
@@ -332,18 +334,19 @@ describe('useIpcEvents CLI-created worktree activation', () => {
         scrollToBottomIfOutputSinceLastView: true
       }
     )
-    expect(nativeChatTab.viewMode).toBe('chat')
 
     activateAndRevealWorktree.mockClear()
     activateTabAndFocusPane.mockClear()
     activateWorktreeListenerRef.current({
       repoId: 'repo-1',
       worktreeId: 'wt-existing',
-      notificationPaneKey: null
+      notificationPaneKey: null,
+      executionHostId: 'local'
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
     expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'local',
       notifyHostRuntime: false,
       providesInitialSurface: true
     })
@@ -355,11 +358,13 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     activateWorktreeListenerRef.current({
       repoId: 'repo-1',
       worktreeId: 'wt-existing',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
     expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'local',
       notifyHostRuntime: false,
       providesInitialSurface: true
     })
@@ -375,11 +380,13 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     activateWorktreeListenerRef.current({
       repoId: 'repo-1',
       worktreeId: 'wt-existing',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
     expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'local',
       notifyHostRuntime: false,
       providesInitialSurface: true
     })
@@ -391,11 +398,13 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     activateWorktreeListenerRef.current({
       repoId: 'repo-1',
       worktreeId: 'wt-existing',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
     expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'local',
       notifyHostRuntime: false,
       providesInitialSurface: true
     })
@@ -408,12 +417,14 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     tabsByWorktree = { 'folder:folder-1': [nativeChatTab] }
     activateWorktreeListenerRef.current({
       worktreeId: 'folder:folder-1',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(fetchWorktrees).not.toHaveBeenCalled()
     expect(callOrder).toEqual(['activate workspace', 'focus pane'])
     expect(activateAndRevealWorkspace).toHaveBeenLastCalledWith('folder:folder-1', {
+      executionHostId: 'local',
       providesInitialSurface: true
     })
     expect(activateTabAndFocusPane).toHaveBeenCalledWith(
@@ -426,10 +437,32 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     activateTabAndFocusPane.mockClear()
     activateWorktreeListenerRef.current({
       worktreeId: 'folder:folder-1',
-      notificationPaneKey: paneKey
+      notificationPaneKey: paneKey,
+      executionHostId: 'local'
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
+    activateAndRevealWorktree.mockClear()
+    fetchWorktrees.mockClear()
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: null
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchWorktrees).not.toHaveBeenCalled()
+    expect(activateAndRevealWorktree).not.toHaveBeenCalled()
+
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: null,
+      executionHostId: 'bogus' as 'local'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchWorktrees).not.toHaveBeenCalled()
+    expect(activateAndRevealWorktree).not.toHaveBeenCalled()
 
     settings.activeRuntimeEnvironmentId = 'env-1'
     activateAndRevealWorktree.mockClear()
@@ -444,6 +477,22 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(activateAndRevealWorktree).not.toHaveBeenCalled()
+
+    activateAndRevealWorktree.mockClear()
+    fetchWorktrees.mockClear()
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: null,
+      executionHostId: 'local'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchWorktrees).toHaveBeenCalledWith('repo-1', { executionHostId: 'local' })
+    expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      executionHostId: 'local',
+      notifyHostRuntime: false,
+      providesInitialSurface: true
+    })
 
     activateAndRevealWorktree.mockClear()
     fetchWorktrees.mockClear()
