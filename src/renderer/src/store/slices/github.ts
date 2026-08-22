@@ -45,7 +45,7 @@ import {
   sortWorkItemsByNumber,
   PER_REPO_FETCH_LIMIT
 } from '../../../../shared/work-items'
-import { deriveCheckStatusFromChecks, syncPRChecksStatus } from './github-checks'
+import { applyDerivedPRCheckStatuses, syncPRChecksStatus } from './github-checks'
 import {
   callRuntimeRpc,
   getActiveRuntimeTarget,
@@ -4310,7 +4310,7 @@ export const createGitHubSlice: StateCreator<AppState, [], [], GitHubSlice> = (s
                     event.outcome.fetchedAt - checksEntry.fetchedAt <
                       getPRChecksCacheTtl(checksEntry)
                   ) {
-                    return { ...pr, checksStatus: deriveCheckStatusFromChecks(checksEntry.data) }
+                    return applyDerivedPRCheckStatuses(pr, checksEntry.data)
                   }
                   return pr
                 })()

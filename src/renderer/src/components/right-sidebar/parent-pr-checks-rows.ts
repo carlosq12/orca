@@ -76,7 +76,9 @@ export function summarizeParentPrChecksRows(
   return {
     attached: rows.length,
     knownReview: rows.filter((row) => row.reviewLabel !== null && row.status !== 'noReview').length,
-    failing: rows.filter((row) => row.group === 'needsAttention').length,
+    failing: rows.filter((row) => row.group === 'needsAttention' && row.status !== 'cancelled')
+      .length,
+    cancelled: rows.filter((row) => row.status === 'cancelled').length,
     pending: rows.filter((row) => row.group === 'pending').length,
     passing: rows.filter((row) => row.group === 'passing').length,
     noPr: rows.filter((row) => row.status === 'noReview').length,
@@ -142,7 +144,7 @@ function buildParentPrChecksRow(
     status,
     group: groupForRowStatus(status),
     checkTone: getRowCheckTone(status, review),
-    title: getRowTitle(args.worktree, branch, review, fallbackDisplay?.title),
+    title: review?.title ?? fallbackDisplay?.title ?? branch ?? args.worktree.displayName,
     reviewNumber: review?.number ?? fallbackDisplay?.number ?? null,
     reviewLabel: getReviewLabel(review, fallbackDisplay),
     reviewUrl: review?.url ?? fallbackDisplay?.url ?? null,
@@ -197,15 +199,6 @@ function getReviewSnapshot(
     review: hostedReviewEntry?.data === null ? null : undefined,
     hasCacheEntry: hostedReviewEntry !== undefined
   }
-}
-
-function getRowTitle(
-  worktree: Worktree,
-  branch: string | null,
-  review: HostedReviewInfo | null | undefined,
-  fallbackTitle: string | undefined
-): string {
-  return review?.title ?? fallbackTitle ?? branch ?? worktree.displayName
 }
 
 function getReviewLabel(

@@ -2,6 +2,7 @@ import { GitMerge, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-reac
 import { cn } from '@/lib/utils'
 import { PullRequestIcon } from './WorktreeCardHelpers'
 import type { WorktreeCardPrDisplay } from './worktree-card-pr-display'
+import type { CheckPresentationStatus } from '../../../../shared/github/pull-request-types'
 
 export function getReviewLabel(review: WorktreeCardPrDisplay): 'MR' | 'PR' {
   return review.provider === 'gitlab' ? 'MR' : 'PR'
@@ -21,6 +22,12 @@ export function getProviderName(review: WorktreeCardPrDisplay): string {
     return 'Gitea'
   }
   return 'GitHub'
+}
+
+export function getReviewCheckStatus(
+  review: WorktreeCardPrDisplay
+): CheckPresentationStatus | undefined {
+  return review.checkPresentationStatus ?? review.status
 }
 
 // Why: the glyph must carry review state — tone alone made a draft with failing
@@ -49,13 +56,17 @@ function getCheckTone(review: WorktreeCardPrDisplay): string | null {
   if (review.state && review.state !== 'open') {
     return null
   }
-  if (review.status === 'failure') {
+  const status = getReviewCheckStatus(review)
+  if (status === 'failure') {
     return 'text-rose-500/85'
   }
-  if (review.status === 'pending') {
+  if (status === 'cancelled') {
+    return 'text-muted-foreground/60'
+  }
+  if (status === 'pending') {
     return 'text-amber-500/85'
   }
-  if (review.state === 'open' && review.status === 'success') {
+  if (review.state === 'open' && status === 'success') {
     return 'text-emerald-500/80'
   }
   return null
