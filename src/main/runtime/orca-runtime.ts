@@ -39,7 +39,10 @@ import {
   type TerminalTitleTracker
 } from '../../shared/terminal-output-side-effects'
 import { getDecorativeAgentTitleSignature } from '../../shared/agent-decorative-title-signature'
-import { createCommandCodeOutputStatusDetector } from '../../shared/command-code-output-status'
+import {
+  AGENT_OUTPUT_STATUS_PROFILES,
+  createAgentOutputStatusObserver
+} from '../../shared/agent-output-status-profiles'
 import type {
   TerminalSideEffectBatch,
   TerminalSideEffectFact
@@ -12610,13 +12613,40 @@ export class OrcaRuntimeService {
   private createTerminalSideEffectCommandCodeDetector(
     ptyId: string
   ): NonNullable<RuntimePtyTitleTrackerEntry['commandCodeDetector']> {
-    return createCommandCodeOutputStatusDetector({
+    // Why: Command Code keeps its legacy fact kinds so what hosts publish for it
+    // is unchanged for older clients; other scraped agents use the generic kinds.
+    const feedsLifecycle = new Set(
+      AGENT_OUTPUT_STATUS_PROFILES.filter((p) => p.feedsPromptLifecycle).map((p) => p.agent)
+    )
+    return createAgentOutputStatusObserver({
       startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
-      onWorking: (prompt) => {
-        this.recordTerminalSideEffectFact(ptyId, { kind: 'command-code-working', prompt })
+      onWorking: (agent, prompt) => {
+        this.recordTerminalSideEffectFact(
+          ptyId,
+          agent === 'command-code'
+            ? { kind: 'command-code-working', prompt }
+            : { kind: 'agent-output-working', agent, prompt }
+        )
+        if (feedsLifecycle.has(agent)) {
+          this.recordAgentPromptLifecycleState(ptyId, 'working')
+        }
       },
-      onDone: (prompt) => {
-        this.recordTerminalSideEffectFact(ptyId, { kind: 'command-code-done', prompt })
+      onDone: (agent, prompt) => {
+        this.recordTerminalSideEffectFact(
+          ptyId,
+          agent === 'command-code'
+            ? { kind: 'command-code-done', prompt }
+            : { kind: 'agent-output-done', agent, prompt }
+        )
+        if (feedsLifecycle.has(agent)) {
+          this.recordAgentPromptLifecycleState(ptyId, 'idle')
+        }
+      },
+      onWaiting: (agent, prompt) => {
+        this.recordTerminalSideEffectFact(ptyId, { kind: 'agent-output-waiting', agent, prompt })
+        if (feedsLifecycle.has(agent)) {
+          this.recordAgentPromptLifecycleState(ptyId, 'permission')
+        }
       }
     })
   }
