@@ -214,7 +214,7 @@ describe('dispatchTerminalNotification', () => {
 
       dispatchCompletedPane()
 
-      expect(getLastNotificationDispatchArg()?.executionHostId).toBe(hostId)
+      expect(getLastNotificationDispatchArg()!.executionHostId).toBe(hostId)
     }
   )
 
