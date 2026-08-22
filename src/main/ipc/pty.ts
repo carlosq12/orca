@@ -58,6 +58,7 @@ import {
 } from '../../shared/local-windows-terminal-runtime'
 import { applyTerminalGitCredentialPromptGuard } from './terminal-git-credential-guard'
 import { openCodeHookService } from '../opencode/hook-service'
+import { resolveDefaultOpenCodeConfigDir } from '../opencode/config-source'
 import { mimoCodeHookService } from '../mimo/hook-service'
 import {
   getCommandTokenPathBasename,
@@ -1751,7 +1752,11 @@ function resolveOpenCodeSourceConfigDir(baseEnv: Record<string, string>): string
     return undefined
   }
 
-  return configDir ?? readSessionShellStartupEnvVar('OPENCODE_CONFIG_DIR', baseEnv)
+  const explicitConfigDir = configDir ?? readSessionShellStartupEnvVar('OPENCODE_CONFIG_DIR', baseEnv)
+  if (explicitConfigDir) {
+    return explicitConfigDir
+  }
+  return resolveDefaultOpenCodeConfigDir(baseEnv)
 }
 
 /**

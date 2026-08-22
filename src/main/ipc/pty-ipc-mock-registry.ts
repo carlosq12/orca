@@ -23,6 +23,7 @@ export const getPathMock: Mock = vi.fn()
 export const loginPreflightExecFileMock: Mock = vi.fn()
 export const spawnMock: Mock = vi.fn()
 export const openCodeBuildPtyEnvMock: Mock = vi.fn()
+export const resolveDefaultOpenCodeConfigDirMock: Mock = vi.fn()
 export const mimoCodeBuildPtyEnvMock: Mock = vi.fn()
 export const isPwshAvailableMock: Mock = vi.fn()
 export const wslUncDirectoryExistsAsyncMock: Mock = vi.fn()
@@ -108,6 +109,10 @@ export const openCodeHookServiceModuleMock = () => ({
     buildPtyEnv: openCodeBuildPtyEnvMock,
     clearPty: openCodeClearPtyMock
   }
+})
+
+export const openCodeConfigSourceModuleMock = () => ({
+  resolveDefaultOpenCodeConfigDir: resolveDefaultOpenCodeConfigDirMock
 })
 
 export const mimoHookServiceModuleMock = () => ({
