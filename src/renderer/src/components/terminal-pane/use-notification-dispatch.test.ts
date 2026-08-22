@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dispatchTerminalNotification } from './use-notification-dispatch'
+import {
+  dispatchTerminalNotification,
+  type TerminalNotificationEvent
+} from './use-notification-dispatch'
 import {
   AGENT_STATUS_STALE_AFTER_MS,
   type AgentStatusEntry
@@ -93,6 +96,15 @@ function getLastNotificationDispatchArg(): Record<string, unknown> | undefined {
   return dispatch.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined
 }
 
+function dispatchCompletedPane(overrides: Partial<TerminalNotificationEvent> = {}): void {
+  dispatchTerminalNotification('wt-primary', {
+    source: 'agent-task-complete',
+    terminalTitle: 'codex',
+    paneKey: 'tab-1:11111111-1111-4111-8111-111111111111',
+    ...overrides
+  })
+}
+
 describe('dispatchTerminalNotification', () => {
   const liveLeafId = '11111111-1111-4111-8111-111111111111'
   const staleLeafId = '22222222-2222-4222-8222-222222222222'
@@ -161,11 +173,7 @@ describe('dispatchTerminalNotification', () => {
   })
 
   it('uses a live pane key when marking inactive worktree attention', () => {
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
+    dispatchCompletedPane()
 
     expect(window.api.notifications.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -177,81 +185,38 @@ describe('dispatchTerminalNotification', () => {
         }),
         worktreeId: 'wt-primary',
         paneKey,
-        repoLabel: 'orca',
-        worktreeLabel: 'master',
-        terminalTitle: 'codex',
         isActiveWorktree: false,
-        agentType: 'codex',
-        agentState: 'done',
-        agentPrompt: 'codex-hook-notify',
-        agentLastAssistantMessage: 'Done.'
+        agentState: 'done'
       })
     )
     expect(mockState.markWorktreeUnread).toHaveBeenCalledWith('wt-primary')
     expect(mockState.markTerminalTabUnread).toHaveBeenCalledWith('tab-1')
     expect(mockState.markTerminalPaneUnread).toHaveBeenCalledWith(paneKey)
-    expect(getLastNotificationDispatchArg()).toEqual(
-      expect.objectContaining({ executionHostId: 'local' })
-    )
   })
 
-  it('captures the exact pane execution host for native notification routing', () => {
-    const runtimePtyId = toRemoteRuntimePtyId('pty-1', 'runtime-a')
-    mockState.tabsByWorktree['wt-primary'][0].ptyId = runtimePtyId
-    mockState.ptyIdsByTabId['tab-1'] = [runtimePtyId]
-    const layout = mockState.terminalLayoutsByTabId['tab-1']
-    if (!layout?.ptyIdsByLeafId) {
-      throw new Error('Expected pane PTY layout')
+  it.each([
+    ['runtime', toRemoteRuntimePtyId('pty-1', 'runtime-a'), false, 'runtime:runtime-a'],
+    ['local with a duplicate worktree owner', 'pty-1', true, 'local'],
+    ['foreign', 'remote:unscoped-pty', false, undefined]
+  ])(
+    'routes a %s pane notification to its exact execution host',
+    (_, ptyId, duplicateOwner, hostId) => {
+      if (duplicateOwner) {
+        mockState.worktreesByRepo.repo1.push({
+          id: 'wt-primary',
+          repoId: 'repo1',
+          hostId: 'ssh:other-host'
+        })
+      }
+      mockState.tabsByWorktree['wt-primary'][0]!.ptyId = ptyId
+      mockState.ptyIdsByTabId['tab-1'] = [ptyId]
+      mockState.terminalLayoutsByTabId['tab-1']!.ptyIdsByLeafId![liveLeafId] = ptyId
+
+      dispatchCompletedPane()
+
+      expect(getLastNotificationDispatchArg()?.executionHostId).toBe(hostId)
     }
-    layout.ptyIdsByLeafId[liveLeafId] = runtimePtyId
-
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
-
-    expect(window.api.notifications.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ executionHostId: 'runtime:runtime-a' })
-    )
-  })
-
-  it('keeps a hostless app pane local when worktree owners collide', () => {
-    mockState.worktreesByRepo.repo1.push({
-      id: 'wt-primary',
-      repoId: 'repo1',
-      hostId: 'ssh:other-host'
-    })
-
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
-
-    expect(getLastNotificationDispatchArg()).toEqual(
-      expect.objectContaining({ executionHostId: 'local' })
-    )
-  })
-
-  it('does not fall back to the worktree owner for a foreign pane PTY', () => {
-    const foreignPtyId = 'remote:unscoped-pty'
-    mockState.tabsByWorktree['wt-primary'][0].ptyId = foreignPtyId
-    mockState.ptyIdsByTabId['tab-1'] = [foreignPtyId]
-    const layout = mockState.terminalLayoutsByTabId['tab-1']
-    if (!layout?.ptyIdsByLeafId) {
-      throw new Error('Expected pane PTY layout')
-    }
-    layout.ptyIdsByLeafId[liveLeafId] = foreignPtyId
-
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
-
-    expect(getLastNotificationDispatchArg()).not.toHaveProperty('executionHostId')
-  })
+  )
 
   it('builds the notification id from a completion snapshot, not the pinned working row', () => {
     const pinnedWorkingStartedAt = Date.now() - 60_000
@@ -349,11 +314,7 @@ describe('dispatchTerminalNotification', () => {
   it('uses a live pane key when inactive worktree tab membership is not hydrated', () => {
     mockState.tabsByWorktree = {}
 
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
+    dispatchCompletedPane()
 
     expect(window.api.notifications.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

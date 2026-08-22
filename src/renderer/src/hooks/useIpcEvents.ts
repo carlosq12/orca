@@ -973,11 +973,9 @@ export function useIpcEvents(): void {
           : useAppStore.getState().getKnownWorktreeById(worktreeId)
       )
       // Why: fetch first so activation can resolve the CLI-created worktree; it arrived from main, not yet in renderer state.
-      if (executionHostId) {
-        await useAppStore.getState().fetchWorktrees(repoId, { executionHostId })
-      } else {
-        await useAppStore.getState().fetchWorktrees(repoId)
-      }
+      await (executionHostId
+        ? useAppStore.getState().fetchWorktrees(repoId, { executionHostId })
+        : useAppStore.getState().fetchWorktrees(repoId))
       if (options.isCurrentLocalIntent && !options.isCurrentLocalIntent()) {
         return false
       }
