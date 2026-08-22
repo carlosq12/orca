@@ -15,8 +15,9 @@ describe('useIpcEvents CLI-created worktree activation', () => {
   // the back/forward buttons ignoring the CLI-driven switch. This test pins
   // the handler to the canonical `activateAndRevealWorktree` helper, which
   // is the single place that records the visit in history.
-  it('uses immediate reveal only for newly fetched ui:activateWorktree targets', async () => {
+  it('routes ui:activateWorktree intents through their workspace activation paths', async () => {
     const activateAndRevealWorktree = vi.fn()
+    const activateAndRevealWorkspace = vi.fn()
     let worktreeKnown = false
     const fetchWorktrees = vi.fn().mockImplementation(async () => {
       worktreeKnown = true
@@ -24,7 +25,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     const activateWorktreeListenerRef: {
       current:
         | ((data: {
-            repoId: string
+            repoId?: string
             worktreeId: string
             setup?: { runnerScriptPath: string; envVars: Record<string, string> }
           }) => void)
@@ -87,6 +88,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     }))
     vi.doMock('@/lib/worktree-activation', () => ({
       activateAndRevealWorktree,
+      activateAndRevealWorkspace,
       ensureWorktreeHasInitialTerminal: vi.fn()
     }))
     vi.doMock('@/components/sidebar/visible-worktrees', () => ({
@@ -131,7 +133,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
           onWorktreeHistoryNavigate: () => () => {},
           onActivateWorktree: (
             listener: (data: {
-              repoId: string
+              repoId?: string
               worktreeId: string
               setup?: { runnerScriptPath: string; envVars: Record<string, string> }
             }) => void
@@ -271,6 +273,14 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     expect(activateAndRevealWorktree).toHaveBeenCalledWith('wt-existing', {
       notifyHostRuntime: false
     })
+
+    activateAndRevealWorktree.mockClear()
+    fetchWorktrees.mockClear()
+    activateWorktreeListenerRef.current({ worktreeId: 'folder:folder-1' })
+
+    expect(fetchWorktrees).not.toHaveBeenCalled()
+    expect(activateAndRevealWorktree).not.toHaveBeenCalled()
+    expect(activateAndRevealWorkspace).toHaveBeenCalledWith('folder:folder-1')
   })
 
   it('routes local and runtime worktree events to their owning hosts', async () => {

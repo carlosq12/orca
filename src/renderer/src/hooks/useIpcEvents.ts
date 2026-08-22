@@ -1539,12 +1539,7 @@ export function useIpcEvents(): void {
           if (isRuntimeEnvironmentActive()) {
             return
           }
-          activateAndRevealWorktree(worktreeId, {
-            ...(setup ? { setup } : {}),
-            ...(startup ? { startup } : {}),
-            ...(defaultTabs ? { defaultTabs } : {}),
-            notifyHostRuntime: false
-          })
+          activateAndRevealWorkspace(worktreeId)
           return
         }
         void activateNotifiedWorktree(
