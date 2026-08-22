@@ -16,10 +16,26 @@ describe('useIpcEvents CLI-created worktree activation', () => {
   // the handler to the canonical `activateAndRevealWorktree` helper, which
   // is the single place that records the visit in history.
   it('routes ui:activateWorktree intents through their workspace activation paths', async () => {
-    const activateAndRevealWorktree = vi.fn()
-    const activateAndRevealWorkspace = vi.fn()
+    const callOrder: string[] = []
+    const activateAndRevealWorktree = vi.fn(() => {
+      callOrder.push('activate project')
+      return { primaryTabId: 'tab-native' }
+    })
+    const activateAndRevealWorkspace = vi.fn((): { primaryTabId: string } | false => {
+      callOrder.push('activate workspace')
+      return { primaryTabId: 'tab-folder' }
+    })
+    const activateTabAndFocusPane = vi.fn(() => {
+      callOrder.push('focus pane')
+    })
+    const settings = { activeRuntimeEnvironmentId: null as string | null, terminalFontSize: 13 }
+    const nativeChatTab = { id: 'tab-native', ptyId: 'pty-native', viewMode: 'native-chat' }
+    let tabsByWorktree: Record<string, (typeof nativeChatTab)[]> = {
+      'wt-existing': [nativeChatTab]
+    }
     let worktreeKnown = false
     const fetchWorktrees = vi.fn().mockImplementation(async () => {
+      callOrder.push('fetch')
       worktreeKnown = true
     })
     const activateWorktreeListenerRef: {
@@ -28,6 +44,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
             repoId?: string
             worktreeId: string
             setup?: { runnerScriptPath: string; envVars: Record<string, string> }
+            notificationPaneKey?: string | null
           }) => void)
         | null
     } = { current: null }
@@ -78,7 +95,10 @@ describe('useIpcEvents CLI-created worktree activation', () => {
           enqueueSshCredentialRequest: vi.fn(),
           removeSshCredentialRequest: vi.fn(),
           clearTabPtyId: vi.fn(),
-          settings: { terminalFontSize: 13 }
+          tabsByWorktree,
+          terminalLayoutsByTabId: {},
+          suppressedPtyExitIds: {},
+          settings
         })
       }
     }))
@@ -91,6 +111,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
       activateAndRevealWorkspace,
       ensureWorktreeHasInitialTerminal: vi.fn()
     }))
+    vi.doMock('@/lib/activate-tab-and-focus-pane', () => ({ activateTabAndFocusPane }))
     vi.doMock('@/components/sidebar/visible-worktrees', () => ({
       getVisibleWorktreeIds: () => []
     }))
@@ -281,11 +302,110 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     expect(fetchWorktrees).not.toHaveBeenCalled()
     expect(activateAndRevealWorktree).not.toHaveBeenCalled()
     expect(activateAndRevealWorkspace).toHaveBeenCalledWith('folder:folder-1')
+
+    activateAndRevealWorktree.mockClear()
+    fetchWorktrees.mockClear()
+    callOrder.length = 0
+    const paneKey = 'tab-native:123e4567-e89b-42d3-a456-426614174000'
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: paneKey
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(callOrder).toEqual(['fetch', 'activate project', 'focus pane'])
+    expect(activateAndRevealWorktree).toHaveBeenLastCalledWith('wt-existing', {
+      notifyHostRuntime: false,
+      providesInitialSurface: true
+    })
+    expect(activateTabAndFocusPane).toHaveBeenCalledWith(
+      'tab-native',
+      '123e4567-e89b-42d3-a456-426614174000',
+      {
+        ackPaneKeyOnSuccess: paneKey,
+        flashFocusedPane: true,
+        scrollToBottomIfOutputSinceLastView: true
+      }
+    )
+    expect(nativeChatTab.viewMode).toBe('native-chat')
+
+    activateAndRevealWorktree.mockClear()
+    activateTabAndFocusPane.mockClear()
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: null
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
+    expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
+    activateAndRevealWorktree.mockClear()
+    tabsByWorktree = { 'wt-existing': [] }
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: paneKey
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
+    expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
+    activateAndRevealWorktree.mockClear()
+    tabsByWorktree = { 'wt-other': [nativeChatTab] }
+    activateWorktreeListenerRef.current({
+      repoId: 'repo-1',
+      worktreeId: 'wt-existing',
+      notificationPaneKey: paneKey
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).toHaveBeenCalledOnce()
+    expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
+    activateAndRevealWorkspace.mockClear()
+    activateTabAndFocusPane.mockClear()
+    fetchWorktrees.mockClear()
+    callOrder.length = 0
+    tabsByWorktree = { 'folder:folder-1': [nativeChatTab] }
+    activateWorktreeListenerRef.current({
+      worktreeId: 'folder:folder-1',
+      notificationPaneKey: paneKey
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchWorktrees).not.toHaveBeenCalled()
+    expect(callOrder).toEqual(['activate workspace', 'focus pane'])
+    expect(activateAndRevealWorkspace).toHaveBeenLastCalledWith('folder:folder-1', {
+      providesInitialSurface: true
+    })
+    expect(activateTabAndFocusPane).toHaveBeenCalledWith(
+      'tab-native',
+      '123e4567-e89b-42d3-a456-426614174000',
+      expect.anything()
+    )
+
+    activateAndRevealWorkspace.mockReturnValueOnce(false)
+    activateTabAndFocusPane.mockClear()
+    activateWorktreeListenerRef.current({
+      worktreeId: 'folder:folder-1',
+      notificationPaneKey: paneKey
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateTabAndFocusPane).not.toHaveBeenCalled()
+
+    settings.activeRuntimeEnvironmentId = 'env-1'
+    activateAndRevealWorktree.mockClear()
+    activateWorktreeListenerRef.current({ repoId: 'repo-1', worktreeId: 'wt-existing' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(activateAndRevealWorktree).not.toHaveBeenCalled()
   })
 
   it('routes local and runtime worktree events to their owning hosts', async () => {
     const fetchWorktrees = vi.fn()
     const fetchWorktreeLineage = vi.fn()
+    const activateAndRevealWorktree = vi.fn()
     // Mutable so the test can drop the runtime mid-run and prove the local flag
     // is origin-based, not a sample of runtime state.
     const mockSettings: { activeRuntimeEnvironmentId: string | null; terminalFontSize: number } = {
@@ -364,7 +484,7 @@ describe('useIpcEvents CLI-created worktree activation', () => {
       applyUIZoom: vi.fn()
     }))
     vi.doMock('@/lib/worktree-activation', () => ({
-      activateAndRevealWorktree: vi.fn(),
+      activateAndRevealWorktree,
       ensureWorktreeHasInitialTerminal: vi.fn()
     }))
     vi.doMock('@/components/sidebar/visible-worktrees', () => ({
@@ -546,6 +666,19 @@ describe('useIpcEvents CLI-created worktree activation', () => {
     })
     expect(fetchWorktreeLineage).toHaveBeenCalledWith({
       executionHostId: 'runtime:env-1'
+    })
+
+    fetchWorktrees.mockClear()
+    runtimeOnResponse({
+      ok: true,
+      result: { type: 'activateWorktree', repoId: 'repo-1', worktreeId: 'wt-runtime' }
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(fetchWorktrees).toHaveBeenCalledWith('repo-1')
+    expect(activateAndRevealWorktree).toHaveBeenCalledWith('wt-runtime', {
+      notifyHostRuntime: false
     })
   })
 })
