@@ -1811,6 +1811,9 @@ type RuntimePtyTitleTrackerEntry = {
   // TUI output. Null when no side-effect consumer exists (headless serve) —
   // the scrape produces facts only.
   commandCodeDetector: { observe: (data: string) => boolean } | null
+  // Why: feeds recordAgentPromptLifecycleState for scraped agents that emit no
+  // hooks or title status (IBM Bob); independent of fact consumers.
+  promptLifecycleDetector: { observe: (data: string) => boolean } | null
 }
 
 // Why: the full OSC 9999 payload flows through emitTerminalAgentStatusEvents and
@@ -11868,6 +11871,7 @@ export class OrcaRuntimeService {
       // detector's bounded recent-text window; the detector strips remaining
       // control sequences itself, exactly like the renderer byte path.
       titleTrackerEntry.commandCodeDetector?.observe(agentStatusChunk.cleanData)
+      titleTrackerEntry.promptLifecycleDetector?.observe(agentStatusChunk.cleanData)
     } finally {
       titleTrackerEntry.applyingChunk = false
       try {
@@ -12410,13 +12414,16 @@ export class OrcaRuntimeService {
       lastMobileTitleGateKey: null,
       chunkTouchedSessionTabs: false,
       pendingFacts: [],
-      // Why: command-code facts exist only for the pty:sideEffect channel —
-      // headless serve skips the per-chunk scrape entirely. The detector
-      // self-arms on the Command Code banner; the spawn command (when main
-      // saw one) mirrors the renderer detector's startupCommand fast-arm.
+      // Why: scrape facts exist only for the pty:sideEffect channel — headless
+      // serve skips the per-chunk fact scrape. Detectors self-arm on their
+      // banner; the spawn command (when main saw one) mirrors the renderer
+      // detector's startupCommand fast-arm.
       commandCodeDetector: this.terminalSideEffectConsumerAvailable
         ? this.createTerminalSideEffectCommandCodeDetector(ptyId)
-        : null
+        : null,
+      // Why separate: IBM Bob has no hooks or title status, so prompt-submission
+      // verification depends on this scrape even when no consumer wants facts.
+      promptLifecycleDetector: this.createPromptLifecycleOutputObserver(ptyId)
     }
     this.ptyTitleTrackersByPtyId.set(ptyId, entry)
     return entry
@@ -12615,9 +12622,6 @@ export class OrcaRuntimeService {
   ): NonNullable<RuntimePtyTitleTrackerEntry['commandCodeDetector']> {
     // Why: Command Code keeps its legacy fact kinds so what hosts publish for it
     // is unchanged for older clients; other scraped agents use the generic kinds.
-    const feedsLifecycle = new Set(
-      AGENT_OUTPUT_STATUS_PROFILES.filter((p) => p.feedsPromptLifecycle).map((p) => p.agent)
-    )
     return createAgentOutputStatusObserver({
       startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
       onWorking: (agent, prompt) => {
@@ -12627,9 +12631,6 @@ export class OrcaRuntimeService {
             ? { kind: 'command-code-working', prompt }
             : { kind: 'agent-output-working', agent, prompt }
         )
-        if (feedsLifecycle.has(agent)) {
-          this.recordAgentPromptLifecycleState(ptyId, 'working')
-        }
       },
       onDone: (agent, prompt) => {
         this.recordTerminalSideEffectFact(
@@ -12638,17 +12639,29 @@ export class OrcaRuntimeService {
             ? { kind: 'command-code-done', prompt }
             : { kind: 'agent-output-done', agent, prompt }
         )
-        if (feedsLifecycle.has(agent)) {
-          this.recordAgentPromptLifecycleState(ptyId, 'idle')
-        }
       },
       onWaiting: (agent, prompt) => {
         this.recordTerminalSideEffectFact(ptyId, { kind: 'agent-output-waiting', agent, prompt })
-        if (feedsLifecycle.has(agent)) {
-          this.recordAgentPromptLifecycleState(ptyId, 'permission')
-        }
       }
     })
+  }
+
+  private createPromptLifecycleOutputObserver(
+    ptyId: string
+  ): RuntimePtyTitleTrackerEntry['promptLifecycleDetector'] {
+    const profiles = AGENT_OUTPUT_STATUS_PROFILES.filter((profile) => profile.feedsPromptLifecycle)
+    if (profiles.length === 0) {
+      return null
+    }
+    return createAgentOutputStatusObserver(
+      {
+        startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
+        onWorking: () => this.recordAgentPromptLifecycleState(ptyId, 'working'),
+        onDone: () => this.recordAgentPromptLifecycleState(ptyId, 'idle'),
+        onWaiting: () => this.recordAgentPromptLifecycleState(ptyId, 'permission')
+      },
+      profiles
+    )
   }
 
   private extractLastOsc7CwdForPty(
