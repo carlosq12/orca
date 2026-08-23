@@ -15,6 +15,8 @@ import { detectWslCommandsOnPath, type WslPreflightTarget } from './preflight-ws
 import { detectCommandsInInstallDirs } from './local-agent-install-dir-detection'
 import { getPreflightWslTarget, type PreflightRuntimeContext } from './preflight-runtime-target'
 import { hydrateShellPathForAgentDetection } from './agent-detection-shell-path'
+import { probeAgentHealth, probeAgentProviderHealth, updateAgent } from './agent-health-probe'
+import type { AgentHealthProvider, AgentUpdateResult } from '../../shared/agent-health'
 import {
   execCommandInWsl,
   execLocalPreflightCommand,
@@ -31,6 +33,15 @@ import {
   KNOWN_TUI_AGENT_DETECTION_COMMANDS,
   resolveDetectedTuiAgentIds
 } from './tui-agent-detection-commands'
+
+function parseAgentHealthProvider(args: unknown): AgentHealthProvider {
+  const provider =
+    typeof args === 'object' && args !== null && 'provider' in args ? args.provider : undefined
+  if (provider === 'claude' || provider === 'codex') {
+    return provider
+  }
+  throw new TypeError('Unsupported agent health provider')
+}
 
 export type PreflightStatus = {
   git: { installed: boolean }
@@ -307,6 +318,23 @@ export function registerPreflightHandlers(): void {
   ipcMain.handle('preflight:refreshAgents', async (_event, args?: PreflightRuntimeContext) => {
     return refreshShellPathAndDetectAgents(args)
   })
+
+  ipcMain.handle('preflight:probeAgentHealth', async (_event, args?: PreflightRuntimeContext) => {
+    return probeAgentHealth(args)
+  })
+
+  ipcMain.handle('preflight:probeAgentHealthProvider', async (_event, args: unknown) =>
+    probeAgentProviderHealth(
+      parseAgentHealthProvider(args),
+      args as PreflightRuntimeContext | undefined
+    )
+  )
+
+  ipcMain.handle(
+    'preflight:updateAgent',
+    async (_event, args: unknown): Promise<AgentUpdateResult> =>
+      updateAgent(parseAgentHealthProvider(args), args as PreflightRuntimeContext | undefined)
+  )
 
   // Why: remote worktrees need agent detection on the SSH host, not the local
   // machine. This handler forwards the same KNOWN_AGENT_COMMANDS list to the

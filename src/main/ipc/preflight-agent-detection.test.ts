@@ -436,4 +436,15 @@ describe('preflight', () => {
       expect.objectContaining({ distro: undefined, lane: 'probe' })
     )
   })
+
+  it.each(['preflight:probeAgentHealthProvider', 'preflight:updateAgent'])(
+    'rejects unsupported providers at the %s IPC boundary',
+    async (channel) => {
+      registerPreflightHandlers()
+
+      await expect(handlers[channel](undefined, { provider: 'other' })).rejects.toThrow(
+        'Unsupported agent health provider'
+      )
+    }
+  )
 })
