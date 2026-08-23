@@ -405,7 +405,11 @@ injected modules like `terminal-webview-reflow-injected.ts`):
   `src/session/session-back-press.ts` (`resolveSessionBackPress({ liveInputFocused, hardwareKeyboard }) → 'send-escape' | 'leave'`).
 - Key coverage: RN Android `TextInput.onKeyPress` does not deliver arrows/
   Ctrl. Two-tier plan:
-  1. **Now:** document the gap; accessory bar keys keep working.
+  1. **Now:** document the gap; accessory bar keys keep working. Known
+     limitation: hardware Escape reaches JS only as `hardwareBackPress`
+     (no `KeyEvent`), so it is routed to the PTY only once
+     `hasReceivedHardwareKeyEvent` is true — an Escape pressed before any
+     other hardware key since the last IME show still leaves the session.
   2. **Follow-up (separate task):** a `react-native-key-command`-style native
      listener is not available in Expo Go; implement
      `mobile/packages/expo-hardware-keys` (Expo module, `dispatchKeyEvent`
@@ -421,9 +425,11 @@ injected modules like `terminal-webview-reflow-injected.ts`):
   `isWideLayout`/`isTabletLayout` semantics unchanged for existing callers.
 - `app/h/_layout.tsx`: sidebar rule becomes `windowClass !== 'compact'`
   (currently `isWideLayout`, which requires *both* sides ≥ 600 — in a
-  1280×720 DeX window that is fine, but an 800×600 window should collapse
-  the sidebar; `minDetailWidth` already enforces it via clamp, so only the
-  hysteresis matters).
+  1280×720 DeX window that is fine, but an 800×600 window is `medium` and
+  keeps the sidebar: `clampSidebarToWindow` (`HOST_SIDEBAR_MIN_WIDTH` 280 +
+  `MIN_DETAIL_WIDTH` 320 = 600) guarantees both panes fit at every
+  non-compact width, so only the hysteresis matters — `windowClass` carries
+  the same ±24 dp margin as `isWideLayout`).
 - `session-panel-host.ts:33-42`: unchanged; `availableWidth` already comes
   from `onLayout`.
 
