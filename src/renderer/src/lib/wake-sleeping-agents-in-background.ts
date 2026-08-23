@@ -7,6 +7,7 @@ import { useAppStore } from '@/store'
 import type { SleepingAgentSessionRecord } from '../../../shared/agent-session-resume'
 import { parseLegacyNumericPaneKey, parsePaneKey } from '../../../shared/stable-pane-id'
 import { resumeSleepingAgentSessionsForWorktree } from './resume-sleeping-agent-session'
+import { clearWorktreeSleepIntent } from './worktree-sleep-intent'
 import {
   getProviderSessionClaimKey,
   isPassiveCompletedHibernationEvidence,
@@ -165,6 +166,11 @@ function getCanonicalPassiveWakeRecords(
  * spawn is awaited.
  */
 export function wakeSleepingAgentsForWorktreeInBackground(worktreeId: string): void {
+  // Why: a client opening the workspace is an explicit wake, so it releases the
+  // deliberate-sleep mark its panes are otherwise held cold by (#10205). This runs
+  // before the no-records return: a workspace slept with only plain shells has no
+  // sleeping-agent record, and leaving it marked would keep its panes cold forever.
+  clearWorktreeSleepIntent(worktreeId)
   const worktreeRecords = Object.values(
     useAppStore.getState().sleepingAgentSessionsByPaneKey
   ).filter((record) => record.worktreeId === worktreeId)

@@ -12,6 +12,8 @@ import { blocksCodexPaneInput } from '../codex-restart-notice-state'
 import { resolveLiveAgentStatusConnectionRouting } from '@/lib/agent-status-connection-ownership'
 import { scheduleRuntimeGraphSync } from '@/runtime/sync-runtime-graph'
 import { useAppStore } from '@/store'
+import { hasWorktreeSleepIntent } from '@/lib/worktree-sleep-intent'
+import { shouldStayColdForDeliberateSleep } from './deliberate-sleep-cold-start'
 import { getWorktreeMapFromState } from '@/store/selectors'
 import { parseWorkspaceKey } from '../../../../shared/workspace-scope'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
@@ -4793,6 +4795,15 @@ export function connectPanePty(
       startupGridSettleHandle = handle
     }
   }
+  const paneMustStayColdForDeliberateSleep = (): boolean =>
+    shouldStayColdForDeliberateSleep({
+      hasQueuedStartup: paneStartup !== null,
+      isPaneVisible: deps.isVisibleRef.current === true,
+      hasSleepIntent: hasWorktreeSleepIntent(deps.worktreeId),
+      activeWorktreeId: useAppStore.getState().activeWorktreeId,
+      worktreeId: deps.worktreeId
+    })
+
   const runDeferredConnect = (): void => {
     if (connectStarted) {
       return
@@ -9448,6 +9459,11 @@ export function connectPanePty(
           .catch((err) => {
             reportError(err instanceof Error ? err.message : String(err))
           })
+      } else if (paneMustStayColdForDeliberateSleep()) {
+        // Why: there is nothing to attach to, so spawning here would create the PTY
+        // that wakes a workspace the user deliberately slept (#10205). Stay cold; an
+        // activation or explicit wake clears the mark and re-runs this connect.
+        recordPtyConnectDiagnostic(`pane=${pane.id} -> SKIP SPAWN (deliberate sleep)`)
       } else {
         recordPtyConnectDiagnostic(`pane=${pane.id} -> FRESH SPAWN`)
         if (sleptRemoteColdRestoreStartup || hasSleepingAgentSession) {
