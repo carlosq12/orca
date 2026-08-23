@@ -8,7 +8,6 @@ import {
   AppState,
   Image,
   PanResponder,
-  PixelRatio,
   Pressable,
   StyleSheet,
   Text,
@@ -55,6 +54,7 @@ import {
 import { displayBrowserUrl, normalizeBrowserUrl } from './browser-url'
 import { MobileBrowserAddressField } from './MobileBrowserAddressField'
 import { resolveMobileBrowserAddressSync } from './mobile-browser-address-sync'
+import { usePixelRatio } from '../platform/use-pixel-ratio'
 
 export type MobileBrowserTab = {
   type: 'browser'
@@ -351,9 +351,10 @@ export function MobileBrowserPane({
     [applyFrame, clearFrameThrottle]
   )
 
+  const pixelRatio = usePixelRatio()
   const streamRequest = useMemo(
-    () => buildMobileBrowserScreencastRequest(layout, PixelRatio.get(), browserViewMode),
-    [browserViewMode, layout]
+    () => buildMobileBrowserScreencastRequest(layout, pixelRatio, browserViewMode),
+    [browserViewMode, layout, pixelRatio]
   )
 
   const frameGeometry = useMemo(
