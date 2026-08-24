@@ -43,6 +43,10 @@ import type {
   TerminalSideEffectBatch,
   TerminalSideEffectFact
 } from '../../shared/terminal-side-effect-facts'
+import {
+  COMMAND_FINISHED_LAUNCH_AUTHORITY_SETTLE_MS,
+  shouldRetireLaunchAuthorityOnCommandFinished
+} from './command-finished-launch-authority'
 import type { TerminalGitHubPRLink } from '../../shared/terminal-github-pr-link-detector'
 import { TerminalKittyKeyboardModeTracker } from '../../shared/terminal-kitty-keyboard-mode-tracker'
 import { parseTerminalKittyKeyboardFlags } from '../../shared/terminal-kitty-keyboard-flags'
@@ -56,7 +60,10 @@ import {
   type AgentStatusEntry
 } from '../../shared/agent-status-types'
 import { indexAgentStatusRowsByPaneKey } from '../agent-hooks/agent-status-pane-index'
-import type { AgentHookAuthorityAttestation } from '../agent-hooks/server'
+import type {
+  AgentHookAuthorityAttestation,
+  AgentHookPaneAuthorityStateReceipt
+} from '../agent-hooks/server'
 import type {
   AgentSessionClaimedSpawnResult,
   AgentSessionExecutionClaim,
@@ -2314,6 +2321,16 @@ type RestoredOrchestrationAuthorityReceipt = Readonly<{
   hostScope: OrchestrationCompatibilityTerminalAuthority['hostScope']
 }>
 
+type CommandFinishedLaunchAuthorityAttempt = Readonly<{
+  pty: RuntimePtyWorktreeRecord
+  lifecycleGeneration: number
+  launchToken: string | null
+  launchIncarnationId: PtyIncarnationId | null
+  incarnationId: PtyIncarnationId | null
+  restoredReceipt: RestoredOrchestrationAuthorityReceipt | null
+  hookAuthorityState: AgentHookPaneAuthorityStateReceipt | null
+}>
+
 type OrchestrationCompatibilitySshAttachmentAuthority = Extract<
   OrchestrationCompatibilityHostStamp,
   { kind: 'ssh' }
@@ -3632,6 +3649,12 @@ export class OrcaRuntimeService {
       }) => AgentHookAuthorityAttestation | null)
     | null
   private readonly retireAgentHookCompatibilityAuthorityFn: ((paneKey: string) => void) | null
+  private readonly captureAgentHookPaneAuthorityStateFn:
+    | ((paneKey: string) => AgentHookPaneAuthorityStateReceipt | null)
+    | null
+  private readonly retireAgentHookPaneAuthorityIfCurrentFn:
+    | ((receipt: AgentHookPaneAuthorityStateReceipt) => boolean)
+    | null
   private readonly canRecoverPersistentLocalPtysFn: () => boolean
   private readonly buildAgentHookPtyEnv: (() => Record<string, string>) | null
   private readonly getDesktopWindowStatusFn: () => RuntimeDesktopWindowStatus
@@ -3660,6 +3683,10 @@ export class OrcaRuntimeService {
   private restoredOrchestrationAuthorityByPtyId = new Map<
     string,
     RestoredOrchestrationAuthorityReceipt
+  >()
+  private launchAuthorityCommandFinishedAttemptByPtyId = new Map<
+    string,
+    CommandFinishedLaunchAuthorityAttempt | object
   >()
   private ptyControllerInventorySequence = 0
   private ptyControllerAggregateInventoryGeneration = 0
@@ -3713,6 +3740,12 @@ export class OrcaRuntimeService {
         terminalProvenance: 'current_runtime' | 'restored'
       }) => AgentHookAuthorityAttestation | null
       retireAgentHookCompatibilityAuthority?: (paneKey: string) => void
+      captureAgentHookPaneAuthorityState?: (
+        paneKey: string
+      ) => AgentHookPaneAuthorityStateReceipt | null
+      retireAgentHookPaneAuthorityIfCurrent?: (
+        receipt: AgentHookPaneAuthorityStateReceipt
+      ) => boolean
       canRecoverPersistentLocalPtys?: () => boolean
       // Why: codex-home paths for the Agent Session History scan must be sourced
       // here, not via the window-only registerCoreHandlers path — that path never
@@ -3755,6 +3788,9 @@ export class OrcaRuntimeService {
       deps?.attestAgentHookCompatibilityAuthority ?? null
     this.retireAgentHookCompatibilityAuthorityFn =
       deps?.retireAgentHookCompatibilityAuthority ?? null
+    this.captureAgentHookPaneAuthorityStateFn = deps?.captureAgentHookPaneAuthorityState ?? null
+    this.retireAgentHookPaneAuthorityIfCurrentFn =
+      deps?.retireAgentHookPaneAuthorityIfCurrent ?? null
     this.canRecoverPersistentLocalPtysFn = deps?.canRecoverPersistentLocalPtys ?? (() => true)
     // Why: configure the shared AiVault scan cache from a serve-mode-reachable
     // seam so the aiVault.listSessions RPC includes managed-Codex + WSL sessions
@@ -11459,7 +11495,7 @@ export class OrcaRuntimeService {
         this.recordTerminalSideEffectFact(ptyId, { kind: 'bell' })
         return
       case 'command-finished':
-        this.retirePtyAgentLaunchAuthority(ptyId)
+        void this.maybeRetireLaunchAuthorityAfterCommandFinished(ptyId).catch(() => {})
         this.recordTerminalSideEffectFact(ptyId, {
           kind: 'command-finished',
           exitCode: fact.exitCode
@@ -11748,7 +11784,7 @@ export class OrcaRuntimeService {
           this.confirmPtyAgentExit(ptyId)
         },
         onCommandFinished: (exitCode: number | null) => {
-          this.retirePtyAgentLaunchAuthority(ptyId)
+          void this.maybeRetireLaunchAuthorityAfterCommandFinished(ptyId).catch(() => {})
           this.recordTerminalSideEffectFact(ptyId, { kind: 'command-finished', exitCode })
         },
         onBell: () => {
@@ -13962,7 +13998,11 @@ export class OrcaRuntimeService {
     }
   }
 
-  private retirePtyAgentLaunchAuthority(ptyId: string): void {
+  private retirePtyAgentLaunchAuthority(
+    ptyId: string,
+    options?: { hookAuthorityAlreadyRetired?: boolean }
+  ): void {
+    this.launchAuthorityCommandFinishedAttemptByPtyId.delete(ptyId)
     const pty = this.ptysById.get(ptyId)
     if (!pty) {
       return
@@ -13986,9 +14026,112 @@ export class OrcaRuntimeService {
         paneKeys.add(makePaneKey(leaf.tabId, leaf.leafId))
       }
     }
-    for (const paneKey of paneKeys) {
-      this.retireAgentHookCompatibilityAuthorityFn?.(paneKey)
+    if (!options?.hookAuthorityAlreadyRetired) {
+      for (const paneKey of paneKeys) {
+        this.retireAgentHookCompatibilityAuthorityFn?.(paneKey)
+      }
     }
+  }
+
+  private isCommandFinishedLaunchAuthorityAttemptCurrent(
+    ptyId: string,
+    attempt: CommandFinishedLaunchAuthorityAttempt
+  ): boolean {
+    const pty = this.ptysById.get(ptyId)
+    return (
+      this.launchAuthorityCommandFinishedAttemptByPtyId.get(ptyId) === attempt &&
+      pty === attempt.pty &&
+      this.getPtyLifecycleGeneration(ptyId) === attempt.lifecycleGeneration &&
+      pty.launchToken === attempt.launchToken &&
+      pty.launchIncarnationId === attempt.launchIncarnationId &&
+      pty.incarnationId === attempt.incarnationId &&
+      (this.restoredOrchestrationAuthorityByPtyId.get(ptyId) ?? null) === attempt.restoredReceipt
+    )
+  }
+
+  private isAgentHookPaneAuthorityStateCurrent(
+    receipt: AgentHookPaneAuthorityStateReceipt
+  ): boolean {
+    const current = this.captureAgentHookPaneAuthorityStateFn?.(receipt.paneKey)
+    return (
+      current?.paneKey === receipt.paneKey &&
+      current.revision === receipt.revision &&
+      current.state === receipt.state
+    )
+  }
+
+  // Why: full-screen agents leak nested-shell OSC 133;D onto the main PTY.
+  // Retire launched-agent hook authority only after the execution host shows
+  // a shell in the foreground; a failed/null read is unverifiable, not exited.
+  private async maybeRetireLaunchAuthorityAfterCommandFinished(ptyId: string): Promise<void> {
+    const attemptToken = Object.freeze({})
+    this.launchAuthorityCommandFinishedAttemptByPtyId.set(ptyId, attemptToken)
+    const pty = this.ptysById.get(ptyId)
+    const restoredReceipt = this.restoredOrchestrationAuthorityByPtyId.get(ptyId) ?? null
+    if (!pty || (!pty.launchToken && !restoredReceipt)) {
+      return
+    }
+    const paneKey =
+      (pty.paneKey && parsePaneKey(pty.paneKey) ? pty.paneKey : null) ?? restoredReceipt?.paneKey
+    const hookAuthoritySeamAvailable =
+      this.captureAgentHookPaneAuthorityStateFn !== null &&
+      this.retireAgentHookPaneAuthorityIfCurrentFn !== null
+    const hookAuthorityState =
+      hookAuthoritySeamAvailable && paneKey
+        ? (this.captureAgentHookPaneAuthorityStateFn?.(paneKey) ?? null)
+        : null
+    if (hookAuthoritySeamAvailable && !hookAuthorityState) {
+      return
+    }
+    const attempt: CommandFinishedLaunchAuthorityAttempt = Object.freeze({
+      pty,
+      lifecycleGeneration: this.getPtyLifecycleGeneration(ptyId),
+      launchToken: pty.launchToken,
+      launchIncarnationId: pty.launchIncarnationId,
+      incarnationId: pty.incarnationId,
+      restoredReceipt,
+      hookAuthorityState
+    })
+    this.launchAuthorityCommandFinishedAttemptByPtyId.set(ptyId, attempt)
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, COMMAND_FINISHED_LAUNCH_AUTHORITY_SETTLE_MS)
+      if (typeof timer.unref === 'function') {
+        timer.unref()
+      }
+    })
+    if (
+      !this.isCommandFinishedLaunchAuthorityAttemptCurrent(ptyId, attempt) ||
+      (hookAuthoritySeamAvailable &&
+        (!attempt.hookAuthorityState ||
+          !this.isAgentHookPaneAuthorityStateCurrent(attempt.hookAuthorityState)))
+    ) {
+      return
+    }
+    let foregroundProcess: string | null = null
+    try {
+      foregroundProcess = (await this.ptyController?.confirmForegroundProcess?.(ptyId)) ?? null
+    } catch {
+      return
+    }
+    if (!this.isCommandFinishedLaunchAuthorityAttemptCurrent(ptyId, attempt)) {
+      return
+    }
+    if (!shouldRetireLaunchAuthorityOnCommandFinished(foregroundProcess)) {
+      return
+    }
+    if (
+      hookAuthoritySeamAvailable &&
+      (!attempt.hookAuthorityState ||
+        !this.retireAgentHookPaneAuthorityIfCurrentFn?.(attempt.hookAuthorityState))
+    ) {
+      return
+    }
+    if (!this.isCommandFinishedLaunchAuthorityAttemptCurrent(ptyId, attempt)) {
+      return
+    }
+    this.retirePtyAgentLaunchAuthority(ptyId, {
+      hookAuthorityAlreadyRetired: hookAuthoritySeamAvailable
+    })
   }
 
   async resolveTerminalCwd(handle: string): Promise<string | null> {
@@ -15232,6 +15375,10 @@ export class OrcaRuntimeService {
         this.markPtyLivenessUnverifiable(ptyId, SSH_EXIT_UNCONFIRMED_REASON)
       }
       this.restoredOrchestrationAuthorityByPtyId.delete(ptyId)
+      // Why: launch authority is deliberately preserved here (unverifiable, not
+      // exited), but the settle attempt is bookkeeping for an
+      // in-flight command-finished check that can no longer land.
+      this.launchAuthorityCommandFinishedAttemptByPtyId.delete(ptyId)
     } else {
       this.retirePtyAgentLaunchAuthority(ptyId)
     }
@@ -32901,6 +33048,7 @@ export class OrcaRuntimeService {
   private dropDisconnectedPtyRecord(ptyId: string): void {
     // Why: pruning can remove a PTY without the normal exit callback.
     this.advancePtyLifecycleGeneration(ptyId)
+    this.launchAuthorityCommandFinishedAttemptByPtyId.delete(ptyId)
     this.pairedRendererSessionOwnedPtyIds.delete(ptyId)
     this.ptysById.delete(ptyId)
     this.recentPtyOutputById.delete(ptyId)
