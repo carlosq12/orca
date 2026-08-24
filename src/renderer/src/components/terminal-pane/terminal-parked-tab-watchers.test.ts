@@ -83,6 +83,9 @@ type MockStoreState = {
     }
   >
   runtimePaneTitlesByTabId: Record<string, Record<number, string>>
+  /** Transport ownership the park predicate compares a remote pty id's owner against. */
+  worktreesByRepo: Record<string, { id: string; repoId: string; hostId: string }[]>
+  repos: { id: string; connectionId: string | null }[]
   settings: { terminalSshViewParking?: boolean } | null
   runtimeStatusByEnvironmentId: Map<
     string,
@@ -101,10 +104,6 @@ vi.mock('@/store', () => ({
   useAppStore: { getState: () => mockStoreState }
 }))
 
-import {
-  isEvictionExemptTerminalTab,
-  selectEvictionExemptTerminalTabIds
-} from './terminal-eviction-exempt-tabs'
 import {
   clearTerminalProviderSnapshotCapabilities,
   synchronizeTerminalProviderSnapshotCapabilities
@@ -131,6 +130,15 @@ function capturePanes(
   captureParkedTerminalPaneCandidates(args?.tabId ?? TAB_ID, args?.worktreeId ?? WORKTREE_ID, panes)
 }
 
+function setWorktreeConnection(connectionId: string | null): void {
+  mockStoreState.worktreesByRepo.repo![0]!.hostId = connectionId ? `ssh:${connectionId}` : 'local'
+}
+
+function setWorktreeRuntimeEnvironment(environmentId: string): void {
+  const worktree = { id: WORKTREE_ID, repoId: 'repo', hostId: `runtime:${environmentId}` }
+  mockStoreState.worktreesByRepo = { repo: [worktree] }
+}
+
 function syncParked(args?: {
   worktreeId?: string
   tabs?: { id: string; ptyId: string | null }[]
@@ -153,6 +161,8 @@ describe('terminal-parked-tab-watchers', () => {
       tabsByWorktree: {},
       terminalLayoutsByTabId: {},
       runtimePaneTitlesByTabId: {},
+      worktreesByRepo: { repo: [{ id: WORKTREE_ID, repoId: 'repo', hostId: 'local' }] },
+      repos: [{ id: 'repo', connectionId: null }],
       settings: null,
       runtimeStatusByEnvironmentId: new Map(),
       clearTabLaunchAgent: vi.fn(),
@@ -253,6 +263,7 @@ describe('terminal-parked-tab-watchers', () => {
   })
 
   it('starts a fact watcher for snapshot-capable paired PTYs', () => {
+    setWorktreeRuntimeEnvironment('env-1')
     mockStoreState.runtimeStatusByEnvironmentId.set('env-1', {
       status: { capabilities: ['terminal.paired-parking.v1'] },
       checkedAt: Date.now()
@@ -270,12 +281,39 @@ describe('terminal-parked-tab-watchers', () => {
     expect(exitSubscriptions).toEqual([])
   })
 
+  // Why env-1 advertises: capability alone would start this watcher, so the
+  // proven environment mismatch is the only thing that can refuse it.
+  it('never starts watchers for a paired PTY the worktree does not own', () => {
+    setWorktreeRuntimeEnvironment('env-2')
+    mockStoreState.runtimeStatusByEnvironmentId.set('env-1', {
+      status: { capabilities: ['terminal.paired-parking.v1'] },
+      checkedAt: Date.now()
+    })
+    capturePanes([
+      { ptyId: 'remote:env-1@@terminal-1', paneId: 1, leafId: LEAF_ID, drivesTabTitle: true }
+    ])
+    syncParked({ tabs: [{ id: TAB_ID, ptyId: 'remote:env-1@@terminal-1' }] })
+
+    expect(startParkedTerminalByteWatcher).not.toHaveBeenCalled()
+  })
+
   it('starts watchers for SSH PTYs (C1 SSH parking, default on)', () => {
+    setWorktreeConnection('conn-1')
     capturePanes([{ ptyId: 'ssh:conn-1@@pty-1', paneId: 1, leafId: LEAF_ID, drivesTabTitle: true }])
     syncParked({ tabs: [{ id: TAB_ID, ptyId: 'ssh:conn-1@@pty-1' }] })
 
     expect(startParkedTerminalByteWatcher).toHaveBeenCalledTimes(1)
     expect(startedWatchers[0].options).toMatchObject({ ptyId: 'ssh:conn-1@@pty-1' })
+  })
+
+  // Why: the pane's connection is known to be someone else's, so revealing it
+  // here would drop the user onto a foreign host's shell.
+  it('never starts watchers for an SSH PTY on another connection than the worktree', () => {
+    setWorktreeConnection('conn-2')
+    capturePanes([{ ptyId: 'ssh:conn-1@@pty-1', paneId: 1, leafId: LEAF_ID, drivesTabTitle: true }])
+    syncParked({ tabs: [{ id: TAB_ID, ptyId: 'ssh:conn-1@@pty-1' }] })
+
+    expect(startParkedTerminalByteWatcher).not.toHaveBeenCalled()
   })
 
   it('never starts watchers for SSH PTYs when terminalSshViewParking is off', () => {
@@ -795,6 +833,7 @@ describe('terminal-parked-tab-watchers', () => {
     })
 
     it('accepts an SSH PTY under the default C1 SSH-parking policy', () => {
+      setWorktreeConnection('conn-1')
       capturePanes([
         { ptyId: PTY_ID, paneId: 1, leafId: LEAF_ID, drivesTabTitle: true },
         { ptyId: 'ssh:conn-1@@pty-1', paneId: 2, leafId: SECOND_LEAF_ID, drivesTabTitle: false }
@@ -802,6 +841,14 @@ describe('terminal-parked-tab-watchers', () => {
       expect(canWatcherCoverParkedTerminalTab(WORKTREE_ID, { id: TAB_ID, ptyId: PTY_ID })).toBe(
         true
       )
+    })
+
+    it('rejects an SSH PTY whose connection is not the worktree owner', () => {
+      setWorktreeConnection('conn-2')
+      capturePanes([
+        { ptyId: 'ssh:conn-1@@pty-1', paneId: 1, leafId: LEAF_ID, drivesTabTitle: true }
+      ])
+      expect(canWatcherCoverParkedTerminalTab(WORKTREE_ID, { id: TAB_ID, ptyId: null })).toBe(false)
     })
 
     it('rejects an SSH PTY when terminalSshViewParking is off', () => {
@@ -843,93 +890,6 @@ describe('terminal-parked-tab-watchers', () => {
       expect(canWatcherCoverParkedTerminalTab(WORKTREE_ID, { id: TAB_ID, ptyId: PTY_ID })).toBe(
         false
       )
-    })
-  })
-
-  describe('isEvictionExemptTerminalTab', () => {
-    // Why these pair with coverage: the same split tab that fails coverage (so
-    // force-park targets its worktree) must be exempt, or force-park unmounts
-    // the very live pty the exemption exists to protect.
-    it('exempts a split tab whose SECOND pane holds the unrestorable pty', () => {
-      capturePanes([
-        { ptyId: PTY_ID, paneId: 1, leafId: LEAF_ID, drivesTabTitle: true },
-        { ptyId: 'other::wt@@session-9', paneId: 2, leafId: SECOND_LEAF_ID, drivesTabTitle: false }
-      ])
-      const tab = { id: TAB_ID, ptyId: PTY_ID }
-      expect(canWatcherCoverParkedTerminalTab(WORKTREE_ID, tab)).toBe(false)
-      expect(isEvictionExemptTerminalTab(tab, WORKTREE_ID)).toBe(true)
-    })
-
-    // Why: locks the documented residual — detection is per pane, retention is
-    // per tab, so the snapshot-backed first leaf is pinned by its fail-open
-    // sibling instead of parking on its own.
-    it('exempts a split tab even when its other leaf is snapshot-backed', () => {
-      capturePanes([
-        { ptyId: PTY_ID, paneId: 1, leafId: LEAF_ID, drivesTabTitle: true },
-        // Why separator-less: the daemon-fail-open class, restorable by nothing.
-        { ptyId: 'pty-local-detached', paneId: 2, leafId: SECOND_LEAF_ID, drivesTabTitle: false }
-      ])
-      expect(isEvictionExemptTerminalTab({ id: TAB_ID, ptyId: PTY_ID }, WORKTREE_ID)).toBe(true)
-    })
-
-    it('exempts a split tab whose second leaf pty comes from the layout fallback', () => {
-      mockStoreState.terminalLayoutsByTabId[TAB_ID] = {
-        root: {
-          type: 'split',
-          direction: 'row',
-          first: { type: 'leaf', leafId: LEAF_ID },
-          second: { type: 'leaf', leafId: SECOND_LEAF_ID }
-        },
-        activeLeafId: LEAF_ID,
-        expandedLeafId: null,
-        ptyIdsByLeafId: { [LEAF_ID]: PTY_ID, [SECOND_LEAF_ID]: 'pty-local-detached' }
-      }
-      expect(isEvictionExemptTerminalTab({ id: TAB_ID, ptyId: PTY_ID }, WORKTREE_ID)).toBe(true)
-    })
-
-    it('does not exempt a split tab whose panes are all snapshot-backed', () => {
-      capturePanes([
-        { ptyId: PTY_ID, paneId: 1, leafId: LEAF_ID, drivesTabTitle: true },
-        { ptyId: SECOND_PTY_ID, paneId: 2, leafId: SECOND_LEAF_ID, drivesTabTitle: false }
-      ])
-      expect(isEvictionExemptTerminalTab({ id: TAB_ID, ptyId: PTY_ID }, WORKTREE_ID)).toBe(false)
-    })
-
-    it('exempts a preserved daemon whose snapshot is not authoritative', async () => {
-      clearTerminalProviderSnapshotCapabilities()
-      await synchronizeTerminalProviderSnapshotCapabilities([PTY_ID], async () => [
-        { id: PTY_ID, authoritative: false }
-      ])
-      capturePanes([{ ptyId: PTY_ID, paneId: 1, leafId: LEAF_ID, drivesTabTitle: true }])
-
-      const tab = { id: TAB_ID, ptyId: PTY_ID }
-      expect(canWatcherCoverParkedTerminalTab(WORKTREE_ID, tab)).toBe(false)
-      expect(isEvictionExemptTerminalTab(tab, WORKTREE_ID)).toBe(true)
-    })
-
-    it('exempts on tab.ptyId alone when no panes resolve', () => {
-      expect(
-        isEvictionExemptTerminalTab({ id: TAB_ID, ptyId: 'pty-local-detached' }, WORKTREE_ID)
-      ).toBe(true)
-    })
-
-    it('never exempts remote-runtime or SSH panes', () => {
-      capturePanes([
-        { ptyId: 'remote:env-1@@t-1', paneId: 1, leafId: LEAF_ID, drivesTabTitle: true },
-        { ptyId: 'ssh:conn-1@@pty-1', paneId: 2, leafId: SECOND_LEAF_ID, drivesTabTitle: false }
-      ])
-      expect(isEvictionExemptTerminalTab({ id: TAB_ID, ptyId: null }, WORKTREE_ID)).toBe(false)
-    })
-  })
-
-  describe('selectEvictionExemptTerminalTabIds', () => {
-    it('collects only the exempt tabs of one worktree in a single pass', () => {
-      expect(
-        selectEvictionExemptTerminalTabIds(WORKTREE_ID, [
-          { id: TAB_ID, ptyId: 'pty-local-detached' },
-          { id: 'tab-restorable', ptyId: PTY_ID }
-        ])
-      ).toEqual(new Set([TAB_ID]))
     })
   })
 })

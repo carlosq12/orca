@@ -98,6 +98,12 @@ import {
 import { getRuntimeEnvironmentRevision } from './runtime-environment-revision'
 import { useRuntimeSessionMirrorEnvironmentKey } from './use-runtime-session-mirror-environment-key'
 import {
+  clearWebSessionTerminalParkAuthorityForEnvironment,
+  clearWebSessionTerminalParkAuthorityForWorktree,
+  replaceWebSessionTerminalParkAuthority,
+  resetWebSessionTerminalParkAuthorityForTests
+} from './web-session-terminal-park-authority'
+import {
   installWindowVisibilitySubscriptionParking,
   type WindowVisibilitySubscriptionSpec
 } from './window-visibility-subscription-parking'
@@ -661,6 +667,7 @@ export function decideWebSessionTabsSnapshot(
   })
   trackWebSessionTabsWorktree(environmentId, snapshot.worktree)
   recordAcceptedWebSessionTabsEnvironment(environmentId, snapshot)
+  replaceWebSessionTerminalParkAuthority(snapshot, environmentId)
   // Why: a mounted mirror that exhausted bounded polling needs fresh host evidence without subscribing to every store write.
   queueAcceptedWebSessionTerminalSnapshot(snapshot, environmentId)
   return WEB_SESSION_TABS_FRAME_APPLIED
@@ -743,6 +750,7 @@ export function resetWebSessionTabsSnapshotFreshnessForTests(): void {
   hostSessionTabMappingKeysByEnvironmentAndWorktree.clear()
   hostWorkingClientBoundaryByPaneKey.clear()
   resetWebSessionBrowserPlacementsForTests()
+  resetWebSessionTerminalParkAuthorityForTests()
 }
 
 export function _getWebSessionTabsTrackingCountsForTest(): {
@@ -784,6 +792,7 @@ function clearWebSessionTabsTrackingForWorktree(environmentId: string, worktreeI
   clearWebSessionReorderIntentsForWorktree({ environmentId }, worktreeId)
   clearWebSessionCloseIntentsForWorktree({ environmentId }, worktreeId)
   clearWebAgentSessionHandoffsForWorktree(environmentId, worktreeId)
+  clearWebSessionTerminalParkAuthorityForWorktree(environmentId, worktreeId)
   clearHostSessionTabIdMappings(environmentId, worktreeId)
   clearWebSessionBrowserPlacementsForWorktree(environmentId, worktreeId)
 }
@@ -840,6 +849,7 @@ export function clearWebSessionTabsTrackingForEnvironment(environmentId: string)
   }
   clearWebAgentSessionHandoffsForEnvironment(trimmedEnvironmentId)
   clearWebSessionBrowserPlacementsForEnvironment(trimmedEnvironmentId)
+  clearWebSessionTerminalParkAuthorityForEnvironment(trimmedEnvironmentId)
   clearHostSessionMirrorHydration(trimmedEnvironmentId)
   clearAllWebRuntimeWakeTerminalRespawn()
 }

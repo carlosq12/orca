@@ -12,8 +12,10 @@ import {
   classifyEvictionExemptTerminalPty,
   countEvictionExemptTabRoutes,
   formatEvictionExemptRouteCounts,
-  isEvictionExemptTerminalPty
+  isEvictionExemptTerminalPty,
+  type EvictionExemptTerminalPtyRoute
 } from '../terminal-pane/terminal-hidden-worktree-retention'
+import type { TerminalParkWorktreeOwner } from '../terminal-pane/terminal-park-pty-restore-eligibility'
 import {
   clearTerminalProviderSnapshotCapabilities,
   synchronizeTerminalProviderSnapshotCapabilities,
@@ -22,6 +24,8 @@ import {
 
 const WORKTREE_ID = 'wt-resettlement'
 const PTY_ID = `${WORKTREE_ID}${PTY_SESSION_ID_SEPARATOR}session-1`
+const LOCAL_OWNER = { kind: 'local' } as const
+const PANE_IDENTITY = { tabId: 'tab-1', leafId: 'leaf-1' } as const
 
 /** Drives synchronize past each retry deadline until the budget is exhausted. */
 async function exhaustRetryBudget(
@@ -56,7 +60,7 @@ describe('terminal provider snapshot capability re-settlement', () => {
 
     expect(failingResolver).toHaveBeenCalled()
     expect(terminalProviderHasAuthoritativeSnapshot(PTY_ID)).toBe(false)
-    expect(isEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID)).toBe(true)
+    expect(isEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID, LOCAL_OWNER, PANE_IDENTITY)).toBe(true)
   })
 
   it('re-consults a recovered resolver after the retry budget and clears the exemption', async () => {
@@ -65,7 +69,7 @@ describe('terminal provider snapshot capability re-settlement', () => {
     })
     const settledAtMs = await exhaustRetryBudget(failingResolver, 1_000)
     // The outage itself must leave the pty exempt.
-    expect(isEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID)).toBe(true)
+    expect(isEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID, LOCAL_OWNER, PANE_IDENTITY)).toBe(true)
 
     const healthyResolver = vi.fn(async (ids: string[]) =>
       ids.map((id) => ({ id, authoritative: true }))
@@ -79,29 +83,37 @@ describe('terminal provider snapshot capability re-settlement', () => {
 
     expect(healthyResolver).toHaveBeenCalled()
     expect(terminalProviderHasAuthoritativeSnapshot(PTY_ID)).toBe(true)
-    expect(isEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID)).toBe(false)
+    expect(isEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID, LOCAL_OWNER, PANE_IDENTITY)).toBe(false)
   })
 
   it('classifies exemption routes in parity with the predicate', async () => {
     const failOpenId = 'no-separator-daemon-fail-open'
     const foreignId = `other-worktree${PTY_SESSION_ID_SEPARATOR}session-9`
-    const sshId = 'ssh:host@@pty-1'
+    const sshId = 'ssh:conn-1@@pty-1'
+    const sshOwner: TerminalParkWorktreeOwner = { kind: 'ssh', connectionId: 'conn-1' }
+    const classify = (
+      id: string | null,
+      owner: TerminalParkWorktreeOwner = LOCAL_OWNER
+    ): EvictionExemptTerminalPtyRoute | null =>
+      classifyEvictionExemptTerminalPty(id, WORKTREE_ID, owner, PANE_IDENTITY)
 
-    expect(classifyEvictionExemptTerminalPty(failOpenId, WORKTREE_ID)).toBe('fail-open')
-    expect(classifyEvictionExemptTerminalPty(foreignId, WORKTREE_ID)).toBe('foreign-worktree')
-    expect(classifyEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID)).toBe('capability-unknown')
-    expect(classifyEvictionExemptTerminalPty(sshId, WORKTREE_ID)).toBeNull()
-    expect(classifyEvictionExemptTerminalPty(null, WORKTREE_ID)).toBeNull()
+    expect(classify(failOpenId)).toBe('fail-open')
+    expect(classify(foreignId)).toBe('foreign-worktree')
+    expect(classify(PTY_ID)).toBe('capability-unknown')
+    // An SSH pty is exempt exactly when this worktree cannot prove it owns the connection.
+    expect(classify(sshId, sshOwner)).toBeNull()
+    expect(classify(sshId)).toBe('remote-unowned')
+    expect(classify(null)).toBeNull()
 
     const healthyResolver = vi.fn(async (ids: string[]) =>
       ids.map((id) => ({ id, authoritative: true }))
     )
     await synchronizeTerminalProviderSnapshotCapabilities([PTY_ID], healthyResolver, 1_000)
-    expect(classifyEvictionExemptTerminalPty(PTY_ID, WORKTREE_ID)).toBeNull()
+    expect(classify(PTY_ID)).toBeNull()
 
     for (const id of [failOpenId, foreignId, sshId, PTY_ID, null]) {
-      expect(isEvictionExemptTerminalPty(id, WORKTREE_ID)).toBe(
-        classifyEvictionExemptTerminalPty(id, WORKTREE_ID) !== null
+      expect(isEvictionExemptTerminalPty(id, WORKTREE_ID, LOCAL_OWNER, PANE_IDENTITY)).toBe(
+        classify(id) !== null
       )
     }
   })
@@ -111,22 +123,25 @@ describe('terminal provider snapshot capability re-settlement', () => {
   it('buckets route counts per classification for the force-park breadcrumb', () => {
     const counts = countEvictionExemptTabRoutes(
       [
-        { ptyId: 'no-separator-daemon-fail-open' },
-        { ptyId: `other-worktree${PTY_SESSION_ID_SEPARATOR}session-9` },
-        { ptyId: PTY_ID },
-        { ptyId: null }
+        { id: 'tab-1', ptyId: 'no-separator-daemon-fail-open' },
+        { id: 'tab-2', ptyId: `other-worktree${PTY_SESSION_ID_SEPARATOR}session-9` },
+        { id: 'tab-3', ptyId: PTY_ID },
+        { id: 'tab-4', ptyId: 'ssh:conn-9@@pty-1' },
+        { id: 'tab-5', ptyId: null }
       ],
-      WORKTREE_ID
+      WORKTREE_ID,
+      LOCAL_OWNER
     )
 
     expect(counts).toEqual({
       failOpen: 1,
       foreignWorktree: 1,
       capabilityUnknown: 1,
+      remoteUnowned: 1,
       splitPane: 1
     })
     expect(formatEvictionExemptRouteCounts(counts)).toBe(
-      'routes=fail-open:1,foreign:1,capability:1,split-pane:1'
+      'routes=fail-open:1,foreign:1,capability:1,remote-unowned:1,split-pane:1'
     )
   })
 })

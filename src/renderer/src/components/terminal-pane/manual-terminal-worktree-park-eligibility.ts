@@ -43,6 +43,7 @@ export function canManuallyParkTerminalWorktreeRenderers(args: {
     canParkTerminalWorktreeRenderers({
       ...args,
       terminalTabs: withoutSettledActivationSpawn(args.terminalTabs, args.hasLivePty),
+      worktreeOwner: { kind: 'unknown' },
       // Why: the user asked for this park explicitly, so skip the hidden-duration
       // hysteresis the automatic path uses — but keep every safety gate below it.
       isVisible: false,

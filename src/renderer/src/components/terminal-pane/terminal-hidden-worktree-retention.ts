@@ -8,6 +8,11 @@ import {
   type ColdParkRetainCandidate,
   type TerminalColdParkPolicyOverrides
 } from './terminal-hidden-view-parking'
+import {
+  hasTerminalParkPtyOwnerAuthority,
+  type TerminalParkPaneIdentity,
+  type TerminalParkWorktreeOwner
+} from './terminal-park-pty-restore-eligibility'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 
 // Why these sizes: a retained hidden pane costs a measured ~2.5MB of V8 heap
@@ -55,30 +60,44 @@ export function hasPendingRetentionSpawnWork(
   return Boolean(tab.pendingActivationSpawn && (!tab.ptyId || !isRemoteRuntimePtyId(tab.ptyId)))
 }
 
-// Why: an eviction-exempt pty is a live local one a remount cannot restore
-// faithfully (daemon-fail-open/foreign ids or a preserved legacy daemon). Its
-// TAB keeps its mounted pane when the worktree force-parks.
+// Why: an eviction-exempt pty is either a live local one a remount cannot
+// restore faithfully or a remote one this worktree cannot authoritatively own.
+// Its TAB keeps its mounted pane when the worktree force-parks.
 // Per-PTY, not per-tab: the coverage veto that makes a worktree a retention
 // candidate walks every split pane, so the exemption must too (see
 // isEvictionExemptTerminalTab).
 export function isEvictionExemptTerminalPty(
   ptyId: string | null | undefined,
-  worktreeId: string
+  worktreeId: string,
+  worktreeOwner: TerminalParkWorktreeOwner,
+  paneIdentity: TerminalParkPaneIdentity
 ): boolean {
-  return classifyEvictionExemptTerminalPty(ptyId, worktreeId) !== null
+  return classifyEvictionExemptTerminalPty(ptyId, worktreeId, worktreeOwner, paneIdentity) !== null
 }
 
-export type EvictionExemptTerminalPtyRoute = 'fail-open' | 'foreign-worktree' | 'capability-unknown'
+export type EvictionExemptTerminalPtyRoute =
+  | 'fail-open'
+  | 'foreign-worktree'
+  | 'capability-unknown'
+  | 'remote-unowned'
 
 // Why routes: an all-exempt force-park frees nothing, and only per-route
-// counts in the field can say whether daemon fail-open ids or unresolved
-// snapshot capability dominates that degenerate case.
+// counts in the field can say whether daemon fail-open ids, unresolved
+// snapshot capability, or an unproven remote owner dominates that degenerate
+// case.
 export function classifyEvictionExemptTerminalPty(
   ptyId: string | null | undefined,
-  worktreeId: string
+  worktreeId: string,
+  worktreeOwner: TerminalParkWorktreeOwner,
+  paneIdentity: TerminalParkPaneIdentity
 ): EvictionExemptTerminalPtyRoute | null {
-  if (!ptyId || isRemoteRuntimePtyId(ptyId) || parseAppSshPtyId(ptyId)) {
+  if (!ptyId) {
     return null
+  }
+  if (isRemoteRuntimePtyId(ptyId) || parseAppSshPtyId(ptyId)) {
+    return hasTerminalParkPtyOwnerAuthority(ptyId, worktreeId, worktreeOwner, paneIdentity)
+      ? null
+      : 'remote-unowned'
   }
   const separatorIdx = ptyId.lastIndexOf(PTY_SESSION_ID_SEPARATOR)
   if (separatorIdx === -1) {
@@ -94,22 +113,27 @@ export type EvictionExemptRouteCounts = {
   failOpen: number
   foreignWorktree: number
   capabilityUnknown: number
+  remoteUnowned: number
   /** Tab-level pty classifies clean, so the exemption came from a split pane's pty. */
   splitPane: number
 }
 
 export function countEvictionExemptTabRoutes(
-  tabs: readonly Pick<TerminalTab, 'ptyId'>[],
-  worktreeId: string
+  tabs: readonly Pick<TerminalTab, 'id' | 'ptyId'>[],
+  worktreeId: string,
+  worktreeOwner: TerminalParkWorktreeOwner
 ): EvictionExemptRouteCounts {
   const counts: EvictionExemptRouteCounts = {
     failOpen: 0,
     foreignWorktree: 0,
     capabilityUnknown: 0,
+    remoteUnowned: 0,
     splitPane: 0
   }
   for (const tab of tabs) {
-    switch (classifyEvictionExemptTerminalPty(tab.ptyId, worktreeId)) {
+    // leafId null because this walks tab-level ptys; a split pane's pty lands in splitPane.
+    const identity: TerminalParkPaneIdentity = { tabId: tab.id, leafId: null }
+    switch (classifyEvictionExemptTerminalPty(tab.ptyId, worktreeId, worktreeOwner, identity)) {
       case 'fail-open':
         counts.failOpen += 1
         break
@@ -118,6 +142,9 @@ export function countEvictionExemptTabRoutes(
         break
       case 'capability-unknown':
         counts.capabilityUnknown += 1
+        break
+      case 'remote-unowned':
+        counts.remoteUnowned += 1
         break
       case null:
         counts.splitPane += 1
@@ -128,7 +155,7 @@ export function countEvictionExemptTabRoutes(
 }
 
 export function formatEvictionExemptRouteCounts(counts: EvictionExemptRouteCounts): string {
-  return `routes=fail-open:${counts.failOpen},foreign:${counts.foreignWorktree},capability:${counts.capabilityUnknown},split-pane:${counts.splitPane}`
+  return `routes=fail-open:${counts.failOpen},foreign:${counts.foreignWorktree},capability:${counts.capabilityUnknown},remote-unowned:${counts.remoteUnowned},split-pane:${counts.splitPane}`
 }
 
 export type TerminalWorktreeRetentionCandidate = {

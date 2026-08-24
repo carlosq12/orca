@@ -110,11 +110,16 @@ import { getTerminalWorktreeColdParkRecheckDelayMs } from './terminal-pane/termi
 import {
   TERMINAL_WORKTREE_COLD_PARK_DELAY_MS,
   canParkTerminalWorktreeRenderers,
-  isParkRestorableTerminalPty,
-  selectPairedRuntimeParkingEnvironmentIds,
   selectColdParkedTerminalWorktrees,
   type TerminalWorktreeColdParkCandidate
 } from './terminal-pane/terminal-hidden-view-parking'
+import { selectPairedRuntimeParkingEnvironmentIds } from './terminal-pane/terminal-park-pty-restore-eligibility'
+import {
+  getTerminalParkWorktreeOwner,
+  useTerminalParkWorktreeOwnerState
+} from './terminal-pane/terminal-park-worktree-owner'
+import { selectTerminalWorktreeParkAuthorityRevisionScopeKey } from './terminal-pane/terminal-park-authority-revision'
+import { useWebSessionTerminalParkAuthorityRevisionScopeKey } from '@/runtime/web-session-terminal-park-authority'
 import {
   TERMINAL_HIDDEN_WORKTREE_RETENTION_TTL_MS,
   countEvictionExemptTabRoutes,
@@ -150,6 +155,7 @@ import {
   type ActivityTerminalPortalTarget
 } from './activity/activity-terminal-portal'
 import { isRemoteRuntimePtyId } from '@/runtime/runtime-terminal-inspection'
+import { getRemoteRuntimePtyEnvironmentId } from '@/runtime/runtime-terminal-stream'
 import {
   activateWebRuntimeSessionTab,
   closeWebRuntimeSessionTab,
@@ -319,6 +325,7 @@ function Terminal(): React.JSX.Element | null {
     ],
     [allWorktrees, folderWorkspaces]
   )
+  const terminalParkWorktreeOwnerState = useTerminalParkWorktreeOwnerState()
   const activeWorktreeId = useAppStore((s) => s.activeWorktreeId)
   const renderedActiveWorktreeId = activeWorktreeId
   const activeWorktreeDeferralHostId = useAppStore((s) =>
@@ -338,6 +345,19 @@ function Terminal(): React.JSX.Element | null {
     () => selectPairedRuntimeParkingEnvironmentIds(runtimeStatusByEnvironmentId),
     [runtimeStatusByEnvironmentId]
   )
+  const terminalParkWorktreeIds = useMemo(
+    () => workspaceSurfaces.map((workspace) => workspace.id),
+    [workspaceSurfaces]
+  )
+  const terminalWorktreeParkAuthorityScopeKey = useAppStore((state) =>
+    selectTerminalWorktreeParkAuthorityRevisionScopeKey(
+      state,
+      terminalParkWorktreeIds,
+      tabsByWorktree
+    )
+  )
+  const terminalWorktreeParkAuthorityRevisionKey =
+    useWebSessionTerminalParkAuthorityRevisionScopeKey(terminalWorktreeParkAuthorityScopeKey)
   const terminalRetentionBudgetEnabled = useAppStore(
     (s) => s.settings?.terminalHiddenWorktreeRetentionBudget !== false
   )
@@ -918,7 +938,10 @@ function Terminal(): React.JSX.Element | null {
   // Worktree cold-park policy: hiddenSince bookkeeping, parked-set selection, and one recheck timer per deadline so React re-renders when hysteresis elapses instead of polling.
   useEffect(() => {
     const parkingTimers = terminalWorktreeParkingTimersRef.current
-    const parkingTabsByWorktree = useAppStore.getState().tabsByWorktree
+    const parkingStore = useAppStore.getState()
+    const parkingTabsByWorktree = parkingStore.tabsByWorktree
+    // Read with the tabs, not per tab: the owner check reads each tab's active leaf.
+    const parkingLayoutsByTabId = parkingStore.terminalLayoutsByTabId
     for (const timer of parkingTimers.values()) {
       window.clearTimeout(timer)
     }
@@ -981,7 +1004,11 @@ function Terminal(): React.JSX.Element | null {
 
       retentionCandidates.push({
         worktreeId,
-        terminalTabs: parkingTabsByWorktree[worktreeId] ?? [],
+        worktreeOwner: getTerminalParkWorktreeOwner(terminalParkWorktreeOwnerState, worktreeId),
+        terminalTabs: (parkingTabsByWorktree[worktreeId] ?? []).map((tab) => ({
+          ...tab,
+          activeLeafId: parkingLayoutsByTabId[tab.id]?.activeLeafId ?? null
+        })),
         isVisible,
         shouldMeasureHiddenWorktree,
         hasActivityTerminalPortal,
@@ -1111,7 +1138,11 @@ function Terminal(): React.JSX.Element | null {
         // can say whether fail-open ids or unresolved snapshot capability
         // dominates the degenerate case.
         if (evictableTabIds.length === 0 && forceParkedTabs.length > 0) {
-          const exemptRouteCounts = countEvictionExemptTabRoutes(forceParkedTabs, worktreeId)
+          const exemptRouteCounts = countEvictionExemptTabRoutes(
+            forceParkedTabs,
+            worktreeId,
+            getTerminalParkWorktreeOwner(terminalParkWorktreeOwnerState, worktreeId)
+          )
           warnTerminalLifecycleAnomaly('retention force-park freed no panes', {
             worktreeId,
             reason: `exemptTabs=${forceParkedTabs.length} ${formatEvictionExemptRouteCounts(exemptRouteCounts)}`
@@ -1190,6 +1221,8 @@ function Terminal(): React.JSX.Element | null {
     terminalProviderSnapshotCapabilityRevision,
     terminalRetentionBudgetEnabled,
     terminalSshParkingEnabled,
+    terminalParkWorktreeOwnerState,
+    terminalWorktreeParkAuthorityRevisionKey,
     workspaceSurfaces
   ])
   // Why here: downloads outlive the pane-local state of hidden (unmounted)
@@ -1330,12 +1363,13 @@ function Terminal(): React.JSX.Element | null {
       executionHostId: activeWorktreeDeferralHostId,
       pairedRuntimeParkingEnvironmentIds
     })
-    const isColdActivationPtyEligible = (ptyId: string): boolean =>
-      isRemoteRuntimePtyId(ptyId)
-        ? isParkRestorableTerminalPty(ptyId, renderedActiveWorktreeId, {
-            pairedRuntimeParkingEnvironmentIds
-          })
-        : terminalProviderHasAuthoritativeSnapshot(ptyId)
+    const isColdActivationPtyEligible = (ptyId: string): boolean => {
+      if (!isRemoteRuntimePtyId(ptyId)) {
+        return terminalProviderHasAuthoritativeSnapshot(ptyId)
+      }
+      const environmentId = getRemoteRuntimePtyEnvironmentId(ptyId)
+      return environmentId !== null && pairedRuntimeParkingEnvironmentIds.has(environmentId)
+    }
     if (lastActivationWorktreeIdRef.current !== renderedActiveWorktreeId) {
       lastActivationWorktreeIdRef.current = renderedActiveWorktreeId
       const tabById = new Map(worktreeTabs.map((tab) => [tab.id, tab]))

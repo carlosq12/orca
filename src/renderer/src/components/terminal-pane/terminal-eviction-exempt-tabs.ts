@@ -2,19 +2,22 @@
  * Eviction-exempt parked terminal tabs.
  *
  * Why: force-park unmounts restorable tabs under the hidden-worktree retention
- * budget, but some live local PTYs cannot reattach on remount. Those tabs must
- * keep their panes mounted so eviction does not orphan a live shell.
+ * budget, but live local PTYs without reattach and remote PTYs without exact
+ * owner authority must stay mounted so eviction cannot orphan a shell.
  */
 import { useAppStore } from '@/store'
 import { isEvictionExemptTerminalPty } from './terminal-hidden-worktree-retention'
+import { getTerminalParkWorktreeOwner } from './terminal-park-worktree-owner'
+import type { TerminalParkWorktreeOwner } from './terminal-park-pty-restore-eligibility'
+import { selectTerminalParkAuthorityEnvironmentKey } from './terminal-park-authority-revision'
 import {
   resolveParkedTerminalPaneCandidates,
   type ParkableTerminalTabModel
 } from './terminal-parked-tab-watchers'
 
 /**
- * Whether force-park must keep this tab's panes mounted: ANY of its pane PTYs is
- * one a remount could not reattach. Resolved from the same pane candidates as
+ * Whether force-park must keep this tab's panes mounted: ANY pane cannot safely
+ * reattach for this exact owner and pane identity. Resolved from the same candidates as
  * canWatcherCoverParkedTerminalTab — tab.ptyId is only the first leaf's PTY, so
  * a split tab whose SECOND leaf holds the unrestorable PTY fails coverage (and
  * so becomes a retention candidate) yet would otherwise look exempt-free and
@@ -31,14 +34,21 @@ import {
  */
 export function isEvictionExemptTerminalTab(
   tab: ParkableTerminalTabModel,
-  worktreeId: string
+  worktreeId: string,
+  resolvedWorktreeOwner?: TerminalParkWorktreeOwner
 ): boolean {
-  if (isEvictionExemptTerminalPty(tab.ptyId, worktreeId)) {
+  const state = useAppStore.getState()
+  const worktreeOwner = resolvedWorktreeOwner ?? getTerminalParkWorktreeOwner(state, worktreeId)
+  const panes = resolveParkedTerminalPaneCandidates(tab, state)
+  const isExempt = (ptyId: string | null, leafId: string | null): boolean =>
+    isEvictionExemptTerminalPty(ptyId, worktreeId, worktreeOwner, {
+      tabId: tab.id,
+      leafId
+    })
+  if (panes.some((pane) => isExempt(pane.ptyId, pane.leafId))) {
     return true
   }
-  return resolveParkedTerminalPaneCandidates(tab, useAppStore.getState()).some((pane) =>
-    isEvictionExemptTerminalPty(pane.ptyId, worktreeId)
-  )
+  return panes.every((pane) => pane.ptyId !== tab.ptyId) && isExempt(tab.ptyId, null)
 }
 
 /**
@@ -50,11 +60,12 @@ export function isEvictionExemptTerminalTab(
  */
 export function selectEvictionExemptTerminalTabIds(
   worktreeId: string,
-  tabs: readonly ParkableTerminalTabModel[]
+  tabs: readonly ParkableTerminalTabModel[],
+  resolvedWorktreeOwner?: TerminalParkWorktreeOwner
 ): ReadonlySet<string> {
   const exemptTabIds = new Set<string>()
   for (const tab of tabs) {
-    if (isEvictionExemptTerminalTab(tab, worktreeId)) {
+    if (isEvictionExemptTerminalTab(tab, worktreeId, resolvedWorktreeOwner)) {
       exemptTabIds.add(tab.id)
     }
   }
@@ -84,4 +95,13 @@ export function selectEvictionExemptTerminalTabLayoutKey(
       return `${tab.id}=${leafPtys}`
     })
     .join('|')
+}
+
+/** Exact paired sessions whose mirror evidence can change a local-owner exemption. */
+export function selectEvictionExemptTerminalTabAuthorityEnvironmentKey(
+  state: EvictionExemptTabLayoutState,
+  tabs: readonly ParkableTerminalTabModel[],
+  worktreeOwner: TerminalParkWorktreeOwner
+): string {
+  return selectTerminalParkAuthorityEnvironmentKey(state, tabs, worktreeOwner)
 }

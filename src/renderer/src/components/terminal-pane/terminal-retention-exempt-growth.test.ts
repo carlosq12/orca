@@ -23,6 +23,8 @@ import {
 
 const WORKTREE_COUNT = 8
 const TABS_PER_WORKTREE = 2
+// Every pty here is local, so the owner only has to be something that is not remote.
+const LOCAL_OWNER = { kind: 'local' } as const
 
 type GrowthTab = { id: string; ptyId: string }
 
@@ -117,7 +119,10 @@ describe('hidden-worktree retention with recovered capability', () => {
       }
       const evictable = new Set(
         selectForceParkEvictableTabIds(tabs, (tab) =>
-          isEvictionExemptTerminalPty(tab.ptyId, worktreeId(index))
+          isEvictionExemptTerminalPty(tab.ptyId, worktreeId(index), LOCAL_OWNER, {
+            tabId: tab.id,
+            leafId: null
+          })
         )
       )
       retainedMountedTabs += tabs.length - evictable.size

@@ -9,28 +9,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import { useAppStore } from '../../store'
-import {
-  findActivityTerminalPortal,
-  type ActivityTerminalPortalTarget
-} from '../activity/activity-terminal-portal'
+import type { ActivityTerminalPortalTarget } from '../activity/activity-terminal-portal'
 import { getTerminalTabColdParkRecheckDelayMs } from './terminal-cold-park-recheck-deadlines'
 import {
   TERMINAL_TAB_COLD_PARK_DELAY_MS,
-  selectPairedRuntimeParkingEnvironmentIds,
   selectColdParkedTerminalTabs
 } from './terminal-hidden-view-parking'
+import { selectPairedRuntimeParkingEnvironmentIds } from './terminal-park-pty-restore-eligibility'
+import { useTerminalParkWorktreeOwner } from './terminal-park-worktree-owner'
 import {
   recordParkVerdictFlips,
   type ParkVerdictFlipRecord
 } from './terminal-park-verdict-flip-telemetry'
 import { withholdUnparkableTerminalTabs } from './terminal-cold-park-withheld-tabs'
 import { getTerminalParkingPolicyOverrides } from './terminal-parking-e2e-overrides'
-import {
-  selectEvictionExemptTerminalTabIds,
-  selectEvictionExemptTerminalTabLayoutKey
-} from './terminal-eviction-exempt-tabs'
 import { selectSleepingRecordParkExemptTabIds } from './sleeping-record-park-exemption'
-import { canWatcherCoverParkedTerminalTab } from './terminal-parked-tab-watchers'
+import { useTerminalForceParkExemptTabIds } from './use-terminal-force-park-exempt-tabs'
+import { useTerminalParkAuthorityRevisionKey } from './terminal-park-authority-revision'
+import { selectRenderedParkedTerminalTabIds } from './terminal-rendered-parked-tab-ids'
 import { createTerminalTabActivationOrder } from './terminal-tab-activation-order'
 import { buildTerminalTabColdParkCandidates } from './terminal-tab-park-candidates'
 import {
@@ -39,12 +35,7 @@ import {
   useParkedTerminalWatcherSynchronization
 } from './use-parked-terminal-watcher-synchronization'
 
-type TerminalOverlayTabAssignment = {
-  groupId: string
-  isActiveInGroup: boolean
-}
-
-const EMPTY_TAB_IDS: ReadonlySet<string> = new Set()
+type TerminalOverlayTabAssignment = { groupId: string; isActiveInGroup: boolean }
 
 function haveSameTerminalTabIds(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   if (left.size !== right.size) {
@@ -105,10 +96,21 @@ export function useTerminalTabColdParking(args: {
   const terminalSshParkingEnabled = useAppStore(
     (state) => state.settings?.terminalSshViewParking !== false
   )
+  const terminalParkActiveLeafKey = useAppStore((state) =>
+    terminalTabs
+      .map((tab) => state.terminalLayoutsByTabId[tab.id]?.activeLeafId ?? '')
+      .join('\u0000')
+  )
+  const worktreeOwner = useTerminalParkWorktreeOwner(worktreeId)
   const runtimeStatusByEnvironmentId = useAppStore((state) => state.runtimeStatusByEnvironmentId)
   const pairedRuntimeParkingEnvironmentIds = useMemo(
     () => selectPairedRuntimeParkingEnvironmentIds(runtimeStatusByEnvironmentId),
     [runtimeStatusByEnvironmentId]
+  )
+  const terminalParkAuthorityRevisionKey = useTerminalParkAuthorityRevisionKey(
+    worktreeId,
+    terminalTabs,
+    worktreeOwner
   )
   const sleepingAgentSessionsByPaneKey = useAppStore(
     (state) => state.sleepingAgentSessionsByPaneKey
@@ -186,6 +188,10 @@ export function useTerminalTabColdParking(args: {
       measureParkCooldownUntilRef.current = null
     }
 
+    const activeLeafIds = terminalParkActiveLeafKey.split('\u0000')
+    // Why the leaf id is attached out here rather than inside the builder: the park-owner
+    // check is its only reader, and the leaf key is this hook's own store subscription.
+    // The builder maps terminalTabs in order, so the index stays aligned with the key.
     const candidates = buildTerminalTabColdParkCandidates({
       terminalTabs,
       assignments,
@@ -196,10 +202,14 @@ export function useTerminalTabColdParking(args: {
       hiddenSinceByTabId: terminalTabHiddenSinceRef.current,
       activationOrder: terminalTabActivationOrderRef.current,
       nowMs
-    })
+    }).map((candidate, index) => ({
+      ...candidate,
+      activeLeafId: activeLeafIds[index] || null
+    }))
 
     const nextColdParkedTerminalTabIds = selectColdParkedTerminalTabs({
       worktreeId,
+      worktreeOwner,
       terminalTabs: candidates,
       pendingStartupByTabId,
       parkingEnabled: terminalParkingEnabled,
@@ -257,90 +267,57 @@ export function useTerminalTabColdParking(args: {
     runtimeStatusByEnvironmentId,
     shouldMeasureHiddenWorktree,
     terminalParkingEnabled,
+    terminalParkAuthorityRevisionKey,
+    terminalParkActiveLeafKey,
     terminalSshParkingEnabled,
     terminalTabParkingRevision,
     terminalParkingAssignmentsDependency,
     terminalParkingTabsDependency,
-    worktreeId
+    worktreeId,
+    worktreeOwner
   ])
 
-  // Why subscribed: the exemption also reads layout leaf PTYs, which change
-  // without a terminalTabs change (split added, pty re-minted); gated on
-  // isForceParked so only force-parked worktrees build the key per store change.
-  const evictionExemptLayoutKey = useAppStore((state) =>
-    isForceParked ? selectEvictionExemptTerminalTabLayoutKey(state, terminalTabs) : ''
-  )
-  // Why memoized: resolving an exemption re-reads the store and walks the
-  // layout tree per tab, so recompute only when the force-park verdict, the
-  // tabs, or their layout PTYs change — not on every assignment/park-set change
-  // below.
-  const evictionExemptTerminalTabIds = useMemo(
-    () =>
-      isForceParked ? selectEvictionExemptTerminalTabIds(worktreeId, terminalTabs) : EMPTY_TAB_IDS,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the layout key encodes the store fields the selector re-reads internally.
-    [evictionExemptLayoutKey, isForceParked, terminalTabs, worktreeId]
-  )
+  const evictionExemptTerminalTabIds = useTerminalForceParkExemptTabIds({
+    isForceParked,
+    tabs: terminalTabs,
+    worktreeId,
+    worktreeOwner,
+    authorityRevisionKey: terminalParkAuthorityRevisionKey
+  })
 
   // Why: the rendered park verdict — worktree-level park (prop from
   // Terminal.tsx) or per-tab cold park, never portal-hosted tabs. Render and
   // the watcher-sync effect must share this exact set so watcher lifecycle
   // tracks the committed unmounts.
-  const parkedTerminalTabIds = useMemo(() => {
-    const parked = new Set<string>()
-    for (const terminalTab of terminalTabs) {
-      const assignment = assignments.get(terminalTab.id)
-      const isVisible = Boolean(isWorktreeActive && assignment && assignment.isActiveInGroup)
-      const hasActivityTerminalPortal =
-        findActivityTerminalPortal(activityTerminalPortals, {
-          worktreeId,
-          tabId: terminalTab.id
-        }) !== null
-      if (
-        (coldParkTerminalPanes ||
-          (!isVisible &&
-            coldParkedTerminalTabIds.has(terminalTab.id) &&
-            // Why: a pane owning a sleeping-session record must stay mountable
-            // on an active worktree — parked it can never cold-restore, so the
-            // agent's resume strands until the user reveals the tab. Scoped to
-            // per-tab parks: the worktree-level park clears on activation.
-            !sleepingRecordOwnedTabIds.has(terminalTab.id))) &&
-        !hasActivityTerminalPortal &&
-        // Why: a force-parked worktree's eviction-exempt tabs keep their
-        // mounted panes — a remount would orphan their live pty. Scoped to
-        // force-parks: ordinary parks never contain exempt tabs (eligibility
-        // requires every tab restorable, so the memo is empty for them).
-        !evictionExemptTerminalTabIds.has(terminalTab.id) &&
-        // Why: the hidden-measuring startup probe needs mounted panes; gate
-        // here too so the reveal lands in the same render that starts it.
-        !shouldMeasureHiddenWorktree
-      ) {
-        parked.add(terminalTab.id)
-      }
-      // Why: activation-deferred tabs render no pane regardless of the park
-      // policy, so watchers must own their side effects immediately. Targeted
-      // restrictions do not enter this set or add a new eager watcher burst.
-      if (
-        activationDeferredMountTabIds?.has(terminalTab.id) &&
-        !hasActivityTerminalPortal &&
-        canWatcherCoverParkedTerminalTab(worktreeId, terminalTab)
-      ) {
-        parked.add(terminalTab.id)
-      }
-    }
-    return parked
-  }, [
-    activityTerminalPortals,
-    assignments,
-    coldParkTerminalPanes,
-    coldParkedTerminalTabIds,
-    activationDeferredMountTabIds,
-    evictionExemptTerminalTabIds,
-    isWorktreeActive,
-    shouldMeasureHiddenWorktree,
-    sleepingRecordOwnedTabIds,
-    terminalTabs,
-    worktreeId
-  ])
+  const parkedTerminalTabIds = useMemo(
+    () =>
+      selectRenderedParkedTerminalTabIds({
+        worktreeId,
+        terminalTabs,
+        assignments,
+        isWorktreeActive,
+        coldParkTerminalPanes,
+        coldParkedTerminalTabIds,
+        sleepingRecordOwnedTabIds,
+        evictionExemptTerminalTabIds,
+        shouldMeasureHiddenWorktree,
+        activityTerminalPortals,
+        activationDeferredMountTabIds
+      }),
+    [
+      activityTerminalPortals,
+      assignments,
+      coldParkTerminalPanes,
+      coldParkedTerminalTabIds,
+      activationDeferredMountTabIds,
+      evictionExemptTerminalTabIds,
+      isWorktreeActive,
+      shouldMeasureHiddenWorktree,
+      sleepingRecordOwnedTabIds,
+      terminalTabs,
+      worktreeId
+    ]
+  )
 
   // Why: observation only — records whether the *rendered* park verdict churns,
   // so a crash bundle can confirm or refute a park-flip update loop. Watching
