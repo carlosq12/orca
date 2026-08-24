@@ -19,6 +19,7 @@ import type {
 import type { RemoveWorktreeResult } from '../../shared/worktree/create-types'
 import type { GitPushTarget, GitWorktreeInfo } from '../../shared/worktree/types'
 import type { GitHistoryOptions, GitHistoryResult } from '../../shared/git-history'
+import type { DiffHunkRange } from '../../shared/git-hunk-patch'
 import { buildHostedRemoteCommitUrl, buildHostedRemoteFileUrl } from '../git/hosted-remote-url'
 import { JsonRpcErrorCode } from '../ssh/relay-protocol'
 import { requestGitStreamable } from '../ssh/ssh-git-response-stream-reader'
@@ -443,6 +444,24 @@ export class SshGitProvider implements IGitProvider {
     await this.runWithGitReadInvalidation(async () => {
       await this.mux.request('git.unstage', { worktreePath, filePath })
     })
+  }
+
+  async stageHunk(worktreePath: string, filePath: string, range: DiffHunkRange): Promise<void> {
+    this.gitDiffReadDedupe.clear()
+    try {
+      await this.mux.request('git.stageHunk', { worktreePath, filePath, range })
+    } finally {
+      this.gitDiffReadDedupe.clear()
+    }
+  }
+
+  async unstageHunk(worktreePath: string, filePath: string, range: DiffHunkRange): Promise<void> {
+    this.gitDiffReadDedupe.clear()
+    try {
+      await this.mux.request('git.unstageHunk', { worktreePath, filePath, range })
+    } finally {
+      this.gitDiffReadDedupe.clear()
+    }
   }
 
   async bulkStageFiles(worktreePath: string, filePaths: string[]): Promise<void> {
