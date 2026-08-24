@@ -97,7 +97,6 @@ import {
 } from './terminal-history-deletion'
 
 import { runHistoryGc, scheduleHistoryGc } from './terminal-history-gc'
-
 const OTHER_WORKTREE_HASH = hashWorktreeId('repo-1::/path/other-wt')
 
 describe('terminal-history', () => {
