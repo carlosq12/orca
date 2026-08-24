@@ -11313,10 +11313,6 @@
         },
         "shortcutDefinitionCatalog": {
           "missionControlConflict": "Blocked by Mission Control. Remap here or change it in System Settings."
-        },
-        "TerminalShellHistorySection": {
-          "title": "Shell History",
-          "description": "Choose whether new terminal sessions use workspace-only or your shell's normal history."
         }
       },
       "right": {
