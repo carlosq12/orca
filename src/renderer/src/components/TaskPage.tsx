@@ -361,7 +361,8 @@ import type {
   JiraIssueType,
   JiraPriority,
   JiraProject,
-  JiraProjectStatusOrder
+  JiraProjectStatusOrder,
+  JiraUser
 } from '../../../shared/jira-types'
 import type { LinearIssue } from '../../../shared/linear/issue-types'
 import type {
@@ -405,6 +406,7 @@ import {
 import {
   jiraCreateIssue,
   jiraGetIssue,
+  jiraListAssignableUsersForProject,
   jiraListCreateFields,
   jiraListIssueTypes,
   jiraListProjects,
@@ -465,7 +467,12 @@ import {
 import {
   buildJiraCreateCustomFields,
   getJiraCreateAllowedValueLabel,
-  isVisibleJiraCreateField
+  getJiraCreateUserFieldManualIdentifier,
+  isJiraCreateMultiUserField,
+  isVisibleJiraCreateField,
+  jiraCreateFieldNeedsAssignableUsersPicker,
+  parseJiraCreateMultiUserDraft,
+  toggleJiraCreateMultiUserDraft
 } from '@/components/task-page-jira-create-fields'
 import { formatPRDelta } from '@/components/task-page-pr-delta-summary'
 import { getPageNumbers } from '@/components/task-page-pagination-page-numbers'
@@ -6014,6 +6021,24 @@ export default function TaskPage(): React.JSX.Element {
   const [jiraCreateFields, setJiraCreateFields] = useState<JiraCreateField[]>([])
   const [jiraCreateFieldsLoading, setJiraCreateFieldsLoading] = useState(false)
   const [jiraCreateFieldsError, setJiraCreateFieldsError] = useState<string | null>(null)
+  const [jiraCreateAssignableUsers, setJiraCreateAssignableUsers] = useState<JiraUser[]>([])
+  const [jiraCreateAssignableUsersLoading, setJiraCreateAssignableUsersLoading] = useState(false)
+  const [jiraCreateAssignableUsersError, setJiraCreateAssignableUsersError] = useState<
+    string | null
+  >(null)
+  const [jiraCreateAssignableUsersQuery, setJiraCreateAssignableUsersQuery] = useState('')
+  const [jiraCreateAssignableUsersDebouncedQuery, setJiraCreateAssignableUsersDebouncedQuery] =
+    useState('')
+  // Why: search results are a bounded page, so a user picked earlier can scroll out of
+  // the current results; remember picked labels so the trigger keeps showing a name.
+  const [jiraCreateAssignableUserLabels, setJiraCreateAssignableUserLabels] = useState<
+    Record<string, string>
+  >({})
+  const [jiraCreateUserFieldPopoverKey, setJiraCreateUserFieldPopoverKey] = useState<string | null>(
+    null
+  )
+  const jiraCreateAssignableUsersSearchInputRef = useRef<HTMLInputElement | null>(null)
+  const jiraCreateAssignableUsersLookupKeyRef = useRef<string | null>(null)
   const [newJiraIssueCustomFieldValues, setNewJiraIssueCustomFieldValues] = useState<
     Record<string, string>
   >({})
@@ -6061,6 +6086,10 @@ export default function TaskPage(): React.JSX.Element {
       setJiraCreateFieldsError(null)
       setNewJiraIssueCustomFieldValues({})
       setNewJiraIssueSubmitting(false)
+      setJiraCreateAssignableUsersQuery('')
+      setJiraCreateAssignableUsersDebouncedQuery('')
+      setJiraCreateAssignableUserLabels({})
+      setJiraCreateUserFieldPopoverKey(null)
     }
   }, [newJiraIssueOpen, newLinearIssueOpen, providerRuntimeContextKey])
 
@@ -6093,6 +6122,9 @@ export default function TaskPage(): React.JSX.Element {
   const newJiraIssueTargetProjectSelectionKey = newJiraIssueTargetProject
     ? getJiraProjectSelectionKey(newJiraIssueTargetProject)
     : ''
+  const newJiraIssueTargetAuthType = jiraSites.find(
+    (site) => site.id === newJiraIssueTargetProject?.siteId
+  )?.authType
 
   const newJiraIssueTargetType = useMemo(
     () =>
@@ -6107,12 +6139,28 @@ export default function TaskPage(): React.JSX.Element {
     [jiraCreateFields]
   )
 
+  const jiraCreateNeedsAssignableUsers = useMemo(
+    () => visibleJiraCreateFields.some(jiraCreateFieldNeedsAssignableUsersPicker),
+    [visibleJiraCreateFields]
+  )
+
   const hasMissingJiraCreateField = useMemo(
     () =>
       visibleJiraCreateFields.some(
         (field) => !(newJiraIssueCustomFieldValues[field.key] ?? '').trim()
       ),
     [newJiraIssueCustomFieldValues, visibleJiraCreateFields]
+  )
+
+  // Why: an empty or failed user lookup must not strand a required field the form insists on.
+  const jiraCreateUserFieldManualIdentifier = useMemo(
+    () =>
+      getJiraCreateUserFieldManualIdentifier({
+        query: jiraCreateAssignableUsersQuery,
+        loading: jiraCreateAssignableUsersLoading,
+        hasResults: jiraCreateAssignableUsers.length > 0
+      }),
+    [jiraCreateAssignableUsers, jiraCreateAssignableUsersLoading, jiraCreateAssignableUsersQuery]
   )
 
   useEffect(() => {
@@ -6130,6 +6178,38 @@ export default function TaskPage(): React.JSX.Element {
     })
     return () => cancelAnimationFrame(frame)
   }, [newJiraIssueProjectComboboxOpen])
+
+  useEffect(() => {
+    if (!jiraCreateUserFieldPopoverKey) {
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      jiraCreateAssignableUsersSearchInputRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [jiraCreateUserFieldPopoverKey])
+
+  const handleJiraCreateUserFieldPopoverOpenChange = useCallback((fieldKey: string) => {
+    return (open: boolean) => {
+      setJiraCreateUserFieldPopoverKey(open ? fieldKey : null)
+      setJiraCreateAssignableUsersQuery('')
+    }
+  }, [])
+
+  const handleJiraCreateUserFieldSelect = useCallback(
+    (fieldKey: string, multiUserField: boolean, identifier: string) => {
+      setNewJiraIssueCustomFieldValues((prev) => ({
+        ...prev,
+        [fieldKey]: multiUserField
+          ? toggleJiraCreateMultiUserDraft(prev[fieldKey] ?? '', identifier)
+          : identifier
+      }))
+      if (!multiUserField) {
+        setJiraCreateUserFieldPopoverKey(null)
+      }
+    },
+    []
+  )
 
   const handleNewJiraIssueProjectComboboxOpenChange = useCallback(
     (open: boolean) => {
@@ -6262,6 +6342,90 @@ export default function TaskPage(): React.JSX.Element {
     newJiraIssueOpen,
     newJiraIssueTargetProject,
     newJiraIssueTargetType,
+    jiraTaskSourceContext
+  ])
+
+  // Why: debounce the assignable-user search box so typing doesn't fire a request per keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setJiraCreateAssignableUsersDebouncedQuery(jiraCreateAssignableUsersQuery)
+    }, TASK_SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [jiraCreateAssignableUsersQuery])
+
+  useEffect(() => {
+    if (
+      !newJiraIssueOpen ||
+      !jiraConnected ||
+      !newJiraIssueTargetProject ||
+      !jiraCreateNeedsAssignableUsers
+    ) {
+      jiraCreateAssignableUsersLookupKeyRef.current = null
+      setJiraCreateAssignableUsers([])
+      setJiraCreateAssignableUsersLoading(false)
+      setJiraCreateAssignableUsersError(null)
+      return
+    }
+    // Why: detect a project/issue-type switch synchronously so the first fetch for the
+    // new scope ignores the old (not-yet-cleared) debounced query text.
+    const lookupKey = `${getJiraProjectSelectionKey(newJiraIssueTargetProject)}::${newJiraIssueTargetType?.id ?? ''}`
+    const scopeChanged = jiraCreateAssignableUsersLookupKeyRef.current !== lookupKey
+    jiraCreateAssignableUsersLookupKeyRef.current = lookupKey
+    if (scopeChanged) {
+      setJiraCreateAssignableUsersQuery('')
+      setJiraCreateAssignableUsersDebouncedQuery('')
+      setJiraCreateAssignableUserLabels({})
+      setJiraCreateUserFieldPopoverKey(null)
+    }
+    let cancelled = false
+    setJiraCreateAssignableUsers([])
+    setJiraCreateAssignableUsersLoading(true)
+    setJiraCreateAssignableUsersError(null)
+    void jiraListAssignableUsersForProject(
+      jiraTaskSourceContext ?? settings,
+      newJiraIssueTargetProject.id,
+      scopeChanged ? undefined : jiraCreateAssignableUsersDebouncedQuery.trim() || undefined,
+      newJiraIssueTargetProject.siteId
+    )
+      .then((users) => {
+        if (!cancelled) {
+          setJiraCreateAssignableUsers(users)
+          setJiraCreateAssignableUserLabels((prev) => {
+            const next = { ...prev }
+            for (const user of users) {
+              next[user.accountId] = user.displayName
+            }
+            return next
+          })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setJiraCreateAssignableUsers([])
+          setJiraCreateAssignableUsersError(
+            translate(
+              'jira.createIssue.userField.loadError',
+              'Failed to load assignable Jira users.'
+            )
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setJiraCreateAssignableUsersLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    settings,
+    jiraConnected,
+    newJiraIssueOpen,
+    newJiraIssueTargetProject,
+    newJiraIssueTargetType,
+    jiraCreateNeedsAssignableUsers,
+    jiraCreateAssignableUsersDebouncedQuery,
     jiraTaskSourceContext
   ])
 
@@ -7782,7 +7946,8 @@ export default function TaskPage(): React.JSX.Element {
     }
     const customFields = buildJiraCreateCustomFields(
       visibleJiraCreateFields,
-      newJiraIssueCustomFieldValues
+      newJiraIssueCustomFieldValues,
+      newJiraIssueTargetAuthType
     )
     setNewJiraIssueSubmitting(true)
     const submitProviderRuntimeContextKey = providerRuntimeContextKey
@@ -7852,6 +8017,7 @@ export default function TaskPage(): React.JSX.Element {
     newJiraIssueBody,
     newJiraIssueCustomFieldValues,
     newJiraIssueSubmitting,
+    newJiraIssueTargetAuthType,
     newJiraIssueTargetProject,
     newJiraIssueTargetType,
     newJiraIssueTitle,
@@ -13423,16 +13589,169 @@ export default function TaskPage(): React.JSX.Element {
                 {jiraCreateFieldsError}
               </p>
             ) : null}
+            {jiraCreateAssignableUsersError ? (
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {jiraCreateAssignableUsersError}
+              </p>
+            ) : null}
             {visibleJiraCreateFields.length > 0 ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 {visibleJiraCreateFields.map((field) => {
                   const fieldValue = newJiraIssueCustomFieldValues[field.key] ?? ''
+                  const multiUserField = isJiraCreateMultiUserField(field)
+                  const selectedUserIds = multiUserField
+                    ? parseJiraCreateMultiUserDraft(fieldValue)
+                    : []
                   return (
                     <div key={field.key} className="flex min-w-0 flex-col gap-1">
                       <label className="text-[11px] font-medium text-muted-foreground">
                         {field.name}
                       </label>
-                      {field.allowedValues?.length && field.schema?.type !== 'array' ? (
+                      {jiraCreateFieldNeedsAssignableUsersPicker(field) ? (
+                        <Popover
+                          open={jiraCreateUserFieldPopoverKey === field.key}
+                          onOpenChange={handleJiraCreateUserFieldPopoverOpenChange(field.key)}
+                        >
+                          <PopoverTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              role="combobox"
+                              aria-expanded={jiraCreateUserFieldPopoverKey === field.key}
+                              disabled={newJiraIssueSubmitting}
+                              className="h-9 w-full justify-between px-3 text-left text-xs font-normal"
+                            >
+                              {fieldValue ? (
+                                <span className="min-w-0 truncate">
+                                  {multiUserField
+                                    ? selectedUserIds
+                                        .map((id) => jiraCreateAssignableUserLabels[id] ?? id)
+                                        .join(', ')
+                                    : (jiraCreateAssignableUserLabels[fieldValue] ?? fieldValue)}
+                                </span>
+                              ) : (
+                                <span className="min-w-0 truncate text-muted-foreground">
+                                  {translate(
+                                    'jira.createIssue.userField.placeholder',
+                                    'Select {{value0}}',
+                                    { value0: field.name }
+                                  )}
+                                </span>
+                              )}
+                              <ChevronDown className="size-3.5 shrink-0 opacity-50" />
+                            </Button>
+                          </PopoverTrigger>
+                          <PopoverContent
+                            align="start"
+                            className="w-[var(--radix-popover-trigger-width)] min-w-[18rem] p-0"
+                            onOpenAutoFocus={(event) => event.preventDefault()}
+                          >
+                            <Command shouldFilter={false}>
+                              <CommandInput
+                                ref={jiraCreateAssignableUsersSearchInputRef}
+                                placeholder={translate(
+                                  'jira.createIssue.userField.searchPlaceholder',
+                                  'Search users...'
+                                )}
+                                value={jiraCreateAssignableUsersQuery}
+                                onValueChange={setJiraCreateAssignableUsersQuery}
+                              />
+                              <CommandList className="max-h-56">
+                                {jiraCreateAssignableUsersLoading ? (
+                                  <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+                                    <LoaderCircle className="size-3.5 animate-spin" />
+                                    {translate(
+                                      'jira.createIssue.userField.loading',
+                                      'Loading users…'
+                                    )}
+                                  </div>
+                                ) : (
+                                  <>
+                                    {jiraCreateAssignableUsersError ? (
+                                      <div className="px-3 py-2 text-xs text-destructive">
+                                        {jiraCreateAssignableUsersError}
+                                      </div>
+                                    ) : null}
+                                    {jiraCreateAssignableUsers.map((user) => (
+                                      <CommandItem
+                                        key={user.accountId}
+                                        value={user.accountId}
+                                        onSelect={() =>
+                                          handleJiraCreateUserFieldSelect(
+                                            field.key,
+                                            multiUserField,
+                                            user.accountId
+                                          )
+                                        }
+                                        className="items-center gap-2 px-3 py-2 text-xs"
+                                      >
+                                        <Check
+                                          className={cn(
+                                            'size-3.5 text-foreground',
+                                            (
+                                              multiUserField
+                                                ? selectedUserIds.includes(user.accountId)
+                                                : user.accountId === fieldValue
+                                            )
+                                              ? 'opacity-100'
+                                              : 'opacity-0'
+                                          )}
+                                        />
+                                        <span className="min-w-0 flex-1 truncate">
+                                          {user.displayName}
+                                        </span>
+                                      </CommandItem>
+                                    ))}
+                                    {jiraCreateUserFieldManualIdentifier ? (
+                                      <CommandItem
+                                        value={`manual:${jiraCreateUserFieldManualIdentifier}`}
+                                        onSelect={() =>
+                                          handleJiraCreateUserFieldSelect(
+                                            field.key,
+                                            multiUserField,
+                                            jiraCreateUserFieldManualIdentifier
+                                          )
+                                        }
+                                        className="items-center gap-2 px-3 py-2 text-xs"
+                                      >
+                                        <Check
+                                          className={cn(
+                                            'size-3.5 text-foreground',
+                                            (
+                                              multiUserField
+                                                ? selectedUserIds.includes(
+                                                    jiraCreateUserFieldManualIdentifier
+                                                  )
+                                                : jiraCreateUserFieldManualIdentifier === fieldValue
+                                            )
+                                              ? 'opacity-100'
+                                              : 'opacity-0'
+                                          )}
+                                        />
+                                        <span className="min-w-0 flex-1 truncate">
+                                          {translate(
+                                            'jira.createIssue.userField.useTypedIdentifier',
+                                            'Use “{{value0}}”',
+                                            { value0: jiraCreateUserFieldManualIdentifier }
+                                          )}
+                                        </span>
+                                      </CommandItem>
+                                    ) : jiraCreateAssignableUsers.length === 0 &&
+                                      !jiraCreateAssignableUsersError ? (
+                                      <CommandEmpty>
+                                        {translate(
+                                          'jira.createIssue.userField.empty',
+                                          'No assignable users. Type an account ID or username to use it.'
+                                        )}
+                                      </CommandEmpty>
+                                    ) : null}
+                                  </>
+                                )}
+                              </CommandList>
+                            </Command>
+                          </PopoverContent>
+                        </Popover>
+                      ) : field.allowedValues?.length && field.schema?.type !== 'array' ? (
                         <Select
                           value={fieldValue}
                           onValueChange={(value) =>
