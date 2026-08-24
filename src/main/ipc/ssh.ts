@@ -1,5 +1,9 @@
 /* oxlint-disable max-lines -- Why: co-locates SSH IPC handlers, port-forward broadcasting, and session lifecycle to keep the data flow obvious. */
 import { ipcMain, powerMonitor, type BrowserWindow } from 'electron'
+import {
+  SSH_PROVIDER_UNREGISTERED_REASON,
+  type PtyLivenessVerdict
+} from '../../shared/pty-liveness-verdict'
 import { appendFileSync } from 'node:fs'
 import type { Store } from '../persistence'
 import { SshConnectionStore } from '../ssh/ssh-connection-store'
@@ -1302,6 +1306,10 @@ export function registerSshHandlers(
 
   ipcMain.handle('ssh:terminateSessions', async (_event, args: { targetId: string }) => {
     invalidateConnectAttempt(args.targetId)
+    // Why (#12661): with no provider and only expired leases, nothing below can
+    // reach the remote shells, yet local teardown still succeeds. Returning the
+    // shared liveness verdict keeps that outcome from reading as a confirmed kill.
+    let verdict: PtyLivenessVerdict = { status: 'exited' }
     await runTargetLifecycle(args.targetId, async () => {
       const provider = getSshPtyProvider(args.targetId)
       const leases = persistedStore!.getSshRemotePtyLeases(args.targetId)
@@ -1339,6 +1347,12 @@ export function registerSshHandlers(
           `${SSH_TERMINATE_RECONNECT_REQUIRED}: SSH relay is not connected; reconnect before terminating remote sessions.`
         )
       }
+      if (!provider && ptyIds.length > 0) {
+        // Why: past the throw above every tracked id is an expired lease, and with no
+        // provider we cannot ask the owning host whether those shells died. That is
+        // unverifiable, not exited — only local transport cleanup happens below.
+        verdict = { status: 'unverifiable', reason: SSH_PROVIDER_UNREGISTERED_REASON }
+      }
       const shutdownResults = provider
         ? await Promise.allSettled(
             ptyIds.map(({ appPtyId }) =>
@@ -1365,6 +1379,7 @@ export function registerSshHandlers(
       }
       await teardownSshTargetTransport(args.targetId, (session) => session.disposeAndPersist())
     })
+    return verdict
   })
 
   async function doResetRelay(targetId: string, target: SshTarget): Promise<void> {
