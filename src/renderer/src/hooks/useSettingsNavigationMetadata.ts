@@ -175,6 +175,8 @@ export function buildSettingsNavigationMetadata({
       icon: Bot,
       searchEntries: getAgentsPaneSearchEntries({
         includeAgentAwake: !isWebClient,
+        // The integration is macOS-only, so hide its search entry elsewhere.
+        includeAmphetamineIntegration: isMac && !isWebClient,
         includeAgentRuntime: isLocalWindowsHost
       }),
       group: 'capabilities'

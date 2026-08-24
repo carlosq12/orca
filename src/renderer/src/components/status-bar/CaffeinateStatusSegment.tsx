@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react'
-import { Coffee } from 'lucide-react'
+import { Coffee, Pill } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,19 +11,19 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAppStore } from '@/store'
 import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
+import { getRendererAppPlatform } from '@/lib/renderer-app-platform'
+import { useComputerAwakeStatus } from '@/hooks/computer-awake-status'
+import { AwakeEnginePicker } from './AwakeEnginePicker'
 import { translate } from '@/i18n/i18n'
 import {
+  computerAwakeSettingsForMacosEngine,
   computerAwakeSettingsForMode,
   normalizeComputerAwakeMode,
+  normalizeMacosAwakeEngine,
   type ComputerAwakeMode,
-  type ComputerAwakeStatus
+  type MacosAwakeEngine
 } from '../../../../shared/computer-awake-mode'
 import { STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS } from './status-bar-context-menu-policy'
-
-const INACTIVE_STATUS: ComputerAwakeStatus = {
-  mode: 'off',
-  active: false
-}
 
 function modeLabel(mode: ComputerAwakeMode): string {
   if (mode === 'on') {
@@ -42,6 +41,15 @@ function activityLabel(active: boolean): string {
     : translate('auto.components.status.bar.CaffeinateStatusSegment.inactive', 'Inactive')
 }
 
+function effectiveEngineLabel(amphetamineActive: boolean): string {
+  return amphetamineActive
+    ? translate(
+        'auto.components.status.bar.CaffeinateStatusSegment.caffeinateWithAmphetamine',
+        'Caffeinate + Amphetamine'
+      )
+    : translate('auto.components.status.bar.CaffeinateStatusSegment.title', 'Caffeinate')
+}
+
 export function CaffeinateStatusSegment({
   iconOnly
 }: {
@@ -53,45 +61,36 @@ export function CaffeinateStatusSegment({
     settings?.computerAwakeMode,
     settings?.keepComputerAwakeWhileAgentsRun
   )
-  const [serviceStatus, setServiceStatus] = useState<ComputerAwakeStatus>(INACTIVE_STATUS)
-
-  useEffect(() => {
-    let mounted = true
-    const unsubscribe = window.api.agentAwake.onChanged((status) => {
-      if (mounted) {
-        setServiceStatus(status)
-      }
-    })
-    void window.api.agentAwake
-      .getStatus()
-      .then((status) => {
-        if (mounted) {
-          setServiceStatus(status)
-        }
-      })
-      .catch(() => {})
-    return () => {
-      mounted = false
-      unsubscribe()
-    }
-  }, [])
+  const configuredEngine = normalizeMacosAwakeEngine(settings?.computerAwakeMacosEngine)
+  const serviceStatus = useComputerAwakeStatus()
 
   if (isPairedWebClientWindow()) {
     return null
   }
 
+  const isMac = getRendererAppPlatform() === 'darwin'
   const mode = serviceStatus.mode === configuredMode ? serviceStatus.mode : configuredMode
   const active =
     serviceStatus.mode === configuredMode ? serviceStatus.active : configuredMode === 'on'
+  const effectiveAmphetamineActive = isMac && serviceStatus.amphetamineActive === true
   const statusText = `${modeLabel(mode)} · ${activityLabel(active)}`
-  const ariaLabel = translate(
-    'auto.components.status.bar.CaffeinateStatusSegment.ariaLabel',
-    'Caffeinate, {{status}}',
-    { status: statusText }
+  const keepAwakeLabel = translate(
+    'auto.components.status.bar.CaffeinateStatusSegment.keepAwake',
+    'Keep awake'
   )
+  const ariaLabel = translate(
+    'auto.components.status.bar.CaffeinateStatusSegment.ariaLabelEngine',
+    '{{engine}}, {{status}}',
+    { engine: effectiveEngineLabel(effectiveAmphetamineActive), status: statusText }
+  )
+  const EffectiveEngineIcon = effectiveAmphetamineActive ? Pill : Coffee
 
   const setMode = (nextMode: string): void => {
     void updateSettings(computerAwakeSettingsForMode(normalizeComputerAwakeMode(nextMode)))
+  }
+
+  const setEngine = (nextEngine: MacosAwakeEngine): void => {
+    void updateSettings(computerAwakeSettingsForMacosEngine(nextEngine))
   }
 
   return (
@@ -105,7 +104,7 @@ export function CaffeinateStatusSegment({
               className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
               aria-label={ariaLabel}
             >
-              <Coffee className={`size-3 ${active ? 'text-foreground' : ''}`} />
+              <EffectiveEngineIcon className={`size-3 ${active ? 'text-foreground' : ''}`} />
               {!iconOnly ? (
                 <span className="text-[11px] font-medium">{modeLabel(mode)}</span>
               ) : null}
@@ -130,13 +129,15 @@ export function CaffeinateStatusSegment({
         className="w-64"
       >
         <DropdownMenuLabel className="flex items-center justify-between gap-3">
-          <span>
-            {translate('auto.components.status.bar.CaffeinateStatusSegment.title', 'Caffeinate')}
+          <span className="flex flex-col">
+            <span>{keepAwakeLabel}</span>
+            <span className="font-normal text-muted-foreground">
+              {effectiveEngineLabel(effectiveAmphetamineActive)}
+            </span>
           </span>
           <span className="font-normal text-muted-foreground">{statusText}</span>
         </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuRadioGroup value={mode} onValueChange={setMode}>
+        <DropdownMenuRadioGroup value={mode} onValueChange={setMode} aria-label={keepAwakeLabel}>
           <DropdownMenuRadioItem value="on" className="py-1.5">
             <span className="flex flex-col">
               <span>{modeLabel('on')}</span>
@@ -171,6 +172,16 @@ export function CaffeinateStatusSegment({
             </span>
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
+        {isMac ? (
+          <>
+            <DropdownMenuSeparator />
+            <AwakeEnginePicker
+              engine={configuredEngine}
+              status={serviceStatus}
+              onChange={setEngine}
+            />
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -314,7 +314,10 @@ import { AutomationService } from './automations/service'
 import { createHeadlessAutomationOutputSnapshotBuffer } from './automations/headless-dispatch'
 import { buildHeadlessAutomationWorktreeCreateArgs } from './automations/headless-workspace-create'
 import { AgentAwakeService } from './agent-awake-service'
-import { normalizeComputerAwakeMode } from '../shared/computer-awake-mode'
+import {
+  normalizeComputerAwakeMode,
+  normalizeMacosAwakeEngine
+} from '../shared/computer-awake-mode'
 import { registerSystemResumeBroadcast } from './system-resume-broadcast'
 import { settleTeardownWithinDeadline } from './quit-teardown-deadline'
 import { quitTeardownStartGate } from './quit-teardown-start-gate'
@@ -419,6 +422,13 @@ let pluginKillListService: PluginKillListService | null = null
 let pluginMarketplaceService: PluginMarketplaceService | null = null
 let pluginMarketplaceInstaller: PluginMarketplaceInstaller | null = null
 let keybindings: KeybindingService | null = null
+
+function disposeAgentAwakeService(): void {
+  unsubscribeAgentAwakeStatusChanges?.()
+  unsubscribeAgentAwakeStatusChanges = null
+  agentAwakeService?.dispose()
+  agentAwakeService = null
+}
 
 function emitPluginWorktreeLifecycle(event: RuntimeWorktreeLifecycleEvent): void {
   pluginService?.emitEvent(
@@ -2419,6 +2429,12 @@ void app.whenReady().then(async () => {
       store.getSettings().keepComputerAwakeWhileAgentsRun
     )
   )
+  // Paired web cannot consume observation status, so headless serve keeps private assertions only.
+  if (!isServeMode) {
+    agentAwakeService.setMacosEngine(
+      normalizeMacosAwakeEngine(store.getSettings().computerAwakeMacosEngine)
+    )
+  }
   // Why: start from empty — disk-hydrated status rows are UI continuity only; only this runtime's hook events keep the computer awake.
   agentAwakeService.setStatuses([])
   const collectChangedProviderSessionWorktrees = createHookProviderSessionInvalidator()
@@ -3355,6 +3371,8 @@ void app.whenReady().then(async () => {
 
 // Why: app.exit() skips Electron quit events, so keep its log child from surviving forced exits.
 process.once('exit', stopTccPromptNotice)
+// Why: app.exit() also skips the committed quit phase; synchronous assertion cleanup is safe here.
+process.once('exit', disposeAgentAwakeService)
 
 app.on('before-quit', () => {
   if (isQuittingForUpdate()) {
@@ -3365,10 +3383,6 @@ app.on('before-quit', () => {
   isQuitting = true
   desktopRelayService?.fenceAndCloseNow()
   runtimeRpc?.setMobileRelayPairingProvider(null)
-  unsubscribeAgentAwakeStatusChanges?.()
-  unsubscribeAgentAwakeStatusChanges = null
-  agentAwakeService?.dispose()
-  agentAwakeService = null
   // Why: defer PTY cleanup to will-quit so the renderer captures scrollback before PTY-exit events unmount TerminalPane (dropping its capture callbacks).
   rateLimits?.stop()
 })
@@ -3390,6 +3404,7 @@ app.on('will-quit', (e) => {
   if (!quitTeardownStartGate.tryStart(e)) {
     return
   }
+  disposeAgentAwakeService()
   unsubscribeSystemResumeBroadcast?.()
   unsubscribeSystemResumeBroadcast = null
   // Why: renderer guards can still cancel before this committed phase; `log stream` must survive those vetoes.
