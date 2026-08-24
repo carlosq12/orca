@@ -974,6 +974,7 @@ export async function activateWebRuntimeSessionWorktree(args: {
 export async function activateWebRuntimeSessionTab(args: {
   worktreeId: string
   tabId: string
+  leafId?: string
   environmentId?: string | null
 }): Promise<boolean> {
   return callWebRuntimeSessionTabMethod('session.tabs.activate', args)
@@ -1102,6 +1103,7 @@ async function callWebRuntimeSessionTabMethod(
   args: {
     worktreeId: string
     tabId: string
+    leafId?: string
     environmentId?: string | null
     reason?: RuntimeSessionTabCloseReason
     publicationEpoch?: string | null
@@ -1165,6 +1167,7 @@ async function callWebRuntimeSessionTabMethod(
       params: {
         worktree: toRuntimeWorktreeSelector(args.worktreeId),
         tabId: hostTabId,
+        ...(args.leafId ? { leafId: args.leafId } : {}),
         ...(method === 'session.tabs.activate'
           ? {
               // Why: the additive navigation target protects new hosts while notifyClients:false protects old hosts.

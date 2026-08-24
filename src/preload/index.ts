@@ -110,10 +110,8 @@ import type {
   WorktreeBaseStatusEvent,
   WorktreeRemoteBranchConflictEvent
 } from '../shared/worktree/base-ref-drift-types'
-import type {
-  WorktreeDefaultTabsLaunch,
-  WorktreeSetupLaunch
-} from '../shared/worktree/launch-types'
+import type { WorktreeSetupLaunch } from '../shared/worktree/launch-types'
+import type { UiActivateWorktreePayload } from './api/ui-command-event-api'
 import type { GitPushTarget, WorktreeHeadIdentity } from '../shared/worktree/types'
 import type { PtyModelRestoreNeededEvent } from '../shared/pty-model-restore-marker'
 import type { PtyListedSession } from '../shared/pty-listed-session'
@@ -4007,25 +4005,9 @@ const api = {
       ipcRenderer.on('ui:dictationKeyDown', listener)
       return () => ipcRenderer.removeListener('ui:dictationKeyDown', listener)
     },
-    onActivateWorktree: (
-      callback: (data: {
-        repoId: string
-        worktreeId: string
-        setup?: WorktreeSetupLaunch
-        startup?: { command: string; env?: Record<string, string> }
-        defaultTabs?: WorktreeDefaultTabsLaunch
-      }) => void
-    ): (() => void) => {
-      const listener = (
-        _event: Electron.IpcRendererEvent,
-        data: {
-          repoId: string
-          worktreeId: string
-          setup?: WorktreeSetupLaunch
-          startup?: { command: string; env?: Record<string, string> }
-          defaultTabs?: WorktreeDefaultTabsLaunch
-        }
-      ) => callback(data)
+    onActivateWorktree: (callback: (data: UiActivateWorktreePayload) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, data: UiActivateWorktreePayload) =>
+        callback(data)
       ipcRenderer.on('ui:activateWorktree', listener)
       return () => ipcRenderer.removeListener('ui:activateWorktree', listener)
     },

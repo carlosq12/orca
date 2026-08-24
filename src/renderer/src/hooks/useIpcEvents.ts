@@ -35,6 +35,7 @@ import type { RateLimitState } from '../../../shared/rate-limit-types'
 import type { DirectSshAuthority, SshConnectionState } from '../../../shared/ssh-types'
 import {
   LOCAL_EXECUTION_HOST_ID,
+  normalizeExecutionHostId,
   toRuntimeExecutionHostId,
   toSshExecutionHostId,
   type ExecutionHostId
@@ -156,6 +157,7 @@ import {
 } from './agent-hook-completion-notifications'
 import { shouldSuppressCodexAutoApprovalStatus } from '@/components/terminal-pane/codex-auto-approval-notification-suppression'
 import { showTerminalShortcutCaptureNotification } from '@/lib/terminal-shortcut-capture-notification'
+import { isCurrentKnownPaneKey } from '@/components/terminal-pane/terminal-notification-state'
 import { resolveAgentStatusTerminalTitle } from '@/lib/agent-status-terminal-title'
 import { titleHasAgentName } from '../../../shared/agent-detection'
 import { isDecorativeAgentTitleFrameChange } from '../../../shared/agent-decorative-title-signature'
@@ -181,6 +183,7 @@ import { getConnectionIdFromState } from '@/lib/connection-context'
 import { isNativeChatTranscriptLocalReadable } from '@/lib/native-chat-transcript-readability'
 import { acquireDirectSshDetectedWorktreeRefresh } from '@/store/slices/worktrees'
 import { createDirectSshWorktreeRefreshScheduler } from './direct-ssh-worktree-refresh-scheduler'
+import { activateNotificationRuntimeTarget } from './notification-runtime-navigation'
 import {
   createDirectSshReconnectCoordinator,
   type DirectSshPreparationInput,
@@ -942,27 +945,65 @@ export function useIpcEvents(): void {
         worktreeId,
         setup,
         startup,
-        defaultTabs
-      }: Extract<RuntimeClientEvent, { type: 'activateWorktree' }>,
-      options: { allowRuntimeEnvironment: boolean }
-    ): Promise<void> => {
+        defaultTabs,
+        notificationPaneKey,
+        executionHostId
+      }: Omit<Extract<RuntimeClientEvent, { type: 'activateWorktree' }>, 'repoId'> & {
+        repoId?: string
+        notificationPaneKey?: string | null
+        executionHostId?: ExecutionHostId
+      },
+      options: { allowRuntimeEnvironment: boolean; isCurrentLocalIntent?: () => boolean }
+    ): Promise<boolean> => {
       if (!options.allowRuntimeEnvironment && isRuntimeEnvironmentActive()) {
         // Why: local CLI worktree events carry local ids; runtime activation comes via the remote stream, allowed separately.
-        return
+        return false
       }
-      const existedBeforeFetch = Boolean(useAppStore.getState().getKnownWorktreeById(worktreeId))
+      if (notificationPaneKey !== undefined && !executionHostId) {
+        // Why: notifications must name their owner; an unscoped fetch can select a same-id workspace on another host.
+        return false
+      }
+      if (!repoId) {
+        if (notificationPaneKey === undefined && !executionHostId) {
+          return activateAndRevealWorkspace(worktreeId) !== false
+        }
+        return (
+          activateAndRevealWorkspace(worktreeId, {
+            ...(executionHostId ? { executionHostId } : {}),
+            ...(notificationPaneKey !== undefined ? { providesInitialSurface: true } : {})
+          }) !== false
+        )
+      }
+      const existedBeforeFetch = Boolean(
+        executionHostId
+          ? useAppStore.getState().getKnownWorktreeById(worktreeId, executionHostId)
+          : useAppStore.getState().getKnownWorktreeById(worktreeId)
+      )
       // Why: fetch first so activation can resolve the CLI-created worktree; it arrived from main, not yet in renderer state.
-      await useAppStore.getState().fetchWorktrees(repoId)
-      const existsAfterFetch = Boolean(useAppStore.getState().getKnownWorktreeById(worktreeId))
+      await (executionHostId
+        ? useAppStore.getState().fetchWorktrees(repoId, { executionHostId })
+        : useAppStore.getState().fetchWorktrees(repoId))
+      if (options.isCurrentLocalIntent && !options.isCurrentLocalIntent()) {
+        return false
+      }
+      const existsAfterFetch = Boolean(
+        executionHostId
+          ? useAppStore.getState().getKnownWorktreeById(worktreeId, executionHostId)
+          : useAppStore.getState().getKnownWorktreeById(worktreeId)
+      )
       // Why: use the canonical activation path so the CLI switch records a back/forward visit, or the nav buttons ignore it.
-      activateAndRevealWorktree(worktreeId, {
-        ...(setup ? { setup } : {}),
-        ...(startup ? { startup } : {}),
-        ...(defaultTabs ? { defaultTabs } : {}),
-        ...(!existedBeforeFetch && existsAfterFetch ? { sidebarRevealBehavior: 'auto' } : {}),
-        // Why: this activation came from the host runtime stream; echoing it back can create a selection loop.
-        notifyHostRuntime: false
-      })
+      return (
+        activateAndRevealWorktree(worktreeId, {
+          ...(setup ? { setup } : {}),
+          ...(startup ? { startup } : {}),
+          ...(defaultTabs ? { defaultTabs } : {}),
+          ...(!existedBeforeFetch && existsAfterFetch ? { sidebarRevealBehavior: 'auto' } : {}),
+          ...(executionHostId ? { executionHostId } : {}),
+          ...(notificationPaneKey !== undefined ? { providesInitialSurface: true } : {}),
+          // Why: this activation came from the host runtime stream; echoing it back can create a selection loop.
+          notifyHostRuntime: false
+        }) !== false
+      )
     }
 
     const ensureRuntimeEventRepoKnown = async (
@@ -1528,22 +1569,100 @@ export function useIpcEvents(): void {
       })
     )
 
+    let latestLocalActivateWorktreeIntent = 0
     unsubs.push(
-      window.api.ui.onActivateWorktree(({ repoId, worktreeId, setup, startup, defaultTabs }) => {
-        void activateNotifiedWorktree(
-          {
-            type: 'activateWorktree',
-            repoId,
-            worktreeId,
-            ...(setup ? { setup } : {}),
-            ...(startup ? { startup } : {}),
-            ...(defaultTabs ? { defaultTabs } : {})
-          },
-          { allowRuntimeEnvironment: false }
-        ).catch((error) => {
-          console.error('Failed to activate CLI-created worktree:', error)
-        })
-      })
+      window.api.ui.onActivateWorktree(
+        ({
+          repoId,
+          worktreeId,
+          setup,
+          startup,
+          defaultTabs,
+          notificationPaneKey,
+          executionHostId
+        }) => {
+          const intent = ++latestLocalActivateWorktreeIntent
+          const notificationExecutionHostId = normalizeExecutionHostId(executionHostId)
+          void activateNotifiedWorktree(
+            {
+              type: 'activateWorktree',
+              worktreeId,
+              ...(repoId ? { repoId } : {}),
+              ...(setup ? { setup } : {}),
+              ...(startup ? { startup } : {}),
+              ...(defaultTabs ? { defaultTabs } : {}),
+              ...(notificationPaneKey !== undefined ? { notificationPaneKey } : {}),
+              ...(notificationExecutionHostId
+                ? { executionHostId: notificationExecutionHostId }
+                : {})
+            },
+            {
+              allowRuntimeEnvironment: notificationPaneKey !== undefined,
+              isCurrentLocalIntent: () => intent === latestLocalActivateWorktreeIntent
+            }
+          )
+            .then(async (activated) => {
+              if (!activated || intent !== latestLocalActivateWorktreeIntent) {
+                return
+              }
+              const activateRuntimeWorktree = async (): Promise<void> => {
+                if (notificationExecutionHostId) {
+                  await activateNotificationRuntimeTarget({
+                    executionHostId: notificationExecutionHostId,
+                    worktreeId
+                  })
+                }
+              }
+              if (!notificationPaneKey) {
+                await activateRuntimeWorktree()
+                return
+              }
+              const state = useAppStore.getState()
+              if (
+                !isCurrentKnownPaneKey(
+                  state,
+                  worktreeId,
+                  notificationPaneKey,
+                  notificationExecutionHostId ?? undefined
+                )
+              ) {
+                await activateRuntimeWorktree()
+                return
+              }
+              const pane = parsePaneKey(notificationPaneKey)
+              if (!pane) {
+                await activateRuntimeWorktree()
+                return
+              }
+              if (
+                !notificationExecutionHostId ||
+                !(await activateNotificationRuntimeTarget({
+                  executionHostId: notificationExecutionHostId,
+                  worktreeId,
+                  tabId: pane.tabId,
+                  leafId: pane.leafId
+                })) ||
+                intent !== latestLocalActivateWorktreeIntent ||
+                !isCurrentKnownPaneKey(
+                  useAppStore.getState(),
+                  worktreeId,
+                  notificationPaneKey,
+                  notificationExecutionHostId
+                )
+              ) {
+                return
+              }
+              activateTabAndFocusPane(pane.tabId, pane.leafId, {
+                ackPaneKeyOnSuccess: notificationPaneKey,
+                flashFocusedPane: true,
+                scrollToBottomIfOutputSinceLastView: true
+              })
+            })
+            .catch((error) => {
+              console.error('Failed to activate CLI-created worktree:', error)
+            })
+        }
+      )
     )
 
     unsubs.push(

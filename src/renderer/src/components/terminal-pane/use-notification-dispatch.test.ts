@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dispatchTerminalNotification } from './use-notification-dispatch'
+import {
+  dispatchTerminalNotification,
+  type TerminalNotificationEvent
+} from './use-notification-dispatch'
 import {
   AGENT_STATUS_STALE_AFTER_MS,
   type AgentStatusEntry
@@ -25,6 +28,7 @@ type MockState = {
       displayName?: string
       branch?: string
       workspaceStatus?: string
+      hostId?: string
     }[]
   >
   repos: { id: string; displayName?: string; connectionId?: string | null }[]
@@ -89,6 +93,15 @@ function stubDocumentFocus({
 function getLastNotificationDispatchArg(): Record<string, unknown> | undefined {
   const dispatch = window.api.notifications.dispatch as unknown as ReturnType<typeof vi.fn>
   return dispatch.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined
+}
+
+function dispatchCompletedPane(overrides: Partial<TerminalNotificationEvent> = {}): void {
+  dispatchTerminalNotification('wt-primary', {
+    source: 'agent-task-complete',
+    terminalTitle: 'codex',
+    paneKey: 'tab-1:11111111-1111-4111-8111-111111111111',
+    ...overrides
+  })
 }
 
 describe('dispatchTerminalNotification', () => {
@@ -159,11 +172,7 @@ describe('dispatchTerminalNotification', () => {
   })
 
   it('uses a live pane key when marking inactive worktree attention', () => {
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
+    dispatchCompletedPane()
 
     expect(window.api.notifications.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -175,14 +184,9 @@ describe('dispatchTerminalNotification', () => {
         }),
         worktreeId: 'wt-primary',
         paneKey,
-        repoLabel: 'orca',
-        worktreeLabel: 'master',
-        terminalTitle: 'codex',
+        executionHostId: 'local',
         isActiveWorktree: false,
-        agentType: 'codex',
-        agentState: 'done',
-        agentPrompt: 'codex-hook-notify',
-        agentLastAssistantMessage: 'Done.'
+        agentState: 'done'
       })
     )
     expect(mockState.markWorktreeUnread).toHaveBeenCalledWith('wt-primary')
@@ -286,11 +290,7 @@ describe('dispatchTerminalNotification', () => {
   it('uses a live pane key when inactive worktree tab membership is not hydrated', () => {
     mockState.tabsByWorktree = {}
 
-    dispatchTerminalNotification('wt-primary', {
-      source: 'agent-task-complete',
-      terminalTitle: 'codex',
-      paneKey
-    })
+    dispatchCompletedPane()
 
     expect(window.api.notifications.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

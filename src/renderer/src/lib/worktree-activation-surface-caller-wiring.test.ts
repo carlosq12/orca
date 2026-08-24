@@ -12,6 +12,7 @@ const SURFACE_PROVIDING_CALLERS = [
   'src/renderer/src/components/feature-wall/FeatureWallBrowserAction.tsx',
   'src/renderer/src/components/sidebar/run-worktree-delete-with-toast.ts',
   'src/renderer/src/components/terminal-pane/terminal-file-open-routing.ts',
+  'src/renderer/src/hooks/useIpcEvents.ts',
   'src/renderer/src/lib/fix-checks-agent-launch.ts',
   'src/renderer/src/lib/workspace-port-actions.ts'
 ]
@@ -37,6 +38,8 @@ function listSourceFiles(dir: string): string[] {
 // are stripped first — commenting the flag out in place must fail this test.
 const ACTIVATION_CALL_WITH_OPT_OUT =
   /activateAndReveal(?:Worktree|FolderWorkspace|Workspace)\((?:[^()]|\([^()]*\))*?providesInitialSurface: true/
+const CONDITIONAL_NOTIFICATION_OPT_OUT =
+  /notificationPaneKey\s*!==\s*undefined\s*\?\s*\{\s*providesInitialSurface:\s*true\s*\}\s*:\s*\{\s*\}/
 
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
@@ -45,6 +48,10 @@ function stripComments(source: string): string {
 describe('providesInitialSurface caller wiring', () => {
   it.each(SURFACE_PROVIDING_CALLERS)('%s opts out of tombstone re-seeding', (relativePath) => {
     const source = stripComments(readFileSync(join(process.cwd(), relativePath), 'utf8'))
+    if (relativePath === 'src/renderer/src/hooks/useIpcEvents.ts') {
+      expect(source).toMatch(CONDITIONAL_NOTIFICATION_OPT_OUT)
+      return
+    }
     expect(source).toMatch(ACTIVATION_CALL_WITH_OPT_OUT)
   })
 

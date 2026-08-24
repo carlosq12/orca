@@ -130,7 +130,8 @@ describe('web runtime session tab actions', () => {
     await expect(
       activateWebRuntimeSessionTab({
         worktreeId: WORKTREE_ID,
-        tabId: 'local-browser-unified'
+        tabId: 'local-browser-unified',
+        leafId: 'leaf-1'
       })
     ).resolves.toBe(true)
     await expect(
@@ -147,6 +148,7 @@ describe('web runtime session tab actions', () => {
       params: {
         worktree: `id:${WORKTREE_ID}`,
         tabId: 'host-browser-unified',
+        leafId: 'leaf-1',
         notifyClients: false,
         navigation: 'caller',
         intent: 'user'
