@@ -363,6 +363,10 @@ export type AgentHookEventPayload = {
   providerSessionOnly?: boolean
   /** True when this event is a relay cache replay rather than a live hook. */
   isReplay?: boolean
+  /** Session cwd from the agent's own payload; cross-checks the env-derived pane attribution.
+   *  Whoever populates this must run `hookCwdContradictsWorktree` before applying the status —
+   *  an ingest path that carries the field but skips the guard re-opens the mis-attribution. */
+  sourceCwd?: string
   /** Transport-only Claude background-work evidence used to reject false input-based interrupts. */
   claudeRunningNonAgentTask?: boolean
   payload: ParsedAgentStatusPayload
@@ -1008,7 +1012,9 @@ const TRANSCRIPT_MAX_SCAN_BYTES = 4 * 1024 * 1024
 const EMPTY_TRANSCRIPT_REGION = Buffer.alloc(0)
 const AMP_THREAD_ID_MAX_LENGTH = 256
 const AMP_MAX_SCOPED_THREAD_CACHE_KEYS = 32
-const GROK_SESSION_CWD_MAX_LENGTH = 4096
+/** Keys agents use for the session cwd; Grok spells it two extra ways. */
+const HOOK_CWD_KEYS = ['cwd', 'workspaceRoot', 'workspace_root'] as const
+export const HOOK_CWD_MAX_LENGTH = 4096
 const GROK_HOME_ENVELOPE_MAX_LENGTH = 4096
 
 function extractAssistantTextFromLine(line: string): string | undefined {
@@ -1309,6 +1315,28 @@ function parseHookBodyPayloadRecord(body: unknown): Record<string, unknown> | nu
     : null
 }
 
+/** Pre-normalization read of the fields the cwd attribution guard needs, so ingest can
+ *  refuse a foreign event before `normalizeHookPayload` seeds per-pane listener state
+ *  (subagent rosters, lead-turn records) that later legitimate events would re-emit. */
+export function readHookBodyCwdAttribution(body: unknown): {
+  paneKey: string
+  worktreeId?: string
+  sourceCwd?: string
+} {
+  if (typeof body !== 'object' || body === null) {
+    return { paneKey: '' }
+  }
+  const record = body as Record<string, unknown>
+  const hookPayload = parseHookBodyPayloadRecord(body)
+  return {
+    paneKey: typeof record.paneKey === 'string' ? record.paneKey.trim() : '',
+    worktreeId: readStringField(record, 'worktreeId'),
+    sourceCwd: hookPayload
+      ? readBoundedString(hookPayload, HOOK_CWD_KEYS, HOOK_CWD_MAX_LENGTH)?.trim() || undefined
+      : undefined
+  }
+}
+
 function readBoundedString(
   record: Record<string, unknown>,
   keys: readonly string[],
@@ -1351,11 +1379,7 @@ function readGrokSessionMetadata(
   if (!sessionId || !isSafeGrokSessionId(sessionId)) {
     return undefined
   }
-  const cwd = readBoundedString(
-    hookPayload,
-    ['cwd', 'workspaceRoot', 'workspace_root'],
-    GROK_SESSION_CWD_MAX_LENGTH
-  )
+  const cwd = readBoundedString(hookPayload, HOOK_CWD_KEYS, HOOK_CWD_MAX_LENGTH)
   // Why: hook scripts report the effective per-PTY/remote Grok home; old scripts fall back to the runtime's for compatibility.
   const sessionsDir = grokHome
     ? join(grokHome, 'sessions')
@@ -4654,6 +4678,9 @@ export function normalizeHookPayload(
           : {}),
         ...(providerSession ? { providerSession } : {}),
         ...(providerSessionOnly ? { providerSessionOnly: true } : {}),
+        sourceCwd:
+          readBoundedString(hookPayloadRecord, HOOK_CWD_KEYS, HOOK_CWD_MAX_LENGTH)?.trim() ||
+          undefined,
         payload: transportPayload
       }
     : null

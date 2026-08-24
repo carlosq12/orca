@@ -10,6 +10,10 @@ import { getCohortAtEmit } from '../telemetry/cohort-classifier'
 import { AGENT_KIND_VALUES, type AgentKind } from '../../shared/telemetry-events'
 import { ORCA_HOOK_PROTOCOL_VERSION } from '../../shared/agent-hook-types'
 import {
+  hookCwdContradictsWorktree,
+  hookCwdContradictsWorktreeAfterLocalResolve
+} from '../../shared/agent-hook-cwd-attribution'
+import {
   clearAllListenerCaches,
   clearPaneCacheState,
   clearClaudeAnsweredQuestionWait,
@@ -17,6 +21,7 @@ import {
   getEndpointFileName,
   hasCodexTranscriptSubagents,
   hasPendingAgentResultText,
+  HOOK_CWD_MAX_LENGTH,
   HOOK_REQUEST_SLOWLORIS_MS,
   isNewTurnEvent,
   markClaudeLeadTurnInterrupted,
@@ -27,6 +32,7 @@ import {
   normalizeClaudePromptId,
   normalizeHookPayload,
   parseFormEncodedBody,
+  readHookBodyCwdAttribution,
   readRequestBody,
   reapRestoredClaudeSubagentsForDeadPane,
   reconcileRemoteCodexState,
@@ -126,6 +132,7 @@ type PersistedAgentHookEventPayload = Omit<
   | 'launchToken'
   | 'promptInteractionKey'
   | 'restoredUnconfirmed'
+  | 'sourceCwd'
   // Why: revision counters are in-memory and the authority id is regenerated per process, so
   // a stored observation could only rehydrate as a stale ordering claim from a dead authority.
   | 'observation'
@@ -203,6 +210,9 @@ const AGENT_PROMPT_SENT_AGENT_KINDS = new Set<AgentKind>(AGENT_KIND_VALUES)
 
 // Why: bound file growth from PTYs that never re-attach; 7 days is the "still relevant?" horizon beyond which entries shouldn't resurrect on hydrate.
 const HYDRATE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+// Why: paneKey in the warn set is attacker-influenced pre-validation input; cap membership so it can't grow unboundedly.
+const FOREIGN_CWD_WARN_PANE_CAP = 64
 
 // Why: a long-closed tab can't receive status events; bound the set so it can't grow one entry per close for the whole session.
 export const CLOSED_AGENT_STATUS_TAB_IDS_MAX = 1024
@@ -743,6 +753,11 @@ export class AgentHookServer {
   private closedAgentStatusPaneKeys = new Set<string>()
   private restartedStatusLaunchTokenHashByPaneKey = new Map<string, string>()
   private connectionTimestampWatermarkById = new Map<string, number>()
+  // Why: telemetry once per runtime — a mis-attributing daemon fires on every hook of every
+  // session it hosts, and the per-session telemetry ceiling never refills. The warn is per
+  // pane (bounded) so a second workspace going dark is still diagnosable from the log.
+  private reportedForeignCwdTelemetry = false
+  private warnedForeignCwdPaneKeys = new Set<string>()
   // Why: skip disk writes when the JSON exactly matches the last write; guards against re-firing trailing timers when nothing changed.
   private lastWrittenJson: string | null = null
   // Why: main is the pane authority for local/WSL/SSH panes — hook HTTP, relay, and its own
@@ -1215,6 +1230,43 @@ export class AgentHookServer {
       return 'restart'
     }
     return 'suppress'
+  }
+
+  /** Refuse a hook whose reported worktree is disproven by the session cwd it carries.
+   *  `resolveLocalAliases` is true only where this host owns both paths (local HTTP ingest);
+   *  remote events were already alias-resolved by the relay that owns them. */
+  private shouldSuppressForeignCwdStatus(
+    event: Pick<AgentHookEventPayload, 'paneKey' | 'worktreeId' | 'sourceCwd'>,
+    resolveLocalAliases: boolean
+  ): boolean {
+    const contradicts = resolveLocalAliases
+      ? hookCwdContradictsWorktreeAfterLocalResolve(event.worktreeId, event.sourceCwd)
+      : hookCwdContradictsWorktree(event.worktreeId, event.sourceCwd)
+    if (!contradicts) {
+      return false
+    }
+    if (!this.reportedForeignCwdTelemetry) {
+      this.reportedForeignCwdTelemetry = true
+      track('agent_hook_unattributed', { reason: 'cwd_worktree_mismatch' })
+    }
+    // Why: the early guard runs pre-validation, so slice before retaining/logging — a
+    // token-holding client could otherwise park 1MB strings in the set and in the log.
+    const boundedPaneKey = event.paneKey.slice(0, MAX_PANE_KEY_LEN)
+    if (
+      !this.warnedForeignCwdPaneKeys.has(boundedPaneKey) &&
+      this.warnedForeignCwdPaneKeys.size < FOREIGN_CWD_WARN_PANE_CAP
+    ) {
+      this.warnedForeignCwdPaneKeys.add(boundedPaneKey)
+      console.warn(
+        '[agent-hooks] dropping status: reported worktree does not own the reporting session',
+        {
+          paneKey: boundedPaneKey,
+          worktreeId: event.worktreeId?.slice(0, HOOK_CWD_MAX_LENGTH),
+          sourceCwd: event.sourceCwd
+        }
+      )
+    }
+    return true
   }
 
   // Why: a fence can span tabs (a pane detached into another tab), and legacy numeric
@@ -2259,6 +2311,7 @@ export class AgentHookServer {
       toolAgentType?: string
       providerSession?: unknown
       providerSessionOnly?: unknown
+      sourceCwd?: string
       isReplay?: boolean
       /** Payload fields the relay dropped to fit an oversized frame; validated below. */
       shedFields?: unknown
@@ -2452,11 +2505,18 @@ export class AgentHookServer {
       providerSession,
       providerSessionOnly: envelope.providerSessionOnly === true ? true : undefined,
       isReplay: envelope.isReplay === true ? true : undefined,
+      sourceCwd:
+        typeof envelope.sourceCwd === 'string' && envelope.sourceCwd.length <= HOOK_CWD_MAX_LENGTH
+          ? envelope.sourceCwd.trim() || undefined
+          : undefined,
       claudeRunningNonAgentTask:
         typeof envelope.claudeRunningNonAgentTask === 'boolean'
           ? envelope.claudeRunningNonAgentTask
           : undefined,
       payload: normalizedPayload
+    }
+    if (this.shouldSuppressForeignCwdStatus(event, false)) {
+      return
     }
     this.recordCurrentAuthorityObservation(event)
     this.applyNormalizedStatus(
@@ -2543,6 +2603,13 @@ export class AgentHookServer {
 
         trackEmptyPaneKeyHook(body)
         const aliasedBody = this.normalizeHookBodyPaneKeyAlias(body)
+        // Why: refuse before normalization — a foreign event must not seed per-pane listener
+        // state (subagent rosters, lead-turn records) that later legitimate events re-emit.
+        if (this.shouldSuppressForeignCwdStatus(readHookBodyCwdAttribution(aliasedBody), true)) {
+          res.writeHead(204)
+          res.end()
+          return
+        }
         const normalized = this.normalizeLocalHookPayload(source, aliasedBody)
         const statusDisposition = normalized.event
           ? this.getAgentStatusDisposition(normalized.event.paneKey, {
@@ -2553,7 +2620,13 @@ export class AgentHookServer {
               launchToken: normalized.event.launchToken
             })
           : 'suppress'
-        if (normalized.event && statusDisposition !== 'suppress') {
+        if (
+          normalized.event &&
+          statusDisposition !== 'suppress' &&
+          // Why: redundant with the pre-normalization refusal by construction; kept as drift
+          // armor should the raw-body read and the normalizer ever disagree on a field.
+          !this.shouldSuppressForeignCwdStatus(normalized.event, true)
+        ) {
           const event =
             statusDisposition === 'restart'
               ? { ...normalized.event, launchToken: undefined }
@@ -2636,6 +2709,8 @@ export class AgentHookServer {
     this.lastStatusFilePath = null
     this.lastWrittenJson = null
     this.runtimeObservedStatusPaneKeys.clear()
+    this.reportedForeignCwdTelemetry = false
+    this.warnedForeignCwdPaneKeys.clear()
     this.hydratedAuthorityCommitments = Object.freeze([])
     this.hydratedLaunchTokenHashByPaneKey.clear()
     this.persistedAuthorityCommitmentsByPaneKey.clear()
@@ -3203,9 +3278,12 @@ export class AgentHookServer {
       }
       const enrichedPayload = payload as EnrichedAgentHookEventPayload
       const childOnlyBoundary = enrichedPayload.claudeLeadBoundaryChildOnly === true
+      // Why: transport-only fields the hydrate whitelist drops — persisting them would
+      // make hydration lossy and defeat the lastWrittenJson write dedupe.
       const {
         claudeRunningNonAgentTask: _claudeRunningNonAgentTask,
         promptInteractionKey: _promptInteractionKey,
+        sourceCwd: _sourceCwd,
         // Why: never persisted — hydrate re-stamps it, so a stored copy could only drift.
         restoredUnconfirmed: _restoredUnconfirmed,
         // Why: same — the sequencer that issued it dies with the process (see PersistedAgentHookEventPayload).

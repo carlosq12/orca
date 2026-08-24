@@ -9,12 +9,19 @@ import { join } from 'node:path'
 
 import { ORCA_HOOK_PROTOCOL_VERSION } from '../shared/agent-hook-types'
 import {
+  hookCwdContradictsWorktree,
+  hookCwdContradictsWorktreeAfterLocalResolve
+} from '../shared/agent-hook-cwd-attribution'
+import {
   clearAllListenerCaches,
   clearPaneCacheState,
   createHookListenerState,
   getEndpointFileName,
+  HOOK_CWD_MAX_LENGTH,
   HOOK_REQUEST_SLOWLORIS_MS,
+  MAX_PANE_KEY_LEN,
   normalizeHookPayload,
+  readHookBodyCwdAttribution,
   readRequestBody,
   resolveCachedClaudeCompactOwnership,
   resolveHookSource,
@@ -37,6 +44,8 @@ import { buildRelayHookEnvelope, hookBodyEnv, hookBodyVersion } from './agent-ho
 import { AgentHookResultRetryScheduler } from './agent-hook-result-retry-scheduler'
 
 export type RelayHookForward = (envelope: AgentHookRelayEnvelope) => void
+
+const FOREIGN_CWD_WARN_PANE_CAP = 64
 
 // Why: WSL lacks per-pane teardown, so cap replay-cache recency.
 const MAX_CACHED_PANES = 256
@@ -80,6 +89,9 @@ export class RelayAgentHookServer {
   private fixedToken: string | undefined
   private preferredPort: number
   private portFallbackApplied = false
+  // Why: one stderr line per pane — a mis-attributing daemon fires on every hook it hosts.
+  // Bounded because paneKey here is pre-validation input.
+  private warnedForeignCwdPaneKeys = new Set<string>()
   private retryScheduler: AgentHookResultRetryScheduler
 
   constructor(options: RelayHookServerOptions) {
@@ -176,6 +188,23 @@ export class RelayAgentHookServer {
     this.retryScheduler.clearAll()
     clearAllListenerCaches(this.state)
     this.lastEnvelopeMetaByPaneKey.clear()
+    this.warnedForeignCwdPaneKeys.clear()
+  }
+
+  private warnForeignCwdOnce(paneKey: string, worktreeId?: string, sourceCwd?: string): void {
+    // Why: these run pre-validation, so slice before retaining/logging — a token-holding
+    // client could otherwise park 1MB strings in the set and emit multi-MB log lines.
+    const boundedPaneKey = paneKey.slice(0, MAX_PANE_KEY_LEN)
+    if (
+      this.warnedForeignCwdPaneKeys.has(boundedPaneKey) ||
+      this.warnedForeignCwdPaneKeys.size >= FOREIGN_CWD_WARN_PANE_CAP
+    ) {
+      return
+    }
+    this.warnedForeignCwdPaneKeys.add(boundedPaneKey)
+    process.stderr.write(
+      `[relay-hook-server] dropping status: reported worktree does not own the reporting session (paneKey=${boundedPaneKey} worktreeId=${(worktreeId ?? '').slice(0, HOOK_CWD_MAX_LENGTH)} sourceCwd=${sourceCwd ?? ''})\n`
+    )
   }
 
   /** Request-driven replay: re-forwards each cached paneKey payload as a fresh notification. Forwards are
@@ -248,6 +277,18 @@ export class RelayAgentHookServer {
         res.end()
         return
       }
+      // Why: same refusal as Orca's local ingest, run on the host that owns the session's
+      // paths — before normalization, so a foreign daemon-hosted session cannot seed
+      // per-pane listener state (subagent rosters, lead-turn records) or the replay cache.
+      const attribution = readHookBodyCwdAttribution(body)
+      if (
+        hookCwdContradictsWorktreeAfterLocalResolve(attribution.worktreeId, attribution.sourceCwd)
+      ) {
+        this.warnForeignCwdOnce(attribution.paneKey, attribution.worktreeId, attribution.sourceCwd)
+        res.writeHead(204)
+        res.end()
+        return
+      }
       const event = normalizeHookPayload(this.state, source, body, this.env, {
         allowUnanchoredPreCompact: true,
         allowUnanchoredPostCompact: true
@@ -283,6 +324,18 @@ export class RelayAgentHookServer {
     env?: string,
     version?: string
   ): void {
+    if (
+      event.sourceCwd !== undefined &&
+      hookCwdContradictsWorktree(event.worktreeId, event.sourceCwd)
+    ) {
+      // Why: every leg that caches/forwards funnels here — live ingest, the assistant-message
+      // retry, and the codex subagent poll re-normalize the raw body and re-attach the cwd.
+      // An event only reaches this point after the pre-normalize refusal, so this host already
+      // judged a surviving raw contradiction keep-worthy (symlink aliasing, or an unresolvable
+      // or one-side-stat-able spelling); forwarding the cwd would make Orca's raw re-guard
+      // re-drop the proven-keep row, and caching it would poison replay after reconnect.
+      event.sourceCwd = undefined
+    }
     if (event.payload.state !== 'done' || event.payload.lastAssistantMessage) {
       this.retryScheduler.clearAssistantMessageRetry(event.paneKey)
     }

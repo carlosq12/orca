@@ -549,6 +549,8 @@ describe('SshRelaySession agent hooks over a fake relay transport', () => {
         toolAgentId: 'agent-subagent-a',
         teammateName: 'reviewer',
         toolAgentType: 'Review',
+        // Why: the cwd attribution guard is inert for every SSH event if this hop drops sourceCwd.
+        sourceCwd: '/srv/remote-session',
         claudeRunningNonAgentTask: true,
         providerSessionOnly: true,
         providerSession: {
@@ -573,6 +575,7 @@ describe('SshRelaySession agent hooks over a fake relay transport', () => {
           toolAgentId: 'agent-subagent-a',
           teammateName: 'reviewer',
           toolAgentType: 'Review',
+          sourceCwd: '/srv/remote-session',
           claudeRunningNonAgentTask: true,
           providerSessionOnly: true,
           providerSession: {
