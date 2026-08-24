@@ -87,6 +87,32 @@ describe('mobile session startup', () => {
     expect(reconciliationHookSource).toContain('appStateSubscription.remove()')
   })
 
+  it('uses the authenticated client identity for terminal subscriptions and sends', () => {
+    const clientBinding = sliceBetween(
+      'const { client, clientId, state: connState }',
+      'const reconnectAttempts ='
+    )
+    const terminalSubscription = sliceBetween(
+      'const subscribeToTerminal = useCallback(',
+      'const nativeChatStream ='
+    )
+    const accessorySend = sliceBetween(
+      'async function handleAccessoryKey(',
+      'const sendLiveTerminalInput = useCallback('
+    )
+
+    expect(clientBinding).toContain('clientId')
+    expect(terminalSubscription).toContain('if (clientId === null)')
+    expect(terminalSubscription).toContain("client: { id: clientId, type: 'mobile' as const }")
+    expect(source).not.toContain('const deviceTokenRef')
+    expect(source).not.toContain('deviceTokenRef.current = host.deviceToken')
+    expect(source).toContain('deviceToken: clientId')
+    expect(accessorySend).toContain('clientRef.current !== targetClient')
+    expect(accessorySend).toContain('clientIdRef.current !== targetClientId')
+    expect(accessorySend).toContain('client: targetClient')
+    expect(accessorySend).toContain('deviceToken: targetClientId')
+  })
+
   it('loads session tabs without waiting for desktop activation', () => {
     const startupEffect = sliceBetween(
       'void (async () => {',
@@ -109,7 +135,7 @@ describe('mobile session startup', () => {
   it('fails runtime capability gates closed before probing a replacement client', () => {
     const capabilityEffect = sliceBetween(
       'const hostQueryReplyInputSupportedRef = useRef(false)',
-      '// Why: read deviceToken from host record'
+      '// Why: the shared client owns authenticated identity'
     )
     const probeStart = capabilityEffect.indexOf('startRuntimeCapabilityProbe(client,')
 

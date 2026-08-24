@@ -735,7 +735,7 @@ export default function SessionScreen() {
   const router = useRouter()
   const insets = useSafeAreaInsets()
   // Why: shared client per host owned by RpcClientProvider (docs/mobile-shared-client-per-host.md).
-  const { client, state: connState } = useHostClient(hostId)
+  const { client, clientId, state: connState } = useHostClient(hostId)
   const reconnectAttempts = useReconnectAttempt(hostId)
   const lastConnectedAt = useLastConnectedAt(hostId)
   const relayRecovery = useRelayRecoveryStatus(hostId)
@@ -899,7 +899,7 @@ export default function SessionScreen() {
   const terminalGestureInputInFlightRef = useRef<Set<string>>(new Set())
   const terminalCwdRef = useRef<Map<string, string>>(new Map())
   const initialModesSeenRef = useRef<Set<string>>(new Set())
-  const deviceTokenRef = useRef<string | null>(null)
+  const clientIdRef = useRef<string | null>(clientId)
   // Why: state (not a ref) so the connection verdict re-renders when the endpoint loads and the Tailscale hint can appear.
   const [hostEndpoint, setHostEndpoint] = useState<string | null>(null)
   const clientRef = useRef<RpcClient | null>(null)
@@ -980,11 +980,13 @@ export default function SessionScreen() {
     sendLiveTerminalInputRef,
     setLiveInputCapture
   })
-  const { canCompose, canSend } = resolveMobileTerminalInputGate({
+  const inputGate = resolveMobileTerminalInputGate({
     connState,
     activeHandle,
     activeSessionTabType: activeSessionTab?.type
   })
+  const canCompose = inputGate.canCompose
+  const canSend = inputGate.canSend && clientId !== null
   const liveInputEnabled = activeHandle ? liveInputTerminalHandles.has(activeHandle) : false
   const { focusLiveInput, handleTerminalTap, resetLiveInputFocus } = useTerminalLiveInputFocus({
     activeHandleRef,
@@ -1014,6 +1016,7 @@ export default function SessionScreen() {
   browserScreencastSupportedRef.current = browserScreencastSupported
   // Why: terminal gesture/input callbacks are stable/imperative, so keep their refs current before commit, not in a later effect.
   clientRef.current = client
+  clientIdRef.current = clientId
   connStateRef.current = connState
   activeSessionTabTypeRef.current = activeSessionTab?.type ?? null
   sessionTabsRef.current = sessionTabs
@@ -1105,7 +1108,7 @@ export default function SessionScreen() {
     activeSessionTab,
     activeSessionTabId,
     activeHandleRef,
-    deviceTokenRef,
+    deviceTokenRef: clientIdRef,
     nativeChatTranscriptIsLocalReadable,
     nativeChatInputLeaseReady,
     connState,
@@ -1320,6 +1323,10 @@ export default function SessionScreen() {
         logSkippedGate('no-client')
         return
       }
+      if (clientId === null) {
+        logSkippedGate('no-client-identity')
+        return
+      }
       if (terminalUnsubsRef.current.has(handle)) {
         logSkippedGate('already-subscribed')
         return
@@ -1360,7 +1367,7 @@ export default function SessionScreen() {
         client,
         {
           terminal: handle,
-          client: { id: deviceTokenRef.current!, type: 'mobile' as const },
+          client: { id: clientId, type: 'mobile' as const },
           viewport: nativeChatTerminalStream.mobileNativeChatSubscribeViewport(
             covered,
             viewportRef.current
@@ -1528,7 +1535,14 @@ export default function SessionScreen() {
       }
       subscribingHandlesRef.current.delete(handle)
     },
-    [client, getTerminalRef, markNativeChatInputLeaseReady, scheduleDelayedAction, showToast]
+    [
+      client,
+      clientId,
+      getTerminalRef,
+      markNativeChatInputLeaseReady,
+      scheduleDelayedAction,
+      showToast
+    ]
   )
 
   const nativeChatStream = useMobileNativeChatTerminalStream({
@@ -1566,9 +1580,7 @@ export default function SessionScreen() {
           terminal: handle,
           mode: next,
           // Why: presence-lock take-floor — requesting 'auto' is the explicit "drive at phone dims" gesture.
-          ...(deviceTokenRef.current
-            ? { client: { id: deviceTokenRef.current, type: 'mobile' as const } }
-            : {}),
+          ...(clientId !== null ? { client: { id: clientId, type: 'mobile' as const } } : {}),
           // Why: late-bind viewport for terminals subscribed before measurement, or auto toggles no-op on a null stored viewport.
           ...(viewportRef.current && next === 'auto' ? { viewport: viewportRef.current } : {})
         })
@@ -1578,7 +1590,7 @@ export default function SessionScreen() {
         toggleInFlightRef.current.delete(handle)
       }
     },
-    [client, terminalModes]
+    [client, clientId, terminalModes]
   )
 
   const lastKnownTerminalCountRef = useRef(0)
@@ -2390,7 +2402,7 @@ export default function SessionScreen() {
     })
   }, [client, connState])
 
-  // Why: read deviceToken from host record so code can pass client.id on subscribe/send for driver-state-machine identity.
+  // Why: the shared client owns authenticated identity; this host read only supplies connection-hint metadata.
   useEffect(() => {
     if (!hostId) {
       return
@@ -2402,7 +2414,6 @@ export default function SessionScreen() {
       }
       const host = hosts.find((h) => h.id === hostId)
       if (host) {
-        deviceTokenRef.current = host.deviceToken
         setHostEndpoint(host.endpoint)
       }
     })
@@ -2511,7 +2522,7 @@ export default function SessionScreen() {
     viewportMeasuredRef,
     nativeChatCoveredRef: showNativeChatRef,
     clientRef,
-    deviceTokenRef,
+    deviceTokenRef: clientIdRef,
     initializedHandlesRef,
     connState,
     tabStripVisible: terminals.length > 1,
@@ -2982,7 +2993,7 @@ export default function SessionScreen() {
           terminal: activeHandle,
           text,
           enter: true,
-          deviceToken: deviceTokenRef.current
+          deviceToken: clientId
         }),
         TERMINAL_INPUT_SEND_OPTIONS
       )
@@ -2994,22 +3005,28 @@ export default function SessionScreen() {
   }
 
   async function handleAccessoryKey(input: ReturnType<typeof createTerminalLiveAccessoryInput>) {
-    if (!client || !activeHandle || !canSend) {
+    if (!client || clientId === null || !activeHandle || !canSend) {
       return
     }
+    const targetClient = client
+    const targetClientId = clientId
     const targetHandle = activeHandle
     const accessoryCommit = await handleLiveInputAccessoryBytes(input)
-    if (accessoryCommit.kind !== 'allow-raw') {
+    if (
+      accessoryCommit.kind !== 'allow-raw' ||
+      clientRef.current !== targetClient ||
+      clientIdRef.current !== targetClientId
+    ) {
       return
     }
     await sendTerminalLiveAccessoryRawBytes({
-      client: clientRef.current,
+      client: targetClient,
       targetHandle,
       activeHandle: activeHandleRef.current,
       activeSessionTabType: activeSessionTabTypeRef.current,
       connState: connStateRef.current,
       bytes: input.bytes,
-      deviceToken: deviceTokenRef.current
+      deviceToken: targetClientId
     })
   }
 
@@ -3028,6 +3045,7 @@ export default function SessionScreen() {
       // Why: callers suppress follow-up controls/toasts when this live send is stale.
       if (
         !rpc ||
+        clientId === null ||
         connStateRef.current !== 'connected' ||
         handle !== activeHandleRef.current ||
         activeSessionTabTypeRef.current !== 'terminal'
@@ -3043,13 +3061,13 @@ export default function SessionScreen() {
             terminal: handle,
             text,
             enter: false,
-            deviceToken: deviceTokenRef.current
+            deviceToken: clientId
           }),
           TERMINAL_INPUT_SEND_OPTIONS
         )
         .then(isTerminalSendRpcAccepted, () => false)
     },
-    [showToast]
+    [clientId, showToast]
   )
   sendLiveTerminalInputRef.current = sendLiveTerminalInput
 
@@ -3277,7 +3295,7 @@ export default function SessionScreen() {
           terminal: handle,
           text: queued.bytes,
           enter: false,
-          deviceToken: deviceTokenRef.current
+          deviceToken: clientIdRef.current
         }),
         TERMINAL_INPUT_SEND_OPTIONS
       )
@@ -3376,7 +3394,7 @@ export default function SessionScreen() {
     void sendMobileTerminalQueryReply({
       bytes,
       client: clientRef.current,
-      clientId: deviceTokenRef.current,
+      clientId: clientIdRef.current,
       connected: connStateRef.current === 'connected',
       handle,
       hostSupportsQueryReplyInput: hostQueryReplyInputSupportedRef.current,
@@ -3575,7 +3593,7 @@ export default function SessionScreen() {
     connState,
     connStateRef,
     clientRef,
-    deviceTokenRef,
+    deviceTokenRef: clientIdRef,
     flushPendingLiveInputBeforeExternalSend,
     getActiveWorktreeConnectionId,
     onError: triggerError,
@@ -3602,7 +3620,7 @@ export default function SessionScreen() {
     activeHandleRef,
     canSend,
     connState,
-    deviceTokenRef,
+    deviceTokenRef: clientIdRef,
     nativeChatScopeKey,
     nativeChatInputLeaseReady,
     getActiveWorktreeConnectionId,
@@ -3769,7 +3787,7 @@ export default function SessionScreen() {
                   terminal: createdHandle,
                   text: options.initialPrompt,
                   enter: options.enter !== false,
-                  deviceToken: deviceTokenRef.current
+                  deviceToken: clientIdRef.current
                 })
               )
               .then((sendResponse) => {
