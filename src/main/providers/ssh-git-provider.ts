@@ -143,18 +143,23 @@ export class SshGitProvider implements IGitProvider {
       options?.branchLineTotalMergeBase === undefined
         ? {}
         : { branchLineTotalMergeBase: options.branchLineTotalMergeBase }
+    const submoduleChangeArgs = options?.showSubmoduleChanges ? { showSubmoduleChanges: true } : {}
     const request = {
       worktreePath,
       ...includeIgnoredArgs,
       ...upstreamCacheBypassArgs,
       ...lineStatsReuseArgs,
-      ...branchLineTotalArgs
+      ...branchLineTotalArgs,
+      ...submoduleChangeArgs
     }
     const key = stableInFlightKey([
       worktreePath,
       options?.includeIgnored === true,
       options?.bypassEffectiveUpstreamNegativeCache === true,
       options?.reuseLineStats === true,
+      // Why: this adds submodule entries, so a shared lease must not serve a read
+      // taken without it.
+      options?.showSubmoduleChanges === true,
       // Why: the result carries a total only for callers who asked, and only for
       // this fork point, so a shared lease must never serve one to the other.
       options?.branchLineTotalMergeBase ?? ''

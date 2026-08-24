@@ -1181,12 +1181,14 @@ export function registerFilesystemHandlers(
         bypassEffectiveUpstreamNegativeCache?: boolean
         reuseLineStats?: boolean
         branchLineTotalMergeBase?: string
+        showSubmoduleChanges?: boolean
         requestToken?: string
       }
     ): Promise<GitStatusResult> => {
       const controller = gitStatusCancellations.begin(event, args.requestToken)
       const options = {
         includeIgnored: args.includeIgnored ?? false,
+        ...(args.showSubmoduleChanges === true ? { showSubmoduleChanges: true } : {}),
         ...(args.reuseLineStats === true ? { reuseLineStats: true } : {}),
         ...(args.branchLineTotalMergeBase === undefined
           ? {}
@@ -1214,7 +1216,10 @@ export function registerFilesystemHandlers(
         return await getStatus(worktreePath, {
           ...options,
           ...gitOptions,
-          ...(sharedLinkPaths.length > 0 ? { sharedLinkPaths } : {})
+          ...(sharedLinkPaths.length > 0 ? { sharedLinkPaths } : {}),
+          // Why: the repo record owns this opt-in, so every status caller gets it
+          // without threading a flag through each refresh path.
+          ...(repo?.showSubmoduleChanges === true ? { showSubmoduleChanges: true } : {})
         })
       } finally {
         gitStatusCancellations.finish(event, args.requestToken, controller)
