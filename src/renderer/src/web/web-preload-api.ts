@@ -903,9 +903,10 @@ function createWebPreloadApi(): Partial<PreloadApi> {
     aiVault: createAiVaultApi(),
     preflight: createPreflightApi(),
     notifications: createNotificationsApi(),
-    rateLimits: createRateLimitsApi(),
-    minimaxCredentials: createMiniMaxCredentialsApi(),
-    grokAccounts: createGrokAccountsApi(),
+   rateLimits: createRateLimitsApi(),
+   minimaxCredentials: createMiniMaxCredentialsApi(),
+    zhipuCredentials: createZhipuCredentialsApi(),
+   grokAccounts: createGrokAccountsApi(),
     codexAccounts: createAccountsApi(),
     claudeAccounts: createAccountsApi(),
     cli: createCliApi(),
@@ -3197,11 +3198,13 @@ function createRateLimitsApi(): NonNullable<Partial<PreloadApi>['rateLimits']> {
     opencodeGo: null,
     kimi: null,
     antigravity: null,
-    minimax: null,
-    grok: null,
-    minimaxCookieConfigured: false,
-    grokAuthConfigured: false,
-    claudeTarget: { runtime: 'host', wslDistro: null },
+   minimax: null,
+   grok: null,
+    zhipu: null,
+   minimaxCookieConfigured: false,
+   grokAuthConfigured: false,
+    zhipuCredentialsConfigured: false,
+   claudeTarget: { runtime: 'host', wslDistro: null },
     codexTarget: { runtime: 'host', wslDistro: null },
     inactiveClaudeAccounts: [],
     inactiveCodexAccounts: []
@@ -3217,8 +3220,9 @@ function createRateLimitsApi(): NonNullable<Partial<PreloadApi>['rateLimits']> {
     fetchInactiveClaudeAccounts: () => Promise.resolve(),
     fetchInactiveCodexAccounts: () => Promise.resolve(),
     refreshMiniMax: () => Promise.resolve(empty),
-    refreshGrok: () => Promise.resolve(empty),
-    onUpdate: () => noopUnsubscribe
+   refreshGrok: () => Promise.resolve(empty),
+    refreshZhipu: () => Promise.resolve(empty),
+   onUpdate: () => noopUnsubscribe
   }
 }
 
@@ -3229,6 +3233,19 @@ function createMiniMaxCredentialsApi(): NonNullable<Partial<PreloadApi>['minimax
     getStatus: () => Promise.resolve(notConfigured),
     saveCookie: () => Promise.reject(unsupportedError),
     clearCookie: () => Promise.resolve(notConfigured)
+  }
+}
+
+function createZhipuCredentialsApi(): NonNullable<Partial<PreloadApi>['zhipuCredentials']> {
+  const notConfigured = { configured: false, baseUrl: null }
+  const unsupportedError = new Error(
+    'Zhipu credential storage is only available in the desktop app.'
+  )
+  return {
+    getStatus: () => Promise.resolve(notConfigured),
+    save: () => Promise.reject(unsupportedError),
+    clear: () => Promise.resolve(notConfigured),
+    importFromCcSwitch: () => Promise.reject(unsupportedError)
   }
 }
 
