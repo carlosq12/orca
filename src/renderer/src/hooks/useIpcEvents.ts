@@ -6,6 +6,7 @@ import { getTabIdsAwaitingHostHydrationRemount } from '@/lib/parked-terminal-hos
 import { applyWorktreeHeadIdentities } from './worktree-head-identity-apply'
 import { getWorktreeMapFromState, getRepoMapFromState } from '@/store/selectors'
 import { applyUIZoom } from '@/lib/ui-zoom'
+import { resolveLinkTargetGroupId } from '@/lib/link-target-group'
 import { activateAndRevealWorktree, activateAndRevealWorkspace } from '@/lib/worktree-activation'
 import { buildLinearIssueLinkedWorkItem } from '@/lib/linear-linked-work-item'
 import { runWorktreeDelete } from '@/components/sidebar/delete-worktree-flow'
@@ -2323,7 +2324,10 @@ export function useIpcEvents(): void {
           return
         }
         // Why: only the renderer owns Orca's tab model, so main delegates link-open here.
-        store.createBrowserTab(sourcePage.worktreeId, url, { title: url })
+        store.createBrowserTab(sourcePage.worktreeId, url, {
+          title: url,
+          targetGroupId: resolveLinkTargetGroupId(store, sourcePage) ?? undefined
+        })
       })
     )
 

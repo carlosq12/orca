@@ -219,6 +219,22 @@ export function getBrowserPaneSearchEntries(
         ...translateSearchKeyword('auto.components.settings.browser.search.1c1e097985', 'arc'),
         ...translateSearchKeyword('auto.components.settings.browser.search.7539f6336c', 'profile')
       ]
+    },
+    // Appended, not inserted: BrowserPane selects these entries by index.
+    {
+      title: translate('auto.components.settings.browser.search.7f3c1a9e5d', 'Open Links Beside'),
+      description: translate(
+        'auto.components.settings.browser.search.2b8d4f6c01',
+        'Open in-app links in the pane beside the one you clicked from, splitting to the right when there is no pane there yet.'
+      ),
+      keywords: [
+        ...translateSearchKeyword('auto.components.settings.browser.search.2d2d995c58', 'browser'),
+        ...translateSearchKeyword('auto.components.settings.browser.search.6f1b2c3d4e', 'links'),
+        ...translateSearchKeyword('auto.components.settings.browser.search.8c2d1e4b5a', 'pane'),
+        ...translateSearchKeyword('auto.components.settings.browser.search.5a9b3c7d2e', 'split'),
+        ...translateSearchKeyword('auto.components.settings.browser.search.4e8f2a1c6b', 'side'),
+        ...translateSearchKeyword('auto.components.settings.browser.search.9d3e5f7a8c', 'beside')
+      ]
     }
   ]
 }
