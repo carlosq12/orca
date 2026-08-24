@@ -3,6 +3,7 @@ import type { StateCreator } from 'zustand'
 import { toast } from 'sonner'
 import type { AppState } from '../types'
 import type { SshRepoReadoption } from '../../../../shared/ssh-types'
+import type { Collection } from '../../../../shared/collection-types'
 import type { FolderWorkspace } from '../../../../shared/folder-workspace-types'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import type {
@@ -125,7 +126,7 @@ const ERROR_TOAST_DURATION = 60_000
 const SAFE_AUTO_FORK_SYNC_COOLDOWN_MS = 10 * 60 * 1000
 const safeAutoForkSyncAttempts = new Map<string, { attemptedAt: number; promise?: Promise<void> }>()
 const runtimeRepoFetchGenerationByEnvironment = new Map<string, number>()
-type HostCatalogKind = 'project-groups' | 'folder-workspaces'
+type HostCatalogKind = 'project-groups' | 'folder-workspaces' | 'collections'
 type HostCatalogFence = {
   key: string
   generation: number
@@ -1442,6 +1443,19 @@ async function fetchProjectGroupCatalogForTarget(
   }
 }
 
+async function fetchCollectionsForTarget(
+  target: ReturnType<typeof getActiveRuntimeTarget>
+): Promise<Collection[]> {
+  return target.kind === 'local'
+    ? await window.api.collections.list()
+    : (
+        await callRuntimeRpc<{ collections: Collection[] }>(target, 'collection.list', undefined, {
+          timeoutMs: 15_000,
+          reuseRecentCompatibilityFailure: true
+        })
+      ).collections
+}
+
 function mergeFetchedProjectGroupCatalog(
   catalog: FetchedProjectGroupCatalog,
   currentProjectGroups: readonly ProjectGroup[]
@@ -1829,6 +1843,7 @@ export type RepoSlice = {
   projects: readonly Project[]
   projectHostSetups: readonly ProjectHostSetup[]
   projectGroups: readonly ProjectGroup[]
+  collections: readonly Collection[]
   folderWorkspaces: readonly FolderWorkspace[]
   folderWorkspacePathStatuses: Record<string, FolderWorkspacePathStatusCacheEntry>
   activeRepoId: string | null
@@ -1842,6 +1857,7 @@ export type RepoSlice = {
   fetchRuntimeEnvironmentRepos: (environmentId: string) => Promise<Repo[]>
   fetchProjectGroups: (options?: RuntimeCatalogFetchOptions) => Promise<void>
   fetchProjectGroupsForAllHosts: (options?: AllHostCatalogFetchOptions) => Promise<void>
+  fetchCollections: () => Promise<void>
   fetchFolderWorkspaces: (options?: RuntimeCatalogFetchOptions) => Promise<void>
   fetchFolderWorkspacesForAllHosts: (options?: AllHostCatalogFetchOptions) => Promise<void>
   addRepo: () => Promise<Repo | null>
@@ -1880,6 +1896,12 @@ export type RepoSlice = {
     mode: 'group' | 'separate'
   }) => Promise<ProjectGroupImportResult | null>
   createProjectGroup: (name: string) => Promise<ProjectGroup | null>
+  createCollection: (name: string) => Promise<Collection | null>
+  updateCollection: (
+    collectionId: string,
+    updates: Partial<Pick<Collection, 'name' | 'isCollapsed' | 'order' | 'color'>>
+  ) => Promise<Collection | null>
+  deleteCollection: (collectionId: string) => Promise<boolean>
   createFolderWorkspace: (
     args: {
       projectGroupId: string
@@ -2054,6 +2076,7 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
   projects: [],
   projectHostSetups: [],
   projectGroups: [],
+  collections: [],
   folderWorkspaces: [],
   folderWorkspacePathStatuses: {},
   activeRepoId: null,
@@ -2484,6 +2507,28 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
     } catch (err) {
       console.error('Failed to fetch project groups:', err)
     }
+    void get().fetchCollections()
+  },
+
+  fetchCollections: async () => {
+    try {
+      const target = getActiveRuntimeTarget(get().settings)
+      const fence = claimHostCatalogFence(get, 'collections', target)
+      const collections = await fetchCollectionsForTarget(target)
+      // Why: collections state is replace-not-merge, so beyond the fence the
+      // focused host must still be the fetched one or a stale list wins.
+      const isFetchCurrent = (): boolean =>
+        isHostCatalogFenceCurrent(get, fence) &&
+        getRuntimeTargetHostId(getActiveRuntimeTarget(get().settings)) ===
+          getRuntimeTargetHostId(fence.target)
+      if (!isFetchCurrent()) {
+        return
+      }
+      set((current) => (isFetchCurrent() ? { collections } : current))
+    } catch (err) {
+      // Why: older paired runtimes predate collection.* methods; keep the sidebar usable.
+      console.warn('Failed to fetch collections:', err)
+    }
   },
 
   fetchProjectGroupsForAllHosts: async (options) => {
@@ -2513,6 +2558,7 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
     } catch (err) {
       console.error('Failed to fetch local project groups for all-host load:', err)
     }
+    void get().fetchCollections()
     if (options?.remoteHosts === 'skip') {
       return
     }
@@ -2831,6 +2877,116 @@ export const createRepoSlice: StateCreator<AppState, [], [], RepoSlice> = (set, 
     } catch (err) {
       console.error('Failed to create project group:', err)
       return null
+    }
+  },
+
+  createCollection: async (name) => {
+    try {
+      const target = getActiveRuntimeTarget(get().settings)
+      const collection =
+        target.kind === 'local'
+          ? await window.api.collections.create({ name })
+          : (
+              await callRuntimeRpc<{ collection: Collection }>(
+                target,
+                'collection.create',
+                { name },
+                { timeoutMs: 15_000 }
+              )
+            ).collection
+      if (!collection) {
+        return null
+      }
+      set((s) => ({ collections: [...s.collections, collection] }))
+      return collection
+    } catch (err) {
+      console.error('Failed to create collection:', err)
+      return null
+    }
+  },
+
+  updateCollection: async (collectionId, updates) => {
+    try {
+      const target = getActiveRuntimeTarget(get().settings)
+      const updated =
+        target.kind === 'local'
+          ? await window.api.collections.update({ collectionId, updates })
+          : (
+              await callRuntimeRpc<{ collection: Collection | null }>(
+                target,
+                'collection.update',
+                { collectionId, updates },
+                { timeoutMs: 15_000 }
+              )
+            ).collection
+      if (updated) {
+        set((s) => ({
+          collections: s.collections.map((collection) =>
+            collection.id === collectionId ? updated : collection
+          )
+        }))
+      }
+      return updated
+    } catch (err) {
+      console.error('Failed to update collection:', err)
+      return null
+    }
+  },
+
+  deleteCollection: async (collectionId) => {
+    try {
+      const target = getActiveRuntimeTarget(get().settings)
+      const deleted =
+        target.kind === 'local'
+          ? await window.api.collections.delete({ collectionId })
+          : (
+              await callRuntimeRpc<{ deleted: boolean }>(
+                target,
+                'collection.delete',
+                { collectionId },
+                { timeoutMs: 15_000 }
+              )
+            ).deleted
+      if (deleted) {
+        // Why: memberships were stripped server-side; mirror locally so rows
+        // vanish without waiting for the next worktree refresh. Computed before
+        // set() so the updater stays a pure state transform.
+        const collectionGroupPrefix = `collection:${collectionId}`
+        const state = get()
+        const nextWorktreesByRepo = Object.fromEntries(
+          Object.entries(state.worktreesByRepo).map(([repoId, worktrees]) => [
+            repoId,
+            worktrees.some((worktree) => worktree.collectionIds?.includes(collectionId))
+              ? worktrees.map((worktree) =>
+                  worktree.collectionIds?.includes(collectionId)
+                    ? {
+                        ...worktree,
+                        collectionIds: worktree.collectionIds.filter((id) => id !== collectionId)
+                      }
+                    : worktree
+                )
+              : worktrees
+          ])
+        )
+        const nextCollapsedGroups = new Set(
+          [...state.collapsedGroups].filter(
+            (key) => key !== collectionGroupPrefix && !key.startsWith(`${collectionGroupPrefix}:`)
+          )
+        )
+        const collapsedGroupsChanged = nextCollapsedGroups.size !== state.collapsedGroups.size
+        set((s) => ({
+          collections: s.collections.filter((collection) => collection.id !== collectionId),
+          worktreesByRepo: nextWorktreesByRepo,
+          ...(collapsedGroupsChanged ? { collapsedGroups: nextCollapsedGroups } : {})
+        }))
+        if (collapsedGroupsChanged) {
+          window.api.ui.set({ collapsedGroups: [...nextCollapsedGroups] }).catch(console.error)
+        }
+      }
+      return deleted
+    } catch (err) {
+      console.error('Failed to delete collection:', err)
+      return false
     }
   },
 

@@ -15,6 +15,7 @@ import {
   releasePendingTccPromptNotice
 } from '../macos-tcc-prompt-notice'
 import { registerRepoHandlers, setRepoRemoteClientNotifier } from '../ipc/repos'
+import { registerCollectionHandlers } from '../ipc/collections'
 import { registerWorktreeHandlers } from '../ipc/worktrees'
 import { registerWorkspaceCleanupHandlers } from '../ipc/workspace-cleanup'
 import {
@@ -109,6 +110,7 @@ export function attachMainWindowServices(
 ): void {
   registerAppReloadHandler(mainWindow, options?.onBeforeRendererReload)
   registerRepoHandlers(mainWindow, store)
+  registerCollectionHandlers(mainWindow, store)
   // Why: repo IPC mutations must also invalidate paired clients' catalogs (#11994).
   setRepoRemoteClientNotifier(runtime)
   registerWorktreeHandlers(mainWindow, store, runtime, {
