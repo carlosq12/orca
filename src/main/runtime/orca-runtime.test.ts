@@ -61,6 +61,7 @@ import {
   appendNormalizedToTailBuffer,
   buildPreview,
   OrcaRuntimeService,
+  worktreeCreateRpcLaunchIntent,
   resolveWorktreeScanCacheTtlMs,
   type RuntimeTerminalAgentStatusEvent
 } from './orca-runtime'
@@ -74,6 +75,8 @@ import { RecentPtyOutputBuffer } from './recent-pty-output-buffer'
 import { HeadlessEmulator } from '../daemon/headless-emulator'
 import {
   HEADLESS_RUNTIME_WINDOW_ID,
+  type RuntimeMobileSessionCreateTerminalAgentLaunchFailure,
+  type RuntimeMobileSessionCreateTerminalResult,
   type RuntimeMobileSessionTabsResult,
   type RuntimeSyncWindowGraph,
   type RuntimeTerminalCreate
@@ -87,6 +90,7 @@ import {
   TERMINAL_INPUT_TOO_LARGE_ERROR
 } from '../../shared/terminal-input'
 import { MAX_QUICK_COMMANDS } from '../../shared/terminal-quick-commands'
+import type { TerminalQuickCommand } from '../../shared/terminal-quick-command-types'
 import {
   AGENT_PROMPT_BRACKETED_PASTE_END,
   AGENT_PROMPT_BRACKETED_PASTE_START,
@@ -137,6 +141,19 @@ import {
 } from './terminal-view-attribute-store'
 import { clearConfiguredWorktreeSharedDirectoriesCacheForTests } from '../git/worktree-shared-directories'
 import { setWorktreeWatcherRemoval } from '../ipc/worktree-watcher-removal'
+
+/** The mobile create now answers with a host-owned agentLaunch failure instead
+ *  of a tab; these assertions all cover the created-tab arm. */
+function createdMobileTab(
+  result:
+    | RuntimeMobileSessionCreateTerminalResult
+    | RuntimeMobileSessionCreateTerminalAgentLaunchFailure
+): RuntimeMobileSessionCreateTerminalResult['tab'] {
+  if (!('tab' in result)) {
+    throw new Error(`expected a created mobile terminal, got ${JSON.stringify(result)}`)
+  }
+  return result.tab
+}
 
 const ORIGINAL_PLATFORM = process.platform
 const ORIGINAL_PLATFORM_DESCRIPTOR = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -471,7 +488,11 @@ vi.mock('../ssh/ssh-target-registry', () => ({
 
 vi.mock('../preflight/agent-detection', () => ({
   detectInstalledAgentsWithShellPathHydration: detectInstalledAgentsWithShellPathHydrationMock,
-  detectRemoteAgents: detectRemoteAgentsMock
+  detectRemoteAgents: detectRemoteAgentsMock,
+  // Same probe, but returns null (not []) when the relay is unreachable so the
+  // launch gate cannot read "unreachable" as "agent absent". Shares one mock: the
+  // args and the "did the SSH launch probe remote agents" assertions are identical.
+  detectRemoteAgentsIfReachable: detectRemoteAgentsMock
 }))
 
 vi.mock('../agent-hooks/managed-agent-hook-controls', () => ({
@@ -1492,6 +1513,40 @@ const store = {
   getProjects: () => []
 }
 
+function createQuickCommandRuntime(terminalQuickCommands: readonly TerminalQuickCommand[]): {
+  runtime: OrcaRuntimeService
+  updateSettings: ReturnType<typeof vi.fn>
+  events: unknown[]
+} {
+  let settings = { ...store.getSettings(), terminalQuickCommands, agentReferenceRevision: 7 }
+  const listeners = new Set<(updates: Record<string, unknown>) => void>()
+  const updateSettings = vi.fn((updates: Record<string, unknown>) => {
+    settings = { ...settings, ...updates }
+    for (const listener of listeners) {
+      listener(updates)
+    }
+  })
+  const catalogStore = {
+    ...store,
+    getSettings: () => settings,
+    updateSettings,
+    getAgentCatalogMigrationError: () => null,
+    getAgentCatalogSchemaTooNew: () => null,
+    previewSettingsUpdate: (patch: Record<string, unknown>) => ({ ...settings, ...patch }),
+    updateSettingsDurable: updateSettings,
+    onSettingsChanged: (listener: (updates: Record<string, unknown>) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+  const runtime = new OrcaRuntimeService(catalogStore as never, undefined, {
+    agentCatalogStore: catalogStore as never
+  })
+  const events: unknown[] = []
+  runtime.onClientEvent((event) => events.push(event))
+  return { runtime, updateSettings, events }
+}
+
 function createRuntimeWithSshLease(
   ptyId: string,
   tabId: string,
@@ -1828,15 +1883,7 @@ describe('OrcaRuntimeService', () => {
       appendEnter: true,
       scope: { type: 'global' as const }
     }
-    let settings = { ...store.getSettings(), terminalQuickCommands: [existing] }
-    const updateSettings = vi.fn((updates: Partial<typeof settings>) => {
-      settings = { ...settings, ...updates }
-    })
-    const runtime = new OrcaRuntimeService({
-      ...store,
-      getSettings: () => settings,
-      updateSettings
-    } as never)
+    const { runtime, updateSettings } = createQuickCommandRuntime([existing])
     const command = {
       id: 'status',
       label: 'Status',
@@ -1849,10 +1896,48 @@ describe('OrcaRuntimeService', () => {
 
     expect(runtime.updateClientTerminalQuickCommands({ type: 'upsert', command })).toEqual(commands)
     expect(updateSettings).toHaveBeenCalledWith(
-      { terminalQuickCommands: commands },
+      { terminalQuickCommands: commands, agentReferenceRevision: 8 },
       { notifyListeners: true }
     )
     expect(runtime.getClientSettings()).not.toHaveProperty('terminalQuickCommands')
+  })
+
+  it('bumps the reference revision and emits a change event for a paired quick-command write', () => {
+    const { runtime, events } = createQuickCommandRuntime([])
+
+    runtime.updateClientTerminalQuickCommands({
+      type: 'upsert',
+      command: {
+        id: 'status',
+        label: 'Status',
+        action: 'terminal-command',
+        command: 'git status',
+        appendEnter: true,
+        scope: { type: 'global' }
+      }
+    })
+
+    expect(runtime.getAgentReferenceRevision()).toBe(8)
+    expect(events).toContainEqual({ type: 'agentReferencesChanged', revision: 8 })
+  })
+
+  it('rejects a paired quick-command write naming an agent that is not live', () => {
+    const { runtime, updateSettings } = createQuickCommandRuntime([])
+
+    expect(() =>
+      runtime.updateClientTerminalQuickCommands({
+        type: 'upsert',
+        command: {
+          id: 'ask',
+          label: 'Ask',
+          action: 'agent-prompt',
+          agent: 'deleted-custom-agent' as never,
+          prompt: 'explain this',
+          scope: { type: 'global' }
+        }
+      })
+    ).toThrow('invalid_agent_reference')
+    expect(updateSettings).not.toHaveBeenCalled()
   })
 
   it('rejects a concurrent add after the quick command limit is reached', () => {
@@ -1864,12 +1949,7 @@ describe('OrcaRuntimeService', () => {
       appendEnter: true,
       scope: { type: 'global' as const }
     }))
-    const updateSettings = vi.fn()
-    const runtime = new OrcaRuntimeService({
-      ...store,
-      getSettings: () => ({ ...store.getSettings(), terminalQuickCommands }),
-      updateSettings
-    } as never)
+    const { runtime, updateSettings } = createQuickCommandRuntime(terminalQuickCommands)
 
     expect(() =>
       runtime.updateClientTerminalQuickCommands({
@@ -2071,6 +2151,9 @@ describe('OrcaRuntimeService', () => {
     expect(status.capabilities).toContain('files.mutation-ownership.v1')
     expect(status.capabilities).toContain('project-host-setup.v1')
     expect(status.capabilities).toContain('linear.issue-attribute-filter.v1')
+    // Static negotiation token for identity-only agent launch: mobile/paired-web
+    // gate their v1 launches on this before dropping legacy command assembly.
+    expect(status.capabilities).toContain('agent-launch.identity.v1')
     expect(status.capabilities).not.toContain('browser.screencast.v1')
     expect(typeof status.protocolVersion).toBe('number')
     expect(typeof status.minCompatibleMobileVersion).toBe('number')
@@ -3579,6 +3662,90 @@ describe('OrcaRuntimeService', () => {
     const after = await runtime.listTerminals(`id:${TEST_WORKTREE_ID}`)
     expect(after.terminals).toHaveLength(1)
     expect(after.terminals[0].ptyId).toBe('pty-agent')
+  })
+
+  it('populates terminal summary base attribution: launch attribution, hook fallback, else omitted (W2)', async () => {
+    const runtime = createRuntime()
+    const internals = runtime as unknown as {
+      recordPtyWorktree: (
+        ptyId: string,
+        worktreeId: string,
+        state?: Record<string, unknown>
+      ) => void
+      ptysById: Map<string, { launchAgent: unknown; foregroundAgent: unknown }>
+    }
+    // Launch attribution (launchAgent); hook base metadata (foregroundAgent) with
+    // no launch attribution; and neither (must stay unattributed → omitted).
+    runtime.preAllocateHandleForPty('pty-codex')
+    runtime.preAllocateHandleForPty('pty-hook')
+    runtime.preAllocateHandleForPty('pty-bare')
+    internals.recordPtyWorktree('pty-codex', TEST_WORKTREE_ID, { connected: true })
+    internals.ptysById.get('pty-codex')!.launchAgent = 'codex'
+    internals.recordPtyWorktree('pty-hook', TEST_WORKTREE_ID, { connected: true })
+    internals.ptysById.get('pty-hook')!.foregroundAgent = 'claude'
+    internals.recordPtyWorktree('pty-bare', TEST_WORKTREE_ID, { connected: true })
+    runtime.attachWindow(TEST_WINDOW_ID)
+    runtime.syncWindowGraph(TEST_WINDOW_ID, {
+      tabs: [
+        {
+          tabId: 'tab-codex',
+          worktreeId: TEST_WORKTREE_ID,
+          title: 'x',
+          activeLeafId: 'l-codex',
+          layout: null
+        },
+        {
+          tabId: 'tab-hook',
+          worktreeId: TEST_WORKTREE_ID,
+          title: 'x',
+          activeLeafId: 'l-hook',
+          layout: null
+        },
+        {
+          tabId: 'tab-bare',
+          worktreeId: TEST_WORKTREE_ID,
+          title: 'x',
+          activeLeafId: 'l-bare',
+          layout: null
+        }
+      ],
+      leaves: [
+        {
+          tabId: 'tab-codex',
+          worktreeId: TEST_WORKTREE_ID,
+          leafId: 'l-codex',
+          paneRuntimeId: 1,
+          ptyId: 'pty-codex'
+        },
+        {
+          tabId: 'tab-hook',
+          worktreeId: TEST_WORKTREE_ID,
+          leafId: 'l-hook',
+          paneRuntimeId: 2,
+          ptyId: 'pty-hook'
+        },
+        {
+          tabId: 'tab-bare',
+          worktreeId: TEST_WORKTREE_ID,
+          leafId: 'l-bare',
+          paneRuntimeId: 3,
+          ptyId: 'pty-bare'
+        }
+      ]
+    })
+
+    const { terminals } = await runtime.listTerminals(`id:${TEST_WORKTREE_ID}`)
+    const codex = terminals.find((t) => t.ptyId === 'pty-codex')
+    const hook = terminals.find((t) => t.ptyId === 'pty-hook')
+    const bare = terminals.find((t) => t.ptyId === 'pty-bare')
+    // Launch attribution: requested + base both set.
+    expect(codex).toMatchObject({ requestedAgent: 'codex', baseAgent: 'codex' })
+    // Hook base metadata only: base set, no requested identity.
+    expect(hook?.baseAgent).toBe('claude')
+    expect(hook?.requestedAgent).toBeUndefined()
+    // Unattributed: neither field, so it is omitted from agent-name groups.
+    expect(bare?.baseAgent).toBeUndefined()
+    expect(bare?.requestedAgent).toBeUndefined()
   })
 
   it('invalidates a re-keyed leaf-unique handle so in-flight waiters fail fast', async () => {
@@ -28297,23 +28464,27 @@ describe('OrcaRuntimeService', () => {
         preAllocatedHandle: expect.stringMatching(/^term_/)
       })
     )
-    expect(result.tab).toMatchObject({
+    expect(createdMobileTab(result)).toMatchObject({
       type: 'terminal',
       status: 'ready',
       terminal: expect.stringMatching(/^term_/),
       viewMode: 'chat',
       isActive: true
     })
-    expect(persistViewMode).toHaveBeenCalledWith(TEST_WORKTREE_ID, result.tab.parentTabId, {
-      viewMode: 'chat'
-    })
+    expect(persistViewMode).toHaveBeenCalledWith(
+      TEST_WORKTREE_ID,
+      createdMobileTab(result).parentTabId,
+      {
+        viewMode: 'chat'
+      }
+    )
 
     const listed = await runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)
     expect(listed.tabs).toEqual([
       expect.objectContaining({
-        id: result.tab.id,
+        id: createdMobileTab(result).id,
         status: 'ready',
-        terminal: result.tab.terminal
+        terminal: createdMobileTab(result).terminal
       })
     ])
   })
@@ -28413,7 +28584,7 @@ describe('OrcaRuntimeService', () => {
     )
     expect(spawn).not.toHaveBeenCalled()
     expect(setBackgroundThrottling.mock.calls).toEqual([[false], [true]])
-    expect(result.tab).toMatchObject({
+    expect(createdMobileTab(result)).toMatchObject({
       type: 'terminal',
       status: 'ready',
       ptyId: 'pty-paired-headed',
@@ -28597,14 +28768,14 @@ describe('OrcaRuntimeService', () => {
     })
 
     expect((await runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)).activeTabId).toBe(
-      hostTerminal.tab.id
+      createdMobileTab(hostTerminal).id
     )
     expect(
       (await runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`, 'device-a')).activeTabId
-    ).toBe(callerTerminal.tab.id)
+    ).toBe(createdMobileTab(callerTerminal).id)
     expect(
       (await runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`, 'device-b')).activeTabId
-    ).toBe(hostTerminal.tab.id)
+    ).toBe(createdMobileTab(hostTerminal).id)
   })
 
   it('scopes terminal-create idempotency to the paired caller', async () => {
@@ -28631,7 +28802,7 @@ describe('OrcaRuntimeService', () => {
       })
     ])
 
-    expect(createdA.tab.id).not.toBe(createdB.tab.id)
+    expect(createdMobileTab(createdA).id).not.toBe(createdMobileTab(createdB).id)
     expect(spawnIndex).toBe(2)
   })
 
@@ -28666,7 +28837,7 @@ describe('OrcaRuntimeService', () => {
     expect(spawnedEnv.ORCA_WORKSPACE_ID).toBe(TEST_FOLDER_WORKSPACE_KEY)
     expect(spawnedEnv.ORCA_PROJECT_GROUP_ID).toBe(TEST_FOLDER_PROJECT_GROUP_ID)
     expect(spawnedEnv.ORCA_WORKSPACE_ROOT).toBe(folderPath)
-    expect(result.tab).toMatchObject({
+    expect(createdMobileTab(result)).toMatchObject({
       type: 'terminal',
       status: 'ready',
       terminal: expect.stringMatching(/^term_/),
@@ -28894,9 +29065,9 @@ describe('OrcaRuntimeService', () => {
     expect(listed.tabs).toEqual([
       expect.objectContaining({
         type: 'terminal',
-        id: created.tab.id,
-        parentTabId: created.tab.parentTabId,
-        leafId: created.tab.leafId,
+        id: createdMobileTab(created).id,
+        parentTabId: createdMobileTab(created).parentTabId,
+        leafId: createdMobileTab(created).leafId,
         ptyId: 'serve-mobile-pty',
         status: 'ready'
       })
@@ -33781,7 +33952,7 @@ describe('OrcaRuntimeService', () => {
 
     const listed = await runtime.listMobileSessionTabs(`id:${TEST_WORKTREE_ID}`)
 
-    expect(created.tab).toMatchObject({
+    expect(createdMobileTab(created)).toMatchObject({
       type: 'terminal',
       launchAgent: 'claude'
     })
@@ -33943,7 +34114,7 @@ describe('OrcaRuntimeService', () => {
       })
     )
     expect(focusTerminal).not.toHaveBeenCalled()
-    expect(result.tab).toMatchObject({ parentTabId: 'tab-renderer', isActive: false })
+    expect(createdMobileTab(result)).toMatchObject({ parentTabId: 'tab-renderer', isActive: false })
 
     runtime.syncWindowGraph(1, {
       tabs: [],
@@ -34108,7 +34279,7 @@ describe('OrcaRuntimeService', () => {
     )
     expect(createRequests).toHaveLength(1)
     expect(second).toBe(first)
-    expect(first.tab).toMatchObject({ parentTabId: 'tab-renderer' })
+    expect(createdMobileTab(first)).toMatchObject({ parentTabId: 'tab-renderer' })
   })
 
   it('returns the settled success for a retried clientMutationId whose response was lost', async () => {
@@ -34326,8 +34497,8 @@ describe('OrcaRuntimeService', () => {
       ([channel]) => channel === 'terminal:requestTabCreate'
     )
     expect(createRequests).toHaveLength(2)
-    expect(first.tab).toMatchObject({ parentTabId: 'tab-renderer-a' })
-    expect(second.tab).toMatchObject({ parentTabId: 'tab-renderer-b' })
+    expect(createdMobileTab(first)).toMatchObject({ parentTabId: 'tab-renderer-a' })
+    expect(createdMobileTab(second)).toMatchObject({ parentTabId: 'tab-renderer-b' })
   })
 
   it('materializes a renderer-created mobile terminal whose surface stays pending', async () => {
@@ -34417,7 +34588,7 @@ describe('OrcaRuntimeService', () => {
       await vi.advanceTimersByTimeAsync(1)
       const result = await settledCreate
 
-      expect(result.tab).toMatchObject({
+      expect(createdMobileTab(result)).toMatchObject({
         type: 'terminal',
         parentTabId: 'tab-pending',
         leafId: pendingLeafId,
@@ -34674,7 +34845,7 @@ describe('OrcaRuntimeService', () => {
       const result = await settledCreate
 
       expect(settled).toBe(true)
-      expect(result.tab).toMatchObject({
+      expect(createdMobileTab(result)).toMatchObject({
         type: 'terminal',
         parentTabId: 'tab-alive',
         leafId,
@@ -34730,7 +34901,7 @@ describe('OrcaRuntimeService', () => {
       expect(settled).toBe(true)
       const result = await settledCreate
 
-      expect(result.tab).toMatchObject({
+      expect(createdMobileTab(result)).toMatchObject({
         type: 'terminal',
         parentTabId: 'tab-early',
         leafId,
@@ -34790,7 +34961,7 @@ describe('OrcaRuntimeService', () => {
       await vi.advanceTimersByTimeAsync(50)
       const result = await create
 
-      expect(result.tab).toMatchObject({
+      expect(createdMobileTab(result)).toMatchObject({
         type: 'terminal',
         parentTabId: 'tab-bare',
         leafId,
@@ -34855,7 +35026,10 @@ describe('OrcaRuntimeService', () => {
       await vi.advanceTimersByTimeAsync(50)
       const result = await create
 
-      expect(result.tab).toMatchObject({ type: 'terminal', parentTabId: 'tab-carried' })
+      expect(createdMobileTab(result)).toMatchObject({
+        type: 'terminal',
+        parentTabId: 'tab-carried'
+      })
       expect(write).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
@@ -34952,7 +35126,7 @@ describe('OrcaRuntimeService', () => {
       const result = await settledCreate
 
       expect(settled).toBe(true)
-      expect(result.tab).toMatchObject({
+      expect(createdMobileTab(result)).toMatchObject({
         type: 'terminal',
         parentTabId: 'tab-guard',
         leafId,
@@ -35023,7 +35197,7 @@ describe('OrcaRuntimeService', () => {
       const result = await settledCreate
 
       expect(settled).toBe(true)
-      expect(result.tab).toMatchObject({
+      expect(createdMobileTab(result)).toMatchObject({
         type: 'terminal',
         parentTabId: 'tab-catch',
         leafId,
@@ -45339,7 +45513,7 @@ describe('OrcaRuntimeService', () => {
     expect(spawn).toHaveBeenCalledWith(
       expect.objectContaining({
         cwd: '/tmp/workspaces/runtime-startup-draft',
-        command: "codex --profile work '--dangerously-bypass-approvals-and-sandbox'",
+        command: "'codex' '--profile' 'work' '--dangerously-bypass-approvals-and-sandbox'",
         worktreeId: result.worktree.id
       })
     )
@@ -45519,6 +45693,304 @@ describe('OrcaRuntimeService', () => {
       })
     )
     expect(metaById[result.worktree.id]).toMatchObject({ createdWithAgent: 'codex' })
+  })
+
+  it('host-spawns exactly one agent terminal for a local-git worktree created with agentLaunch', async () => {
+    const metaById: Record<string, WorktreeMeta> = {}
+    const runtimeStore = {
+      ...store,
+      getSettings: () => ({ ...store.getSettings(), agentCmdOverrides: {} }),
+      getAllWorktreeMeta: () => metaById,
+      getWorktreeMeta: (worktreeId: string) => metaById[worktreeId],
+      setWorktreeMeta: (worktreeId: string, meta: Partial<WorktreeMeta>) => {
+        metaById[worktreeId] = { ...(metaById[worktreeId] ?? makeWorktreeMeta()), ...meta }
+        return metaById[worktreeId]
+      }
+    }
+    const runtime = new OrcaRuntimeService(runtimeStore as never)
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-agentlaunch-local' })
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+    runtime.setNotifier({
+      worktreesChanged: vi.fn(),
+      reposChanged: vi.fn(),
+      activateWorktree: vi.fn(),
+      createTerminal: vi.fn(),
+      revealTerminalSession: vi.fn().mockResolvedValue({ tabId: 'tab-agentlaunch-local' }),
+      splitTerminal: vi.fn(),
+      renameTerminal: vi.fn(),
+      focusTerminal: vi.fn(),
+      closeTerminal: vi.fn(),
+      sleepWorktree: vi.fn(),
+      terminalFitOverrideChanged: vi.fn(),
+      terminalDriverChanged: vi.fn()
+    })
+    runtime.attachWindow(1)
+
+    computeWorktreePathMock.mockReturnValue('/tmp/workspaces/agentlaunch-local')
+    ensurePathWithinWorkspaceMock.mockReturnValue('/tmp/workspaces/agentlaunch-local')
+    vi.mocked(listWorktrees).mockResolvedValue([
+      {
+        path: '/tmp/workspaces/agentlaunch-local',
+        head: 'def',
+        branch: 'agentlaunch-local',
+        isBare: false,
+        isMainWorktree: false
+      }
+    ])
+    // The resolver gates a stock catalog agent on detection; mark codex installed
+    // so the host-atomic launch resolves as available on this local host.
+    detectInstalledAgentsWithShellPathHydrationMock.mockResolvedValue(['codex'])
+
+    const result = await runtime.createManagedWorktree({
+      repoSelector: TEST_REPO_ID,
+      name: 'agentlaunch-local',
+      agentLaunch: { selection: { kind: 'agent', agent: 'codex' }, allowEmptyPromptLaunch: true }
+    })
+
+    // The host resolved and spawned the ONE primary agent terminal itself; the
+    // launched arm is the proof, and no second/blank primary is spawned.
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: '/tmp/workspaces/agentlaunch-local',
+        command: "'codex' '--dangerously-bypass-approvals-and-sandbox'",
+        worktreeId: result.worktree.id
+      })
+    )
+    expect(result.agentLaunchResult?.status).toBe('launched')
+    if (result.agentLaunchResult?.status === 'launched') {
+      expect(result.agentLaunchResult.receipt.requestedAgent).toBe('codex')
+      expect(result.agentLaunchResult.receipt.baseAgent).toBe('codex')
+    }
+    // Agent callers dispatch to the spawned terminal via this handle.
+    expect(result.startupTerminal).toMatchObject({ spawned: true, handle: expect.any(String) })
+    // Pending attribution is cleared once the launch registered.
+    expect(metaById[result.worktree.id]?.pendingAgentLaunch).toBeUndefined()
+  })
+
+  it('host-spawns the agent terminal for a folder workspace created with agentLaunch', async () => {
+    const folderRepo = {
+      id: 'folder-agentlaunch-repo',
+      path: '/workspace/folder-agentlaunch',
+      displayName: 'Folder',
+      badgeColor: 'blue',
+      addedAt: 1,
+      kind: 'folder' as const
+    }
+    const metaById: Record<string, WorktreeMeta> = {}
+    const runtimeStore = {
+      ...store,
+      getSettings: () => ({ ...store.getSettings(), agentCmdOverrides: {} }),
+      getRepos: () => [folderRepo],
+      getRepo: (id: string) => (id === folderRepo.id ? folderRepo : undefined),
+      getAllWorktreeMeta: () => metaById,
+      getWorktreeMeta: (worktreeId: string) => metaById[worktreeId],
+      setWorktreeMeta: (worktreeId: string, meta: Partial<WorktreeMeta>) => {
+        metaById[worktreeId] = { ...(metaById[worktreeId] ?? makeWorktreeMeta()), ...meta }
+        return metaById[worktreeId]
+      }
+    }
+    const runtime = new OrcaRuntimeService(runtimeStore as never)
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-agentlaunch-folder' })
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+    runtime.setNotifier({
+      worktreesChanged: vi.fn(),
+      reposChanged: vi.fn(),
+      activateWorktree: vi.fn(),
+      createTerminal: vi.fn(),
+      revealTerminalSession: vi.fn().mockResolvedValue({ tabId: 'tab-agentlaunch-folder' }),
+      splitTerminal: vi.fn(),
+      renameTerminal: vi.fn(),
+      focusTerminal: vi.fn(),
+      closeTerminal: vi.fn(),
+      sleepWorktree: vi.fn(),
+      terminalFitOverrideChanged: vi.fn(),
+      terminalDriverChanged: vi.fn()
+    })
+    runtime.attachWindow(1)
+    detectInstalledAgentsWithShellPathHydrationMock.mockResolvedValue(['codex'])
+
+    const result = await runtime.createManagedWorktree({
+      repoSelector: 'id:folder-agentlaunch-repo',
+      name: 'folder-agentlaunch',
+      agentLaunch: { selection: { kind: 'agent', agent: 'codex' }, allowEmptyPromptLaunch: true }
+    })
+
+    expect(addWorktreeMock).not.toHaveBeenCalled()
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: '/workspace/folder-agentlaunch',
+        command: "'codex' '--dangerously-bypass-approvals-and-sandbox'",
+        worktreeId: result.worktree.id
+      })
+    )
+    expect(result.agentLaunchResult?.status).toBe('launched')
+    // The folder path returns the same dispatch handle as the local-git path.
+    expect(result.startupTerminal).toMatchObject({
+      spawned: true,
+      handle: expect.any(String),
+      surface: 'background'
+    })
+  })
+
+  it('returns the agent terminal handle for an SSH-remote worktree created with agentLaunch', async () => {
+    detectRemoteAgentsMock.mockResolvedValue(['claude'])
+    const created = {
+      path: '/remote/agentlaunch-remote',
+      head: 'def',
+      branch: 'refs/heads/agentlaunch-remote',
+      isBare: false,
+      isMainWorktree: false
+    }
+    const metaById: Record<string, WorktreeMeta> = {}
+    const remoteStore = {
+      ...store,
+      getRepos: () => [
+        {
+          id: TEST_REPO_ID,
+          path: '/remote/repo',
+          displayName: 'repo',
+          badgeColor: 'blue',
+          addedAt: 1,
+          connectionId: 'ssh-1'
+        }
+      ],
+      getRepo: () => ({
+        id: TEST_REPO_ID,
+        path: '/remote/repo',
+        displayName: 'repo',
+        badgeColor: 'blue',
+        addedAt: 1,
+        connectionId: 'ssh-1'
+      }),
+      getSettings: () => ({
+        ...store.getSettings(),
+        defaultTuiAgent: null,
+        agentCmdOverrides: {}
+      }),
+      getAllWorktreeMeta: () => metaById,
+      getWorktreeMeta: (worktreeId: string) => metaById[worktreeId],
+      setWorktreeMeta: (worktreeId: string, meta: Partial<WorktreeMeta>) => {
+        metaById[worktreeId] = { ...(metaById[worktreeId] ?? makeWorktreeMeta()), ...meta }
+        return metaById[worktreeId]
+      }
+    }
+    const provider = {
+      exec: vi.fn(async (args: string[]) => {
+        if (args[0] === 'config') {
+          return { stdout: 'Remote User\n', stderr: '' }
+        }
+        if (args[0] === 'branch') {
+          return { stdout: '', stderr: '' }
+        }
+        if (args[0] === 'symbolic-ref') {
+          return { stdout: 'origin/main\n', stderr: '' }
+        }
+        if (isOriginMainBaseRefProbe(args)) {
+          return { stdout: 'main-sha\n', stderr: '' }
+        }
+        if (args[0] === 'fetch') {
+          return { stdout: '', stderr: '' }
+        }
+        throw new Error(`unexpected git call: ${args.join(' ')}`)
+      }),
+      addWorktree: vi.fn().mockResolvedValue(undefined),
+      listWorktrees: vi.fn().mockResolvedValue([created])
+    }
+    registerSshGitProvider('ssh-1', provider as never)
+    getActiveMultiplexerMock.mockReturnValue({ request: muxRequestMock, notify: vi.fn() })
+    const runtime = new OrcaRuntimeService(remoteStore as never)
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-agentlaunch-remote' })
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+
+    const result = await runtime.createManagedWorktree({
+      repoSelector: TEST_REPO_ID,
+      name: 'agentlaunch-remote',
+      agentLaunch: { selection: { kind: 'agent', agent: 'claude' }, allowEmptyPromptLaunch: true }
+    })
+
+    expect(detectRemoteAgentsMock).toHaveBeenCalledWith({
+      connectionId: 'ssh-1',
+      baseAgents: ['claude']
+    })
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: '/remote/agentlaunch-remote',
+        command: "'claude' '--dangerously-skip-permissions'",
+        connectionId: 'ssh-1',
+        worktreeId: result.worktree.id
+      })
+    )
+    expect(result.agentLaunchResult?.status).toBe('launched')
+    // The SSH path returns the same dispatch handle as the local-git path, so
+    // `worktree.create --agent --json` callers keep agentTerminalHandle remotely.
+    expect(result.startupTerminal).toMatchObject({
+      spawned: true,
+      handle: expect.any(String),
+      surface: 'background'
+    })
+  })
+
+  it('creates no worktree and spawns no PTY when the pre-git agentLaunch fails', async () => {
+    const runtimeStore = {
+      ...store,
+      getSettings: () => ({ ...store.getSettings(), disabledTuiAgents: ['codex' as const] })
+    }
+    const runtime = new OrcaRuntimeService(runtimeStore as never)
+    const spawn = vi.fn()
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+    detectInstalledAgentsWithShellPathHydrationMock.mockResolvedValue(['codex'])
+
+    await expect(
+      runtime.createManagedWorktree({
+        repoSelector: TEST_REPO_ID,
+        name: 'agentlaunch-disabled',
+        agentLaunch: { selection: { kind: 'agent', agent: 'codex' }, allowEmptyPromptLaunch: true }
+      })
+    ).rejects.toThrow('agent_launch_precreate_failed:base_agent_disabled')
+
+    expect(spawn).not.toHaveBeenCalled()
+    expect(addWorktreeMock).not.toHaveBeenCalled()
+  })
+
+  it('threads the fail-fast cli intent for CLI-originated worktree-create launches', () => {
+    // The unix-socket CLI authenticates with no clientKind, so its worktree-create
+    // launch must resolve in the `cli` column — a stale/disabled default fails
+    // closed instead of falling back to a base agent. Paired-web/mobile stay
+    // interactive (their fallback semantics are unchanged).
+    expect(worktreeCreateRpcLaunchIntent(undefined)).toEqual({
+      kind: 'cli',
+      command: 'worktree-create'
+    })
+    expect(worktreeCreateRpcLaunchIntent('runtime')).toEqual({
+      kind: 'interactive',
+      client: 'paired-web'
+    })
+    expect(worktreeCreateRpcLaunchIntent('mobile')).toEqual({
+      kind: 'interactive',
+      client: 'mobile'
+    })
   })
 
   it('sends follow-up prompts for CLI-created stdin-after-start startup agents', async () => {
@@ -46023,7 +46495,7 @@ describe('OrcaRuntimeService', () => {
     expect(spawn).toHaveBeenCalledWith(
       expect.objectContaining({
         cwd: '/tmp/workspaces/runtime-explicit-draft',
-        command: "codex '--dangerously-bypass-approvals-and-sandbox'",
+        command: "'codex' '--dangerously-bypass-approvals-and-sandbox'",
         worktreeId: result.worktree.id
       })
     )
@@ -46204,7 +46676,7 @@ describe('OrcaRuntimeService', () => {
     expect(spawn).toHaveBeenCalledWith(
       expect.objectContaining({
         cwd: '/remote/repo-nautilus-2',
-        command: `claude '--dangerously-skip-permissions' --prefill '${draftUrl}'`,
+        command: `'claude' '--dangerously-skip-permissions' '--prefill' '${draftUrl}'`,
         connectionId: 'ssh-1',
         worktreeId: result.worktree.id
       })
@@ -46315,7 +46787,7 @@ describe('OrcaRuntimeService', () => {
       expect(spawn).toHaveBeenCalledWith(
         expect.objectContaining({
           cwd: '/remote/mobile-codex-draft',
-          command: "codex '--dangerously-bypass-approvals-and-sandbox'",
+          command: "'codex' '--dangerously-bypass-approvals-and-sandbox'",
           connectionId: 'ssh-1',
           worktreeId: result.worktree.id
         })

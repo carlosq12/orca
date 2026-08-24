@@ -4,6 +4,7 @@ import { defineMethod, defineStreamingMethod, type RpcAnyMethod } from '../core'
 import {
   ActivateTab,
   CreateTerminalTab,
+  DismissLaunchNotice,
   MoveTab,
   SaveMarkdownTab,
   SessionTabsUnsubscribe,
@@ -12,6 +13,7 @@ import {
   WorktreeTabSelector
 } from './session-tabs-schemas'
 import { SESSION_TAB_CLOSE_METHODS } from './session-tab-close-methods'
+import { SESSION_TABS_SUBSCRIBE_METHOD } from './session-tabs-subscribe-method'
 import { projectSessionTabAgentStatus } from './session-tab-agent-status-projection'
 
 export const SESSION_TAB_METHODS: RpcAnyMethod[] = [
@@ -53,8 +55,8 @@ export const SESSION_TAB_METHODS: RpcAnyMethod[] = [
   defineMethod({
     name: 'session.tabs.createTerminal',
     params: CreateTerminalTab,
-    handler: async (params, { runtime, signal, clientKind, pairedDeviceId }) =>
-      runtime.createMobileSessionTerminal(params.worktree, {
+    handler: async (params, { runtime, clientKind, signal, pairedDeviceId }) => {
+      const baseOpts = {
         afterTabId: params.afterTabId,
         targetGroupId: params.targetGroupId,
         command: params.command,
@@ -68,6 +70,10 @@ export const SESSION_TAB_METHODS: RpcAnyMethod[] = [
         ...(params.launchToken ? { launchToken: params.launchToken } : {}),
         ...(params.launchAgent ? { launchAgent: params.launchAgent } : {}),
         ...(params.viewMode ? { viewMode: params.viewMode } : {}),
+        // Authenticated RPC scope for host-resolved launches; never client JSON.
+        // The paired device narrows the admission principal to this device.
+        clientKind,
+        ...(pairedDeviceId ? { deviceId: pairedDeviceId } : {}),
         activate: params.activate,
         select: params.select,
         clientNavigationId: pairedDeviceId,
@@ -79,7 +85,16 @@ export const SESSION_TAB_METHODS: RpcAnyMethod[] = [
         // Why: a dead client connection must cancel the surface wait instead
         // of running down the timeout and rolling back a live tab (#7718).
         signal
-      })
+      }
+      // A pre-spawn typed failure returns the failure arm as an RPC success.
+      if (params.agentLaunch) {
+        return runtime.createMobileSessionTerminal(params.worktree, {
+          ...baseOpts,
+          agentLaunch: params.agentLaunch
+        })
+      }
+      return runtime.createMobileSessionTerminal(params.worktree, baseOpts)
+    }
   }),
   defineMethod({
     name: 'session.tabs.move',
@@ -132,63 +147,20 @@ export const SESSION_TAB_METHODS: RpcAnyMethod[] = [
         ...(params.viewMode !== undefined ? { viewMode: params.viewMode } : {})
       })
   }),
-  defineStreamingMethod({
-    name: 'session.tabs.subscribe',
-    params: WorktreeTabSelector,
-    handler: async (
-      params,
-      { runtime, connectionId, requestId, pairedDeviceId, clientKind, clientCapabilities },
-      emit
-    ) => {
-      let subscribedWorktree: string | null = null
-      let unsubscribe = (): void => {}
-      let closed = false
-      let initialized = false
-      const initial = await runtime.listMobileSessionTabs(params.worktree, pairedDeviceId)
-      if (closed) {
-        return
-      }
-      subscribedWorktree = initial.worktree
-      const cleanupPrefix = `session.tabs:${connectionId ?? 'local'}:${subscribedWorktree}`
-      const subscriptionId = requestId ? `${cleanupPrefix}:${requestId}` : cleanupPrefix
-      // Why: shared-control can carry multiple subscribers for one worktree on
-      // one socket; include the RPC id so one subscriber cannot evict another.
-      runtime.registerSubscriptionCleanup(
-        subscriptionId,
-        () => {
-          closed = true
-          unsubscribe()
-          if (initialized) {
-            emit({ type: 'end' })
-          }
-        },
-        connectionId
-      )
-      if (closed) {
-        return
-      }
-      emit({
-        type: 'snapshot',
-        ...projectSessionTabAgentStatus(initial, clientKind, clientCapabilities)
+  defineMethod({
+    // Authenticated transport gates client access; the token + terminal + enum
+    // code are the per-terminal authorization. A non-enum code was already
+    // rejected by the schema, so this fails closed on a foreign/stale token.
+    name: 'session.tabs.dismissLaunchNotice',
+    params: DismissLaunchNotice,
+    handler: async (params, { runtime }) =>
+      runtime.dismissLaunchNotice(params.worktree, {
+        tabId: params.tabId,
+        launchToken: params.launchToken,
+        code: params.code
       })
-      initialized = true
-      if (closed) {
-        return
-      }
-
-      unsubscribe = runtime.onMobileSessionTabsChanged((snapshot) => {
-        if (snapshot.worktree === subscribedWorktree) {
-          emit({
-            type: 'updated',
-            ...projectSessionTabAgentStatus(snapshot, clientKind, clientCapabilities)
-          })
-        }
-      }, pairedDeviceId)
-      if (closed) {
-        unsubscribe()
-      }
-    }
   }),
+  SESSION_TABS_SUBSCRIBE_METHOD,
   defineMethod({
     name: 'session.tabs.unsubscribe',
     params: SessionTabsUnsubscribe,

@@ -22,8 +22,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type {
   Automation,
   AutomationCreateInput,
-  AutomationDispatchResult,
   AutomationRun,
+  AutomationRunPersistInput,
   AutomationRunTrigger,
   AutomationUpdateInput
 } from '../../../shared/automations-types'
@@ -203,7 +203,8 @@ import { getDataFile, getGithubCacheFile, readGithubCacheSnapshot } from './user
 import {
   STALE_DURABLE_WRITE_TEMP_AGE_MS,
   gcStaleWorktreeMeta,
-  normalizeWorktreeLinkedItemMetadata
+  normalizeWorktreeLinkedItemMetadata,
+  normalizeWorktreeMetaAgentLaunchState
 } from '../tracking-repos/worktree-metadata-normalization'
 import {
   migrateAgentYoloDefaults,
@@ -358,6 +359,8 @@ import {
 import { hydrateRepo as hydrateRepoOperation } from '../tracking-repos/repo-hydration'
 import { RepoUpdatePersistenceOperations } from '../tracking-repos/repo-update-operations'
 import { ProjectHostSetupPersistenceOperations } from '../tracking-repos/project-host-setup-update'
+import { createPinnedPreV1Backup } from '../../agent-launch/agent-catalog-pre-v1-backup'
+import { migrateAgentCatalogSchema } from '../../../shared/agent-catalog-schema-migration'
 
 // Why (issue #1158): keep 5 rolling backups at >=1h spacing so a corrupt/empty write leaves an earlier copy recoverable.
 const BACKUP_COUNT = 5
@@ -508,6 +511,11 @@ export type PtyBindingSourceExpectation = {
   incarnationId?: string
 }
 
+type AgentCatalogSchemaTooNew = {
+  persistedVersion: number
+  supportedVersion: number
+}
+
 export class Store {
   // Why readonly: the operations wrappers below capture this reference once and are memoized.
   private readonly state: PersistedState
@@ -538,6 +546,9 @@ export class Store {
   private readonly gitUsernameCache = new Map<string, string>()
   private readonly protectedSecrets = new ProtectedSecretPersistence()
   private loadNeedsSave = false
+  private agentCatalogMigrationError: string | null = null
+  private agentCatalogSchemaTooNew: AgentCatalogSchemaTooNew | null = null
+  private preV1RawContentsAwaitingBackup: string | null = null
   private settingsChangeListeners = new Set<
     (
       updates: Partial<GlobalSettings>,
@@ -824,6 +835,29 @@ export class Store {
         logPersistenceStartupMilestone('persistence-json-parse-start')
         const parsed = JSON.parse(raw) as PersistedState
         logPersistenceStartupMilestone('persistence-json-parse-done')
+
+        const agentCatalogMigration = migrateAgentCatalogSchema({
+          settings: parsed.settings,
+          preV1RawContents: raw,
+          createBackup: () => createPinnedPreV1Backup(dataFile, raw)
+        })
+        if (agentCatalogMigration.schemaNewerThanSupported) {
+          this.agentCatalogSchemaTooNew = agentCatalogMigration.schemaNewerThanSupported
+          // Why: the in-memory model is v1, produced by normalizers that drop unknown
+          // fields. Any write would rewrite the whole v2 file from it and truncate the
+          // profile. Only two authoring services consult the flag; freezing stops the rest.
+          this.freezeWrites()
+        } else if (agentCatalogMigration.didMigrate || agentCatalogMigration.backupError) {
+          this.loadNeedsSave = this.loadNeedsSave || agentCatalogMigration.didMigrate
+          this.agentCatalogMigrationError = agentCatalogMigration.backupError ?? null
+          if (agentCatalogMigration.backupError) {
+            this.preV1RawContentsAwaitingBackup = raw
+          }
+          parsed.settings = {
+            ...parsed.settings,
+            ...agentCatalogMigration.settingsPatch
+          }
+        }
 
         // Why: secrets are stored encrypted via safeStorage; decrypt at the load boundary so the app sees plaintext.
         if (parsed.settings?.opencodeSessionCookie) {
@@ -1617,6 +1651,10 @@ export class Store {
     result = folderScopeConnectionMigration.state
 
     if (normalizeWorktreeLinkedItemMetadata(result)) {
+      this.loadNeedsSave = true
+    }
+
+    if (normalizeWorktreeMetaAgentLaunchState(result)) {
       this.loadNeedsSave = true
     }
 
@@ -2451,7 +2489,7 @@ export class Store {
     )
   }
 
-  updateAutomationRun(result: AutomationDispatchResult): AutomationRun {
+  updateAutomationRun(result: AutomationRunPersistInput): AutomationRun {
     return updateAutomationRunOperation(this.getAutomationRunOperations(), result)
   }
 
@@ -2629,6 +2667,63 @@ export class Store {
     return this.state.settings
   }
 
+  getAgentCatalogMigrationError(): string | null {
+    return this.agentCatalogMigrationError
+  }
+
+  getAgentCatalogSchemaTooNew(): AgentCatalogSchemaTooNew | null {
+    return this.agentCatalogSchemaTooNew
+  }
+
+  /** Absolute path of the live data file; recovery operations key off it. */
+  getDataFilePath(): string {
+    return this.dataFile
+  }
+
+  getBackupRingFilePaths(): string[] {
+    return Array.from({ length: BACKUP_COUNT }, (_, index) => backupPath(this.dataFile, index))
+  }
+
+  /** Retry a blocked agent-catalog migration against the current on-disk bytes. */
+  retryAgentCatalogMigration(): { ok: true } | { ok: false; error: string } {
+    if (this.agentCatalogMigrationError === null) {
+      return { ok: true }
+    }
+    let raw: string | null = this.preV1RawContentsAwaitingBackup
+    if (raw === null) {
+      try {
+        raw = existsSync(this.dataFile) ? readFileSync(this.dataFile, 'utf-8') : null
+      } catch (error) {
+        const message = `Could not read the data file: ${error instanceof Error ? error.message : String(error)}`
+        this.agentCatalogMigrationError = message
+        return { ok: false, error: message }
+      }
+    }
+    const migration = migrateAgentCatalogSchema({
+      settings: this.state.settings,
+      preV1RawContents: raw,
+      createBackup: () => createPinnedPreV1Backup(this.dataFile, raw ?? '')
+    })
+    if (migration.schemaNewerThanSupported) {
+      this.agentCatalogSchemaTooNew = migration.schemaNewerThanSupported
+      this.freezeWrites()
+      this.agentCatalogMigrationError = null
+      this.preV1RawContentsAwaitingBackup = null
+      return {
+        ok: false,
+        error: 'Agent catalog schema is newer than this build supports; profile is read-only'
+      }
+    }
+    if (migration.backupError) {
+      this.agentCatalogMigrationError = migration.backupError
+      return { ok: false, error: migration.backupError }
+    }
+    this.preV1RawContentsAwaitingBackup = null
+    this.agentCatalogMigrationError = null
+    this.updateSettings(migration.settingsPatch)
+    return { ok: true }
+  }
+
   onSettingsChanged(
     listener: (
       updates: Partial<GlobalSettings>,
@@ -2684,6 +2779,51 @@ export class Store {
     options: { notifyListeners?: boolean; originWebContentsId?: number } = {}
   ): GlobalSettings {
     return updateSettingsOperation(this.getSettingsMutationOperations(), updates, options)
+  }
+
+  previewSettingsUpdate(updates: Partial<GlobalSettings>): GlobalSettings {
+    const previewState = {
+      ...this.state,
+      settings: { ...this.state.settings }
+    }
+    return updateSettingsOperation(
+      {
+        state: previewState,
+        removeRetainedBlob: () => {},
+        scheduleSave: () => {},
+        notifySettingsChanged: () => {}
+      },
+      updates
+    )
+  }
+
+  updateSettingsDurable(
+    updates: Partial<GlobalSettings>,
+    options: { notifyListeners?: boolean; originWebContentsId?: number } = {}
+  ): GlobalSettings {
+    // Order matters: a too-new profile also freezes writes, and that specific
+    // reason is what the settings UI surfaces to the user.
+    if (this.agentCatalogSchemaTooNew) {
+      throw new Error(
+        'Agent catalog schema is newer than this build supports; profile is read-only'
+      )
+    }
+    if (this.writesFrozen) {
+      throw new Error('Cannot durably persist settings while writes are frozen')
+    }
+    const previousSettings = this.state.settings
+    const settings = this.updateSettings(updates, { notifyListeners: false })
+    try {
+      this.flushOrThrow()
+    } catch (error) {
+      this.state.settings = previousSettings
+      this.scheduleSave()
+      throw error
+    }
+    if (options.notifyListeners === true) {
+      this.notifySettingsChanged(updates, options.originWebContentsId)
+    }
+    return settings
   }
 
   // ── UI State ───────────────────────────────────────────────────────
@@ -3863,6 +4003,16 @@ export class Store {
       clearTimeout(this.writeTimer)
       this.writeTimer = null
     }
+  }
+
+  /** Re-enable writes after a failed recovery-point restore. Refuses to lift a
+   *  schema-too-new freeze: that one is not about a stale in-memory copy of a
+   *  compatible file, it is about a file this build cannot represent. */
+  unfreezeWrites(): void {
+    if (this.agentCatalogSchemaTooNew) {
+      return
+    }
+    this.writesFrozen = false
   }
 
   // Why best-effort: the sidecar is a refetchable cache; a failed write only costs a cold badge paint next launch, never data.

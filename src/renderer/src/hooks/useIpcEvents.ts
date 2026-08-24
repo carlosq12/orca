@@ -96,6 +96,7 @@ import { attachMobileMarkdownBridge } from '@/runtime/mobile-markdown-bridge'
 import { closeMobileSessionTabInStore } from '@/runtime/mobile-session-tab-close'
 import { createWorktreeChangeRefreshQueue } from './worktree-change-refresh-queue'
 import { subscribeRuntimeClientEvents } from '@/runtime/runtime-client-events'
+import { emitAgentCatalogRevision } from '@/runtime/agent-catalog-revision-event'
 import { applyNativeChatLaunchDraftResolved } from '@/runtime/native-chat-launch-draft-runtime-resolution'
 import { toRemoteRuntimePtyId } from '@/runtime/runtime-terminal-stream'
 import { dispatchTerminalSideEffectBatch } from '@/components/terminal-pane/terminal-side-effect-facts-handler'
@@ -647,6 +648,29 @@ export function getRuntimeProjectRefreshEnvironmentIds(args: {
   ]
 }
 
+/**
+ * Handles the host's catalog/reference revision announcements; true means the
+ * event is fully handled and must not fall through to worktree activation.
+ *
+ * Why: paired web mirrors the host catalog through the preload shim, which renderer
+ * code must not import, so the refresh is announced over a window bridge that is
+ * inert on desktop (where the catalog is local and changes arrive via settings IPC).
+ */
+export function announceAgentCatalogRevisionEvent(
+  event: RuntimeClientEvent
+  // Predicate, not bool: the caller's fall-through reads `repoId`, which the
+  // catalog events don't carry.
+): event is Extract<
+  RuntimeClientEvent,
+  { type: 'agentCatalogChanged' | 'agentReferencesChanged' }
+> {
+  if (event.type === 'agentCatalogChanged') {
+    emitAgentCatalogRevision(event.revision)
+    return true
+  }
+  return event.type === 'agentReferencesChanged'
+}
+
 function getWorktreeRuntimeEnvironmentId(worktreeId: string | null | undefined): string | null {
   return getRuntimeEnvironmentIdForWorktree(useAppStore.getState(), worktreeId)
 }
@@ -1051,6 +1075,9 @@ export function useIpcEvents(): void {
           .catch((error) => {
             console.error('Failed to refresh updated Linear issue:', error)
           })
+        return
+      }
+      if (announceAgentCatalogRevisionEvent(event)) {
         return
       }
       void ensureRuntimeEventRepoKnown(environmentId, event.repoId)
@@ -1554,6 +1581,7 @@ export function useIpcEvents(): void {
           launchToken,
           launchAgent,
           viewMode,
+          launchNotices,
           title,
           ptyId,
           activate,
@@ -1655,7 +1683,20 @@ export function useIpcEvents(): void {
               store.revealWorktreeInSidebar(worktreeId)
               focusTerminalInitiatedTab(tab.id, leafId)
             }
-            // Why: only stamp the runtime title on fresh tabs; reused tabs may have a user customTitle it would overwrite on focus.
+            if (launchNotices) {
+              // Mirror the host-owned launch notices onto the revealed tab so the
+              // banner renders; the host stays the owner and drives dismissal.
+              store.attachLaunchNotices({
+                worktreeId,
+                tabId: tab.id,
+                launchToken: launchNotices.launchToken,
+                notices: launchNotices.notices
+              })
+            }
+            // Why: only stamp the runtime-supplied title on freshly created tabs.
+            // Existing tabs may have a user customTitle (set via UI rename) that
+            // the runtime's stored title would otherwise silently overwrite on
+            // every focus.
             if (title && !reusedTab) {
               store.setTabCustomTitle(tab.id, title, { recordInteraction: false })
             }

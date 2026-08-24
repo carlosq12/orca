@@ -181,6 +181,8 @@ import {
   createTerminalQuickCommandDraft,
   TerminalQuickCommandDialog
 } from '@/components/terminal-quick-commands/TerminalQuickCommandDialog'
+import { saveTerminalQuickCommand } from '@/lib/agent-catalog-authoring'
+import { notifyAgentAuthoringWriteFailure } from '@/lib/agent-authoring-write-failure-toast'
 import { keybindingMatchesAction } from '../../../../shared/keybindings'
 import { pasteTerminalClipboard } from './terminal-clipboard-paste'
 import {
@@ -528,6 +530,9 @@ function TerminalPane(
         ?.viewMode === 'chat'
   )
   const nativeChatEnabled = useAppStore((store) => store.settings?.experimentalNativeChat === true)
+  // Custom agents reach native chat through their base harness, so the toggle gate needs the catalog.
+  const customTuiAgents = useAppStore((store) => store.settings?.customTuiAgents)
+  const deletedCustomTuiAgents = useAppStore((store) => store.settings?.deletedCustomTuiAgents)
   const effectiveChatViewMode = nativeChatEnabled && isChatViewMode
   const unifiedTabLabel = useAppStore(
     (store) =>
@@ -617,11 +622,15 @@ function TerminalPane(
         launchAgent: detectedAgent ? null : launchAgent,
         detectedAgent,
         resolvedAgent: detectedAgent ? null : resolveTitleAgentForLeaf(leafId),
-        nativeChatTranscriptIsLocalReadable
+        nativeChatTranscriptIsLocalReadable,
+        customTuiAgents,
+        deletedCustomTuiAgents
       })
     },
     [
       tabAgentTypeByLeaf,
+      customTuiAgents,
+      deletedCustomTuiAgents,
       nativeChatEnabled,
       nativeChatTranscriptIsLocalReadable,
       terminalTab?.launchAgent,
@@ -827,7 +836,11 @@ function TerminalPane(
 
   const saveQuickCommand = useCallback(
     (command: TerminalQuickCommand): void => {
-      void useAppStore.getState().upsertTerminalQuickCommand(quickCommandEditorHostId, command)
+      if (quickCommandEditorHostId.startsWith('runtime:')) {
+        void useAppStore.getState().upsertTerminalQuickCommand(quickCommandEditorHostId, command)
+        return
+      }
+      void saveTerminalQuickCommand(command).then(notifyAgentAuthoringWriteFailure)
     },
     [quickCommandEditorHostId]
   )

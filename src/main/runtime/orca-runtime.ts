@@ -129,6 +129,11 @@ import { resolveWorktreeCreateBase } from '../worktree-create-base'
 import { resolveWorktreeAddBaseRef } from '../../shared/worktree/base-ref'
 import { OrchestrationDb } from './orchestration/db'
 import type { DispatchStatus } from './orchestration/types'
+import type {
+  DispatchAgentIdentity,
+  DispatchAgentLaunchValidation
+} from './orchestration/coordinator'
+import { validateDispatchIdentityAgainstCatalog } from './orchestration/dispatch-launch-validation'
 import { reconcileRequestedWorkerTerminalReleases } from './orchestration/worker-terminal-release-reconciliation'
 import {
   classifyWorkerTerminalProcessIncarnation,
@@ -260,6 +265,7 @@ import type {
   Automation,
   AutomationCreateInput,
   AutomationRun,
+  AutomationRunPersistInput,
   AutomationUpdateInput,
   AutomationWorkspaceMode
 } from '../../shared/automations-types'
@@ -329,7 +335,8 @@ import type {
   TerminalPaneLayoutNode,
   TerminalTab
 } from '../../shared/terminal-tab-types'
-import type { TuiAgent } from '../../shared/tui-agent'
+import type { BuiltInTuiAgent, TuiAgent } from '../../shared/tui-agent'
+import type { AgentStartupShell } from '../../shared/tui-agent-startup-shell'
 import type { BranchPrefixStrategy } from '../../shared/ui-chrome-types'
 import type { WorkspaceSessionState } from '../../shared/workspace-session-state-types'
 import type { WorkspaceSource as WorkspaceCreateTelemetrySource } from '../../shared/workspace-source'
@@ -338,7 +345,7 @@ import type {
   WorktreeRemoteBranchConflictEvent
 } from '../../shared/worktree/base-ref-drift-types'
 import type {
-  CreateWorktreeResult,
+  CreatedWorktreeResult,
   ForceDeleteWorktreeBranchResult,
   RemoveWorktreeResult
 } from '../../shared/worktree/create-types'
@@ -364,6 +371,7 @@ import type { TaskSourceContext } from '../../shared/task-source-context'
 import { assertWorktreeUnlockedForRemoval } from '../../shared/worktree/removal'
 import {
   LOCAL_EXECUTION_HOST_ID,
+  RUNTIME_OWNED_SSH_TARGET_ID_PREFIX,
   getRepoExecutionHostId,
   getWorktreeExecutionHostId,
   parseExecutionHostId,
@@ -371,7 +379,7 @@ import {
   type ExecutionHostId
 } from '../../shared/execution-host'
 import { preservedBranchCleanupScopeKey } from '../../shared/preserved-branch-cleanup'
-import { getRegisteredSshState } from '../ssh/ssh-target-registry'
+import { getActiveMultiplexer, getRegisteredSshState } from '../ssh/ssh-target-registry'
 import type {
   AgentProviderSessionMetadata,
   SleepingAgentLaunchConfig
@@ -466,6 +474,7 @@ import {
   type RuntimeSyncedTab,
   type RuntimeMarkdownReadTabResult,
   type RuntimeMarkdownSaveTabResult,
+  type RuntimeMobileSessionCreateTerminalAgentLaunchFailure,
   type RuntimeMobileSessionCreateTerminalResult,
   type RuntimeMobileSessionClientTab,
   type RuntimeMobileSessionMarkdownTab,
@@ -479,6 +488,8 @@ import {
   type RuntimeMobileSessionTabsResult,
   type RuntimeMobileSessionTabsSnapshot,
   type RuntimeNativeChatLaunchDraftResolution,
+  type DeviceScope,
+  type RuntimeTerminalCreateAgentLaunchFailure,
   type RuntimeSessionTabCloseReason,
   type RuntimeBrowserDriverState,
   type RuntimeTerminalDriverState,
@@ -524,6 +535,7 @@ import {
   createSequencedSetupAgentCommands,
   SETUP_AGENT_SEQUENCE_STARTUP_COMMAND_ENV
 } from '../../shared/setup-agent-sequencing'
+import { wrapAgentPlanWithSetupSequence } from '../agent-launch/agent-launch-setup-sequence-wrap'
 import { TASK_PROVIDERS } from '../../shared/task-providers'
 import { FIRST_PANE_ID } from '../../shared/pane-key'
 import {
@@ -536,16 +548,13 @@ import { parseAppSshPtyId } from '../../shared/ssh-pty-id'
 import { getPtyExecutionHost } from '../../shared/terminal-execution-host'
 import { isValidHostTerminalTabId, isValidTerminalTabId } from '../../shared/terminal-tab-id'
 import { isWslHookRelayConnectionId } from '../../shared/wsl-hook-relay-contract'
-import {
-  applyTerminalQuickCommandMutation,
-  MAX_QUICK_COMMANDS,
-  type TerminalQuickCommandMutation
-} from '../../shared/terminal-quick-commands'
+import type { TerminalQuickCommandMutation } from '../../shared/terminal-quick-commands'
 import type { PtyIncarnationId } from '../../shared/pty-incarnation'
 import {
   buildAgentDraftLaunchPlan,
   buildAgentResumeStartupPlan,
-  buildAgentStartupPlan
+  buildAgentStartupPlan,
+  type AgentStartupPlan
 } from '../../shared/tui-agent-startup'
 import { repoIsRemote } from '../../shared/agent-launch-remote'
 import {
@@ -562,17 +571,24 @@ import {
   resolveTuiAgentLaunchArgs,
   resolveTuiAgentLaunchEnv
 } from '../../shared/tui-agent-launch-defaults'
-import { resolveLocalWindowsAgentStartupShell } from '../../shared/windows-terminal-shell'
+import {
+  resolveLocalWindowsAgentStartupShell,
+  resolveWindowsShellStartupFamily
+} from '../../shared/windows-terminal-shell'
 import {
   getTuiAgentLaunchCommand,
+  isBuiltInTuiAgent,
   isTuiAgent,
-  TUI_AGENT_CONFIG
+  TUI_AGENT_CONFIG,
+  type TuiAgentConfig
 } from '../../shared/tui-agent-config'
+import { resolveTuiAgentBaseAgent, resolveTuiAgentConfig } from '../../shared/custom-tui-agents'
 import { resolveDraftPasteReadyTimeoutMs } from '../../shared/draft-paste-ready-timeout'
 import { createDraftPasteReadyScanner } from '../../shared/draft-paste-ready-scanner'
 import {
   detectInstalledAgentsWithShellPathHydration,
-  detectRemoteAgents
+  detectRemoteAgents,
+  detectRemoteAgentsIfReachable
 } from '../preflight/agent-detection'
 import {
   markCodexProjectTrusted,
@@ -592,6 +608,7 @@ import { resolveTerminalStartupCwd } from '../../shared/terminal-startup-cwd'
 import { isWslUncPath, parseWslUncPath } from '../../shared/wsl-paths'
 import {
   folderWorkspaceKey,
+  isWorkspaceKey,
   parseWorkspaceKey,
   worktreeWorkspaceKey
 } from '../../shared/workspace-scope'
@@ -634,6 +651,7 @@ import {
   listAiVaultSessions
 } from '../ai-vault/cached-session-list'
 import { resolveLocalAiVaultSessionTitles } from '../ai-vault/session-title-resolver'
+import { restampAiVaultListResult } from '../ai-vault/session-list-results'
 import type { AiVaultListArgs, AiVaultListResult } from '../../shared/ai-vault-types'
 import type {
   AiVaultSessionTitleRequest,
@@ -1071,6 +1089,7 @@ import {
   resolveWorktreeSharedDirectories
 } from '../git/worktree-shared-directories'
 import { deleteWorktreeHistoryDir } from '../terminal-history-deletion'
+import { listRepoWorktrees } from '../repo-worktrees'
 import { deleteRemoteWorktreeHistory } from '../remote-worktree-history-cleanup'
 import {
   cleanupUnusedWorktreePushTargetRemote,
@@ -1100,6 +1119,118 @@ import { normalizeSparseDirectories } from '../ipc/sparse-checkout-directories'
 import type { PtyBindingSourceExpectation, Store } from '../persistence'
 import { collectLayoutLeafIdsInOrder } from '../persistence/restoring-sessions/terminal-layout-normalization'
 import type { StatsCollector } from '../stats/collector'
+import { getOrCreateAgentCatalogService } from '../agent-launch/agent-catalog-service'
+import { registerOrchestrationOwnerScanner } from '../agent-launch/agent-catalog-owner-scanners'
+import { getHostAgentLaunchBoundary } from '../agent-launch/agent-launch-boundary-host'
+import { buildPendingAgentLaunchSummary } from '../agent-launch/agent-launch-pending-summary-host'
+import type { PendingAgentLaunchSummary } from '../../shared/agent-launch-pending-summary'
+import { getHostAgentLaunchOperationStore } from '../agent-launch/agent-launch-operation-store-host'
+import { getHostAgentSessionRecordStore } from '../agent-launch/agent-session-record-store-host'
+import { registerHostSessionLaunch } from '../agent-launch/agent-session-launch-registration'
+import type { AgentLaunchHostDescriptor } from '../agent-launch/agent-launch-host-state'
+import {
+  platformForDescriptor,
+  isRemoteForDescriptor,
+  executionHostIdForDescriptor,
+  defaultTransportConfidentiality
+} from '../agent-launch/agent-launch-host-state'
+import {
+  resolveAgentLaunchStartupPlanWithoutAdmission,
+  sanitizeClientAgentLaunchSourceRecord,
+  type AgentLaunchSpawnTarget
+} from '../agent-launch/agent-launch-spawn'
+import type {
+  AuthenticatedClientKind,
+  ResolveAgentLaunchPlanResult
+} from '../agent-launch/agent-launch-boundary'
+import { mapClientKindToLaunchClient } from '../agent-launch/agent-launch-boundary'
+import type {
+  AgentLaunchExecutionHostId,
+  LaunchIntent
+} from '../../shared/agent-launch-host-contract'
+import {
+  mintAgentLaunchOperationId,
+  agentLaunchIdempotencyKey,
+  canonicalPayloadDigest
+} from '../agent-launch/agent-launch-operation-store'
+import {
+  prepareWorktreeAgentLaunch,
+  executeWorktreeAgentLaunch,
+  WorktreeAgentLaunchPreCreateError,
+  type WorktreeAgentLaunchContext,
+  type WorktreeAgentLaunchDeps
+} from '../agent-launch/agent-launch-worktree-resolution'
+import {
+  runWorktreeAgentLaunchTransaction,
+  type WorktreeAgentLaunchOutcome,
+  type WorktreeLaunchSpawn
+} from '../agent-launch/agent-launch-worktree-transaction'
+import {
+  runWorktreeRetryAgentLaunch,
+  type RetryAgentLaunchAction,
+  type WorktreeRetryAgentLaunchResult
+} from '../agent-launch/agent-launch-worktree-retry'
+import {
+  findWorktreeRetryInFlight,
+  registerWorktreeRetryInFlight
+} from '../agent-launch/agent-launch-worktree-retry-host'
+import { retryRecoveryGateForFailureCode } from '../agent-launch/agent-launch-reconciliation'
+import {
+  runForgetUnknownAgentLaunch,
+  type ForgetUnknownAgentLaunchResult
+} from '../agent-launch/agent-launch-worktree-forget'
+import { reconcileAllPendingAgentLaunches } from '../agent-launch/agent-launch-worktree-reconcile-writer'
+import type { ReconcileScopePersistence } from '../agent-launch/agent-launch-worktree-reconcile-writer'
+import {
+  buildReconcileAgentLaunchDeps,
+  hostAuthorityFromRelistedConnections,
+  type TokenlessLaunchLiveness
+} from '../agent-launch/agent-launch-reconcile-runtime-deps'
+import type { ReconcileIntentRouterArms } from '../agent-launch/agent-launch-reconcile-intent-router'
+import { getHostBackgroundAgentLaunchStore } from '../agent-launch/background-agent-launch-store-host'
+import type {
+  PendingAgentLaunchSnapshot,
+  SettledAgentLaunchOperation
+} from '../agent-launch/agent-launch-operation-store'
+import type {
+  AgentLaunchInput,
+  AgentLaunchSpawnRequest,
+  AgentLaunchVaultResumeDetailsResult,
+  AgentLaunchVaultResumeEntry
+} from '../../shared/agent-launch-spawn-request'
+import { applyAiVaultResumePreparation } from '../../shared/ai-vault-resume-preparation'
+import { mergeTerminalEnvDeletionKeys } from '../../shared/terminal-env-deletion-keys'
+import {
+  findVaultResumeSession,
+  resolveRevalidatedVaultResume,
+  resolveRevalidatedVaultResumeDetails,
+  resolveVaultResumeCopyCommand,
+  type VaultResumeCopyResult
+} from '../agent-launch/agent-launch-vault-resume'
+import type {
+  AgentLaunchFailure,
+  AgentLaunchIntentKind,
+  AgentLaunchNoticeCode,
+  AgentLaunchReceipt,
+  AgentLaunchRequestError,
+  PersistedLaunchNoticeState
+} from '../../shared/agent-launch-contract'
+import type { AdmissionPrincipal } from '../agent-launch/agent-launch-admission-store'
+import {
+  resolveTerminalAgentLaunch,
+  type ResolvedTerminalLaunchFields,
+  type ResolvedTerminalPostReadyPrompt,
+  type TerminalAgentLaunchFailure,
+  type TerminalAgentLaunchResolution
+} from './terminal-agent-launch-resolution'
+import type {
+  AgentCatalogProjectionError,
+  AgentCatalogSnapshot
+} from '../../shared/agent-catalog-snapshot'
+import type {
+  AgentReferenceProjectionError,
+  AgentReferenceSnapshot
+} from '../../shared/agent-reference-snapshot'
 import {
   computeValidatedBranchName,
   computeWorktreePath,
@@ -1393,6 +1524,34 @@ export type RuntimeAutomationUpdateInput = Omit<
   workspace?: string
 }
 
+/** Stage-1 result for a worktree-create agent launch. */
+export type WorktreeCreateAgentLaunchPreparedOk = {
+  ok: true
+  release: () => void
+  finish: (
+    worktreeId: string,
+    authoritativePaths: {
+      repoPath: string | null
+      worktreePath: string | null
+    },
+    spawn: WorktreeLaunchSpawn
+  ) => Promise<WorktreeAgentLaunchOutcome>
+}
+
+export type WorktreeCreateAgentLaunchPrepared =
+  | {
+      ok: false
+      failure?: AgentLaunchFailure
+      requestError?: AgentLaunchRequestError
+    }
+  | WorktreeCreateAgentLaunchPreparedOk
+
+export type LocalWorktreeCreateAgentLaunchFinished = {
+  agentLaunchResult: CreatedWorktreeResult['agentLaunchResult']
+  wrappedSetupCommand?: string
+  startupTerminal?: CreatedWorktreeResult['startupTerminal']
+}
+
 function normalizeSparsePresetName(name: string): string {
   const trimmed = name.trim()
   if (!trimmed) {
@@ -1485,6 +1644,12 @@ type RuntimePtyWorktreeRecord = {
   // Why: provider PTY IDs can be reused; launch identity belongs only to the process that received the token.
   launchIncarnationId: PtyIncarnationId | null
   launchAgent: TuiAgent | null
+  /** Requested (possibly custom) launch identity, set only when it differs from
+   *  launchAgent. Display-only for client snapshots — every behavior check stays
+   *  keyed on launchAgent, the built-in base. */
+  launchRequestedAgent: TuiAgent | null
+  /** Host-owned launch notices for this terminal (mirrored to session tabs). */
+  launchNotices: PersistedLaunchNoticeState | null
   foregroundAgent: TuiAgent | null
   connected: boolean
   disconnectedAt: number | null
@@ -1537,9 +1702,15 @@ type TerminalCreateOptions = {
   env?: Record<string, string>
   envToDelete?: string[]
   launchConfig?: WorktreeStartupLaunch['launchConfig']
+  /** Host-minted notice state for a successful plain Vault fallback. */
+  launchNotices?: PersistedLaunchNoticeState
   resumeProviderSession?: AgentProviderSessionMetadata
   launchToken?: string
   launchAgent?: TuiAgent
+  // U3: when present, the host resolves the launch from its own state and ignores
+  // any client command/env/launchConfig/launchAgent above.
+  agentLaunch?: AgentLaunchInput
+  clientKind?: AuthenticatedClientKind
   // Why: agent ids are not shell commands (`cursor` is the Cursor desktop app; its
   // CLI is `cursor-agent`). Callers that know the agent name it here instead of
   // guessing a command, and the runtime builds the configured launch.
@@ -1547,6 +1718,8 @@ type TerminalCreateOptions = {
   launchPreferences?: AgentLaunchPreferences
   terminalColorQueryReplies?: TerminalOscColorQueryReplyColors
   viewMode?: 'terminal' | 'chat'
+  // The paired device the remote caller authenticated as; scopes admission per device.
+  deviceId?: string
   startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
   telemetry?: WorktreeStartupLaunch['telemetry']
   title?: string
@@ -1576,15 +1749,90 @@ type TerminalCreateOptions = {
   // intermediate pty-backed publish so the new tab doesn't briefly flash in
   // the wrong (active) group before the corrected snapshot lands.
   deferMobileSessionPublish?: boolean
+  // Why: headless (mobile-session) creates have no renderer to persist the
+  // session binding, so the host records it at spawn time itself.
+  persistHostSessionBinding?: boolean
 }
 
-function mergeTerminalEnvDeletionKeys(
-  first: readonly string[] | undefined,
-  second: readonly string[] | undefined
-): string[] | undefined {
-  const merged = [...new Set([...(first ?? []), ...(second ?? [])])]
-  return merged.length > 0 ? merged : undefined
+/** Result of resolving a terminal create's launch before a PTY exists. */
+type AgentTerminalCreateResolution =
+  | { kind: 'options'; options: TerminalCreateOptions }
+  | {
+      kind: 'launched'
+      options: TerminalCreateOptions
+      admissionToken: string
+      receipt: AgentLaunchReceipt
+      postReadyPrompt?: ResolvedTerminalPostReadyPrompt
+    }
+  | { kind: 'failed'; outcome: TerminalAgentLaunchFailure }
+
+/** Host-assembled AI Vault resume startup bypasses agent-launch admission. */
+type VaultResumeBypassFields = {
+  command: string
+  env?: Record<string, string>
+  envToDelete?: string[]
+  launchConfig?: SleepingAgentLaunchConfig
+  launchNotices?: PersistedLaunchNoticeState
 }
+
+type WorkspaceAgentLaunchResolution =
+  | TerminalAgentLaunchResolution
+  | { kind: 'bypass'; fields: VaultResumeBypassFields }
+
+type MobileSessionTerminalCreateOptions = {
+  afterTabId?: string
+  targetGroupId?: string
+  command?: string
+  cwd?: string
+  env?: Record<string, string>
+  envToDelete?: string[]
+  startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
+  agent?: TuiAgent
+  agentPrompt?: string
+  launchConfig?: SleepingAgentLaunchConfig
+  launchAgent?: TuiAgent
+  agentLaunch?: AgentLaunchInput
+  clientKind?: AuthenticatedClientKind
+  // The paired device the remote caller authenticated as; scopes the launch
+  // admission principal per device instead of per client kind.
+  deviceId?: string
+  activate?: boolean
+  clientMutationId?: string
+  signal?: AbortSignal
+}
+
+type MobileTerminalStartupCommand = {
+  command?: string
+  env?: Record<string, string>
+  /** A real-home Codex vault resume must UNSET this process's own exports. */
+  envToDelete?: string[]
+  startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
+  launchConfig?: SleepingAgentLaunchConfig
+  launchAgent?: TuiAgent
+  /** The receipt's token, so the spawned PTY exports the one the host minted
+   *  rather than letting the spawn path invent a second, unmatched one. */
+  launchToken?: string
+}
+
+type MobileTerminalStartupResolution =
+  | {
+      kind: 'command'
+      startupCommand: MobileTerminalStartupCommand
+      admissionToken: null
+      receipt: null
+      launchNotices?: PersistedLaunchNoticeState
+    }
+  | {
+      kind: 'launched'
+      startupCommand: MobileTerminalStartupCommand
+      admissionToken: string
+      receipt: AgentLaunchReceipt
+      launchNotices?: PersistedLaunchNoticeState
+      postReadyPrompt?: ResolvedTerminalPostReadyPrompt
+    }
+  | { kind: 'failed'; outcome: TerminalAgentLaunchFailure }
+
+type MobileTerminalStartupSettlement = Exclude<MobileTerminalStartupResolution, { kind: 'failed' }>
 
 type AgentSessionCreateOperation = {
   fingerprint: string
@@ -1872,6 +2120,9 @@ type RuntimePtyController = {
     telemetry?: WorktreeStartupLaunch['telemetry']
     connectionId?: string | null
     worktreeId?: string
+    // Why: forwarded to daemon/relay/remote providers so a surviving terminal
+    // persists the token on its own record for crash reconciliation.
+    launchToken?: string
     preAllocatedHandle?: string
     tabId?: string
     leafId?: string
@@ -1920,9 +2171,11 @@ type RuntimePtyController = {
   markReversibleStops?(ptyIds: readonly string[]): () => void
   getCwd?(ptyId: string): Promise<string | null>
   getForegroundProcess(ptyId: string): Promise<string | null>
-  inspectProcess?(
-    ptyId: string
-  ): Promise<{ foregroundProcess: string | null; hasChildProcesses: boolean; unavailable?: true }>
+  inspectProcess?(ptyId: string): Promise<{
+    foregroundProcess: string | null
+    hasChildProcesses: boolean
+    unavailable?: true
+  }>
   confirmForegroundProcess?(ptyId: string): Promise<string | null>
   hasChildProcesses?(ptyId: string): Promise<boolean>
   clearBuffer?(ptyId: string): Promise<void>
@@ -2012,8 +2265,52 @@ function getAgentLaunchPlatformForRepo(
   return isWindowsAbsolutePathLike(repo.path) ? 'win32' : 'linux'
 }
 
+/** Host-derived launch intent for an RPC-originated `worktree.create` agentLaunch.
+ *  The bundled unix-socket CLI authenticates with no clientKind, so it must
+ *  resolve in the fail-fast `cli` lifecycle column: a stale/disabled `--agent` or
+ *  stored default fails closed instead of silently launching its base agent.
+ *  Paired-web/mobile remain interactive. Intent is never derived from client JSON. */
+export function worktreeCreateRpcLaunchIntent(clientKind: AuthenticatedClientKind): LaunchIntent {
+  return clientKind === undefined
+    ? { kind: 'cli', command: 'worktree-create' }
+    : { kind: 'interactive', client: mapClientKindToLaunchClient(clientKind) }
+}
+
+/** The authenticated caller's admission principal. `deviceId` is the paired device
+ *  the remote caller authenticated as, so caps, recovery rows, and idempotency keys
+ *  are per-device and one phone can neither spend nor forget another's launches.
+ *  It is omitted (never `undefined`-valued) when the transport carries no paired
+ *  device, which keeps the pre-device coarse key that legacy persisted rows use. */
+export function agentLaunchAdmissionPrincipal(
+  clientKind: AuthenticatedClientKind,
+  deviceId?: string
+): AdmissionPrincipal {
+  if (!clientKind) {
+    return { kind: 'local' }
+  }
+  return deviceId
+    ? { kind: 'remote', id: clientKind, deviceId }
+    : { kind: 'remote', id: clientKind }
+}
+
 // Why: long enough for a phone to reconnect and retry a create whose response
 // was lost, short enough that an intentional later re-resume forks fresh.
+// Intents whose stranded launches recover through their OWN owner records
+// (automation run, orchestration dispatch, background attempt) and therefore
+// NEVER participate in same-principal bulk forget (§U9 ledger #15 / plan :498),
+// even when they share the principal and disconnected host. Enforced inside the
+// sibling enumeration, not merely filtered by the caller.
+const BULK_FORGET_EXCLUDED_INTENTS: ReadonlySet<AgentLaunchIntentKind> = new Set([
+  'automation',
+  'orchestration',
+  'background'
+])
+
+// The remote admission principals a device pairing can own. A `remote:{kind}` row
+// is "revoked" (plan :498's override precondition) when NO paired device of that
+// scope remains in the pairing store; the scope string doubles as the principal id.
+const REVOCABLE_REMOTE_CLIENT_KINDS: readonly DeviceScope[] = ['mobile', 'runtime']
+
 const MOBILE_TERMINAL_CREATE_RESULT_TTL_MS = 60_000
 // Why: same idempotency window for worktree.create — a phone whose create was
 // interrupted by a connection migration retries with the same clientMutationId
@@ -2145,9 +2442,9 @@ type RuntimeNotifier = {
   activateWorktree(
     repoId: string,
     worktreeId: string,
-    setup?: CreateWorktreeResult['setup'],
+    setup?: CreatedWorktreeResult['setup'],
     startup?: WorktreeStartupLaunch,
-    defaultTabs?: CreateWorktreeResult['defaultTabs']
+    defaultTabs?: CreatedWorktreeResult['defaultTabs']
   ): void
   createTerminal(
     worktreeId: string,
@@ -2167,6 +2464,7 @@ type RuntimeNotifier = {
       cwd?: string
       launchConfig?: SleepingAgentLaunchConfig
       launchToken?: string
+      launchNotices?: PersistedLaunchNoticeState
       launchAgent?: TuiAgent
       viewMode?: 'terminal' | 'chat'
       activate?: boolean
@@ -2976,7 +3274,7 @@ async function hasLocalWorktreeBaseRef(
 }
 
 function getSetupRunnerCommandPlatformForLaunch(
-  setup: CreateWorktreeResult['setup'],
+  setup: CreatedWorktreeResult['setup'],
   fallbackPlatform: 'windows' | 'posix'
 ): 'windows' | 'posix' {
   return getSetupRunnerCommandPlatformForPath(setup?.runnerScriptPath ?? '', fallbackPlatform)
@@ -3001,8 +3299,15 @@ export class OrcaRuntimeService {
   private readonly runtimeId = randomUUID()
   private readonly startedAt = Date.now()
   private readonly store: RuntimeStore | null
+  // The catalog service needs the concrete Store instance shared with IPC.
+  private readonly agentCatalogStore: Store | null
+  private agentCatalogSettingsUnsubscribe: (() => void) | null = null
   private managedHookReconciliationGeneration = 0
   private managedHookReconciliationTail: Promise<void> = Promise.resolve()
+  private readonly sshAgentStartupShellByConnection = new WeakMap<
+    object,
+    Promise<AgentStartupShell | undefined>
+  >()
   private readonly orchestrationEnvironmentTransport: OrchestrationEnvironmentTransport | null
   private readonly orchestrationFederationTimers = new Map<string, ReturnType<typeof setInterval>>()
   private orchestrationTerminalHistoryRecoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -3053,7 +3358,10 @@ export class OrcaRuntimeService {
   // same clientMutationId returns the in-flight operation instead of duplicating.
   private mobileTerminalCreateByMutationId = new Map<
     string,
-    Promise<RuntimeMobileSessionCreateTerminalResult>
+    Promise<
+      | RuntimeMobileSessionCreateTerminalResult
+      | RuntimeMobileSessionCreateTerminalAgentLaunchFailure
+    >
   >()
   private readonly terminalCreateIdempotency = new RemoteRuntimeTerminalCreateIdempotency()
   // Why: concurrent clients sleeping one host workspace must share one physical teardown.
@@ -3270,11 +3578,19 @@ export class OrcaRuntimeService {
   private subscriptionConnectionByEntry = new Map<string, string>()
   private activeBrowserScreencastsByConnection = new Map<
     string,
-    { cancel: (emitEnd?: boolean) => void; done: Promise<void>; connectionKey: string }
+    {
+      cancel: (emitEnd?: boolean) => void
+      done: Promise<void>
+      connectionKey: string
+    }
   >()
   private activeBrowserScreencastsByPage = new Map<
     string,
-    { cancel: (emitEnd?: boolean) => void; done: Promise<void>; connectionKey: string }
+    {
+      cancel: (emitEnd?: boolean) => void
+      done: Promise<void>
+      connectionKey: string
+    }
   >()
   // Why: mobile clients subscribe to desktop notifications via
   // notifications.subscribe. This set enables fan-out — each connected
@@ -3635,6 +3951,7 @@ export class OrcaRuntimeService {
   private readonly canRecoverPersistentLocalPtysFn: () => boolean
   private readonly buildAgentHookPtyEnv: (() => Record<string, string>) | null
   private readonly getDesktopWindowStatusFn: () => RuntimeDesktopWindowStatus
+  private readonly getPairedDeviceScopesFn: (() => readonly DeviceScope[]) | null
   private readonly prepareAiVaultSessionResumeFn:
     | ((args: AiVaultPrepareSessionResumeArgs) => Promise<AiVaultPrepareSessionResumeResult>)
     | null
@@ -3724,12 +4041,15 @@ export class OrcaRuntimeService {
       ) => Promise<AiVaultPrepareSessionResumeResult>
       buildAgentHookPtyEnv?: () => Record<string, string>
       getDesktopWindowStatus?: () => RuntimeDesktopWindowStatus
+      agentCatalogStore?: Store
+      getPairedDeviceScopes?: () => readonly DeviceScope[]
       agentSessionClaimSigner?: AgentSessionClaimSigner
       orchestrationEnvironmentTransport?: OrchestrationEnvironmentTransport
       skillTransactionRecovery?: Promise<unknown>
     }
   ) {
     this.store = store
+    this.agentCatalogStore = deps?.agentCatalogStore ?? null
     // Why: per-device tab selections must survive host restarts, or every phone snaps back to the first tab on return.
     const persistedClientTabSelections = store?.getMobileClientTabSelections?.()
     if (persistedClientTabSelections) {
@@ -3776,6 +4096,7 @@ export class OrcaRuntimeService {
     this.onTerminalAgentStatus = deps?.onTerminalAgentStatus ?? null
     this.buildAgentHookPtyEnv = deps?.buildAgentHookPtyEnv ?? null
     this.getDesktopWindowStatusFn = deps?.getDesktopWindowStatus ?? (() => 'openable')
+    this.getPairedDeviceScopesFn = deps?.getPairedDeviceScopes ?? null
     this.prepareAiVaultSessionResumeFn = deps?.prepareAiVaultSessionResume ?? null
     this.agentSessionClaimSigner =
       deps?.agentSessionClaimSigner ?? createEphemeralAgentSessionClaimSigner(this.runtimeId)
@@ -3793,6 +4114,30 @@ export class OrcaRuntimeService {
         state.emulator.applyPushedViewAttributes(attributes)
       }
     })
+    // Why: mirror catalog/reference revision bumps onto the client-event stream
+    // so connected mobile/paired clients refetch. The handle shares the runtime's
+    // lifetime (both are process-lifetime singletons created together with the
+    // Store) and is disposed via disposeAgentCatalogSubscription() if torn down.
+    if (this.agentCatalogStore) {
+      this.agentCatalogSettingsUnsubscribe = this.agentCatalogStore.onSettingsChanged((updates) => {
+        this.emitAgentCatalogRevisionEvents(updates)
+      })
+      // Why (§U6): the orchestration dispatch store lives on this runtime, so its
+      // tombstone-reference scanner must register here (not in the store-only
+      // built-in pass). Reads the durable dispatch db so a custom id referenced by
+      // a persisted dispatch retains its tombstone across reload; force-loading it
+      // during the rare delete-time scan is intentional so an on-disk reference
+      // from a prior session is never missed.
+      registerOrchestrationOwnerScanner(
+        getOrCreateAgentCatalogService(this.agentCatalogStore).tombstoneReferenceIndex,
+        () => this.getOrchestrationDb().referencedRequestedAgents()
+      )
+    }
+  }
+
+  disposeAgentCatalogSubscription(): void {
+    this.agentCatalogSettingsUnsubscribe?.()
+    this.agentCatalogSettingsUnsubscribe = null
   }
 
   getLocalProvider(): IPtyProvider | null {
@@ -3951,10 +4296,7 @@ export class OrcaRuntimeService {
       Partial<GlobalSettings>,
       | 'worktreeVisibilityDefaults'
       | 'agentStatusHooksEnabled'
-      | 'defaultTuiAgent'
       | 'disabledTuiAgents'
-      | 'agentDefaultArgs'
-      | 'agentDefaultEnv'
       | 'defaultTaskSource'
       | 'defaultTaskViewPreset'
       | 'visibleTaskProviders'
@@ -4021,19 +4363,25 @@ export class OrcaRuntimeService {
   updateClientTerminalQuickCommands(
     mutation: TerminalQuickCommandMutation
   ): TerminalQuickCommand[] {
-    if (!this.store?.getSettings || !this.store.updateSettings) {
+    if (!this.store?.getSettings || !this.store.updateSettings || !this.agentCatalogStore) {
       throw new Error('runtime_unavailable')
     }
-    const current = this.getClientTerminalQuickCommands()
-    if (
-      mutation.type === 'upsert' &&
-      !current.some((command) => command.id === mutation.command.id) &&
-      current.length >= MAX_QUICK_COMMANDS
-    ) {
-      throw new Error('Quick command limit reached')
+    const service = getOrCreateAgentCatalogService(this.agentCatalogStore)
+    const result = service.mutateReferences({
+      expectedReferenceRevision: service.getReferenceRevision(),
+      mutation:
+        mutation.type === 'delete'
+          ? { kind: 'quick-command-delete', id: mutation.id }
+          : { kind: 'quick-command-save', command: mutation.command }
+    })
+    if (!result.ok) {
+      // Preserve the limit message paired clients already surface; every other rejection travels as its typed authority code.
+      throw new Error(
+        result.code === 'invalid_reference_field' && 'field' in result && result.field === 'count'
+          ? 'Quick command limit reached'
+          : result.code
+      )
     }
-    const next = applyTerminalQuickCommandMutation(current, mutation)
-    this.store.updateSettings({ terminalQuickCommands: next }, { notifyListeners: true })
     return this.getClientTerminalQuickCommands()
   }
 
@@ -4047,6 +4395,43 @@ export class OrcaRuntimeService {
       { notifyListeners: true }
     )
     return this.getClientSettings()
+  }
+
+  /** Env-free revisioned catalog projection for mobile/paired clients; a typed
+   *  projection error when the snapshot exceeds the remote frame budget. */
+  getAgentCatalogSnapshot(): AgentCatalogSnapshot | AgentCatalogProjectionError {
+    if (!this.agentCatalogStore) {
+      throw new Error('runtime_unavailable')
+    }
+    return getOrCreateAgentCatalogService(this.agentCatalogStore).getRemoteSnapshot()
+  }
+
+  getAgentReferenceRevision(): number {
+    if (!this.agentCatalogStore) {
+      throw new Error('runtime_unavailable')
+    }
+    return getOrCreateAgentCatalogService(this.agentCatalogStore).getReferenceRevision()
+  }
+
+  /** Full agent-reference snapshot (quick commands, commit-message/Source Control
+   *  choices); fetched in its own frame so it never competes with the catalog. */
+  getAgentReferenceSnapshot(): AgentReferenceSnapshot | AgentReferenceProjectionError {
+    if (!this.agentCatalogStore) {
+      throw new Error('runtime_unavailable')
+    }
+    return getOrCreateAgentCatalogService(this.agentCatalogStore).getRemoteReferenceSnapshot()
+  }
+
+  private emitAgentCatalogRevisionEvents(updates: Partial<GlobalSettings>): void {
+    if (typeof updates.agentCatalogRevision === 'number') {
+      this.emitClientEvent({ type: 'agentCatalogChanged', revision: updates.agentCatalogRevision })
+    }
+    if (typeof updates.agentReferenceRevision === 'number') {
+      this.emitClientEvent({
+        type: 'agentReferencesChanged',
+        revision: updates.agentReferenceRevision
+      })
+    }
   }
 
   listAutomations(): Automation[] {
@@ -4184,6 +4569,16 @@ export class OrcaRuntimeService {
       throw new Error('runtime_unavailable')
     }
     return await this.automationService.runNow(id)
+  }
+
+  // Why (§U9 W-T3, SSH use case): a run stranded on THIS host lives in this host's
+  // automation service, so a remote client's Forget must reach the target that owns
+  // the runId — the desktop-IPC forgetRun only settles local-owned runs.
+  forgetAutomationRun(runId: string): AutomationRun {
+    if (!this.automationService) {
+      throw new Error('runtime_unavailable')
+    }
+    return this.automationService.forgetAutomationRun(runId)
   }
 
   private async resolveAutomationTarget(
@@ -6147,6 +6542,46 @@ export class OrcaRuntimeService {
     return listAiVaultSessions(args)
   }
 
+  async resolveAiVaultResumeCommand(
+    entry: AgentLaunchVaultResumeEntry,
+    targetPlatform?: NodeJS.Platform
+  ): Promise<VaultResumeCopyResult> {
+    const discovered = await this.listAiVaultSessions({
+      limit: 2000,
+      force: true
+    })
+    const fresh = discovered.sessions.some(
+      (session) => session.executionHostId === entry.executionHostId
+    )
+      ? discovered
+      : restampAiVaultListResult(discovered, entry.executionHostId)
+    return resolveVaultResumeCopyCommand({
+      entry,
+      sessions: fresh.sessions,
+      // The client names its paste target's platform; the host never runs this.
+      hostPlatform: targetPlatform ?? process.platform,
+      settings: this.store?.getSettings?.()
+    })
+  }
+
+  async resolveAiVaultResumeDetails(
+    entry: AgentLaunchVaultResumeEntry
+  ): Promise<AgentLaunchVaultResumeDetailsResult> {
+    const discovered = await this.listAiVaultSessions({ limit: 2000, force: true })
+    const fresh = discovered.sessions.some(
+      (session) => session.executionHostId === entry.executionHostId
+    )
+      ? discovered
+      : restampAiVaultListResult(discovered, entry.executionHostId)
+    const session = findVaultResumeSession(entry, fresh.sessions)
+    return session
+      ? resolveRevalidatedVaultResumeDetails({
+          session: { ...session, executionHostId: LOCAL_EXECUTION_HOST_ID },
+          sessionRecordStore: getHostAgentSessionRecordStore()
+        })
+      : { status: 'unavailable' }
+  }
+
   resolveAiVaultSessionTitles(
     requests: AiVaultSessionTitleRequest[],
     signal?: AbortSignal
@@ -6583,9 +7018,9 @@ export class OrcaRuntimeService {
     repoId: string,
     worktreeId: string,
     launch: {
-      setup?: CreateWorktreeResult['setup']
+      setup?: CreatedWorktreeResult['setup']
       startup?: WorktreeStartupLaunch
-      defaultTabs?: CreateWorktreeResult['defaultTabs']
+      defaultTabs?: CreatedWorktreeResult['defaultTabs']
       navigationTarget: RuntimeNavigationTarget | undefined
     }
   ): void {
@@ -6602,9 +7037,9 @@ export class OrcaRuntimeService {
   private notifyHostActivateWorktree(
     repoId: string,
     worktreeId: string,
-    setup?: CreateWorktreeResult['setup'],
+    setup?: CreatedWorktreeResult['setup'],
     startup?: WorktreeStartupLaunch,
-    defaultTabs?: CreateWorktreeResult['defaultTabs']
+    defaultTabs?: CreatedWorktreeResult['defaultTabs']
   ): void {
     this.notifier?.activateWorktree(repoId, worktreeId, setup, startup, defaultTabs)
   }
@@ -6612,9 +7047,9 @@ export class OrcaRuntimeService {
   private notifyClientsActivateWorktree(
     repoId: string,
     worktreeId: string,
-    setup?: CreateWorktreeResult['setup'],
+    setup?: CreatedWorktreeResult['setup'],
     startup?: WorktreeStartupLaunch,
-    defaultTabs?: CreateWorktreeResult['defaultTabs']
+    defaultTabs?: CreatedWorktreeResult['defaultTabs']
   ): void {
     this.emitClientEvent(
       toRuntimeActivateWorktreeEvent(repoId, worktreeId, setup, startup, defaultTabs)
@@ -7937,6 +8372,8 @@ export class OrcaRuntimeService {
       ptyId: pty.ptyId,
       title,
       ...(pty.launchAgent ? { launchAgent: pty.launchAgent } : {}),
+      ...(pty.launchRequestedAgent ? { requestedAgent: pty.launchRequestedAgent } : {}),
+      ...(pty.launchNotices ? { launchNotices: pty.launchNotices } : {}),
       ...(args.startupCwd ? { startupCwd: args.startupCwd } : {}),
       ...(viewMode ? { viewMode } : {}),
       parentLayout,
@@ -8157,9 +8594,10 @@ export class OrcaRuntimeService {
    * against the local partition strands the real ghost and bumps a foreign host's epoch.
    * Returns null when nothing may be published because persistence is unavailable or failed.
    */
-  private persistTerminalSurfaceRetirements(
-    retiredSurfaces: readonly RetiredTerminalSurface[]
-  ): { accepted: RetiredTerminalSurface[]; unpersisted: RetiredTerminalSurface[] } | null {
+  private persistTerminalSurfaceRetirements(retiredSurfaces: readonly RetiredTerminalSurface[]): {
+    accepted: RetiredTerminalSurface[]
+    unpersisted: RetiredTerminalSurface[]
+  } | null {
     const surfacesByHostId = new Map<ExecutionHostId, RetiredTerminalSurface[]>()
     for (const surface of retiredSurfaces) {
       const hostId =
@@ -8173,7 +8611,10 @@ export class OrcaRuntimeService {
     }
     const accepted: RetiredTerminalSurface[] = []
     const unpersisted: RetiredTerminalSurface[] = []
-    const pendingWrites: { hostId: ExecutionHostId; session: WorkspaceSessionState }[] = []
+    const pendingWrites: {
+      hostId: ExecutionHostId
+      session: WorkspaceSessionState
+    }[] = []
     for (const [hostId, surfaces] of surfacesByHostId) {
       const session = this.store?.getWorkspaceSession?.(hostId)
       if (!session) {
@@ -8312,6 +8753,7 @@ export class OrcaRuntimeService {
               ...(ptyId ? { ptyId } : {}),
               ...(tab.startupCwd ? { startupCwd: tab.startupCwd } : {}),
               ...(tab.launchAgent ? { launchAgent: tab.launchAgent } : {}),
+              ...(tab.launchNotices ? { launchNotices: tab.launchNotices } : {}),
               ...(layout ? { parentLayout: this.cloneTerminalLayoutSnapshot(layout) } : {}),
               ...(tab.color != null ? { color: tab.color } : {}),
               ...(tab.isPinned ? { isPinned: true } : {}),
@@ -9698,7 +10140,11 @@ export class OrcaRuntimeService {
   private persistHeadlessSessionTabProps(
     worktreeId: string,
     tabId: string,
-    props: { color?: string | null; isPinned?: boolean; viewMode?: 'terminal' | 'chat' }
+    props: {
+      color?: string | null
+      isPinned?: boolean
+      viewMode?: 'terminal' | 'chat'
+    }
   ): void {
     const session = this.getWorkspaceSessionForWorktree(worktreeId)
     if (!session || !this.store?.setWorkspaceSession) {
@@ -9750,7 +10196,11 @@ export class OrcaRuntimeService {
   private applyHeadlessSessionTabPropsToSnapshot(
     worktreeId: string,
     tabId: string,
-    props: { color?: string | null; isPinned?: boolean; viewMode?: 'terminal' | 'chat' }
+    props: {
+      color?: string | null
+      isPinned?: boolean
+      viewMode?: 'terminal' | 'chat'
+    }
   ): void {
     const snapshot = this.mobileSessionTabsByWorktree.get(worktreeId)
     if (!snapshot) {
@@ -9768,6 +10218,188 @@ export class OrcaRuntimeService {
         ...(props.isPinned !== undefined ? { isPinned: props.isPinned } : {}),
         ...(props.viewMode !== undefined ? { viewMode: props.viewMode } : {})
       }
+    })
+    if (!changed) {
+      return
+    }
+    const nextSnapshot: RuntimeMobileSessionTabsSnapshot = {
+      ...snapshot,
+      publicationEpoch: `headless:${Date.now().toString(36)}`,
+      snapshotVersion: snapshot.snapshotVersion + 1,
+      tabs
+    }
+    this.mobileSessionTabsByWorktree.set(worktreeId, nextSnapshot)
+    this.emitMobileSessionTabsSnapshot(nextSnapshot)
+  }
+
+  /** Commit a host-minted notice only after its terminal exists. This keeps a
+   *  failed spawn from leaving a warning on a tab that never launched. */
+  private async commitSuccessfulLaunchNotices(
+    worktreeId: string,
+    tabId: string,
+    launchNotices: PersistedLaunchNoticeState,
+    ptyId?: string | null
+  ): Promise<void> {
+    const pty = ptyId ? this.ptysById.get(ptyId) : undefined
+    if (pty) {
+      pty.launchNotices = launchNotices
+    }
+    const session = this.store?.getWorkspaceSession?.()
+    if (session) {
+      this.persistTabLaunchNotices(session, worktreeId, tabId, launchNotices)
+    }
+    this.applyLaunchNoticesToSnapshot(worktreeId, tabId, launchNotices)
+    if (pty && this.notifier?.revealTerminalSession) {
+      try {
+        await this.notifier.revealTerminalSession(worktreeId, {
+          ptyId: pty.ptyId,
+          launchNotices,
+          activate: false,
+          presentation: 'background',
+          tabId
+        })
+      } catch {
+        // The terminal and host persistence already succeeded; renderer reveal
+        // is best-effort and later session sync carries the same notice state.
+      }
+    }
+  }
+
+  /** Host-owned launch-notice dismissal. Verifies the terminal/token, removes
+   *  every matching code, persists once, and publishes to every connected view.
+   *  A valid token whose code is already gone is an idempotent success with no
+   *  second write or event; a foreign/stale token or unknown terminal fails
+   *  closed without mutating. The token is never logged or sent to telemetry. */
+  async dismissLaunchNotice(
+    worktreeSelector: string,
+    args: { tabId: string; launchToken: string; code: AgentLaunchNoticeCode }
+  ): Promise<{ ok: boolean; changed: boolean }> {
+    // Why: match main's tightened selector contract — a bare registered repo-id
+    // (no `::`) must be rejected, not mis-scoped as a worktree id.
+    const explicitWorktreeId = this.getValidatedExplicitWorktreeIdSelector(worktreeSelector)
+    const worktreeId =
+      explicitWorktreeId ?? (await this.resolveWorktreeSelector(worktreeSelector)).id
+    const snapshot = this.mobileSessionTabsByWorktree.get(worktreeId)
+    const hostTabId = snapshot
+      ? (this.resolveMobileSessionHostTabId(snapshot, args.tabId) ?? args.tabId)
+      : args.tabId
+    const session = this.store?.getWorkspaceSession?.()
+    const tab = session?.tabsByWorktree[worktreeId]?.find((candidate) => candidate.id === hostTabId)
+    // A host-spawned background terminal keeps its notices only on the live pty
+    // record, so that record is an equal source of truth for the dismissal.
+    const ptys = this.collectTabLaunchNoticePtys(worktreeId, hostTabId, session, args.launchToken)
+    const existing = tab?.launchNotices ?? ptys[0]?.launchNotices ?? undefined
+    if (!existing || existing.launchToken !== args.launchToken) {
+      return { ok: false, changed: false }
+    }
+    if (tab?.launchNotices && !this.store?.setWorkspaceSession) {
+      return { ok: false, changed: false }
+    }
+    const remaining = existing.notices.filter((notice) => notice.code !== args.code)
+    if (remaining.length === existing.notices.length) {
+      return { ok: true, changed: false }
+    }
+    const nextState =
+      remaining.length > 0 ? { launchToken: existing.launchToken, notices: remaining } : undefined
+    // Why: a later republish of the pty record would otherwise resurrect the
+    // dismissed notice from the stale live copy.
+    for (const pty of ptys) {
+      pty.launchNotices = nextState ?? null
+    }
+    if (session && tab?.launchNotices) {
+      this.persistTabLaunchNotices(session, worktreeId, hostTabId, nextState)
+    }
+    this.applyLaunchNoticesToSnapshot(worktreeId, hostTabId, nextState)
+    return { ok: true, changed: true }
+  }
+
+  /** Live pty records that mirror one tab's notice state, matched by launch token
+   *  so a dismissal never touches a different launch's notices. */
+  private collectTabLaunchNoticePtys(
+    worktreeId: string,
+    tabId: string,
+    session: WorkspaceSessionState | undefined,
+    launchToken: string
+  ): RuntimePtyWorktreeRecord[] {
+    const ptyIds = new Set<string>()
+    const tab = session?.tabsByWorktree[worktreeId]?.find((candidate) => candidate.id === tabId)
+    if (tab?.ptyId) {
+      ptyIds.add(tab.ptyId)
+    }
+    for (const id of Object.values(
+      session?.terminalLayoutsByTabId?.[tabId]?.ptyIdsByLeafId ?? {}
+    )) {
+      if (id) {
+        ptyIds.add(id)
+      }
+    }
+    for (const snapshotTab of this.mobileSessionTabsByWorktree.get(worktreeId)?.tabs ?? []) {
+      if (snapshotTab.type === 'terminal' && snapshotTab.parentTabId === tabId) {
+        if (snapshotTab.ptyId) {
+          ptyIds.add(snapshotTab.ptyId)
+        }
+      }
+    }
+    for (const [ptyId, pty] of this.ptysById) {
+      if (pty.worktreeId === worktreeId && pty.tabId === tabId) {
+        ptyIds.add(ptyId)
+      }
+    }
+    return [...ptyIds]
+      .map((ptyId) => this.ptysById.get(ptyId))
+      .filter(
+        (pty): pty is RuntimePtyWorktreeRecord => pty?.launchNotices?.launchToken === launchToken
+      )
+  }
+
+  private persistTabLaunchNotices(
+    session: WorkspaceSessionState,
+    worktreeId: string,
+    tabId: string,
+    nextState: PersistedLaunchNoticeState | undefined
+  ): void {
+    const tabs = session.tabsByWorktree[worktreeId]
+    if (!tabs?.some((tab) => tab.id === tabId) || !this.store?.setWorkspaceSession) {
+      return
+    }
+    this.store.setWorkspaceSession({
+      ...session,
+      tabsByWorktree: {
+        ...session.tabsByWorktree,
+        [worktreeId]: tabs.map((tab) => {
+          if (tab.id !== tabId) {
+            return tab
+          }
+          if (nextState) {
+            return { ...tab, launchNotices: nextState }
+          }
+          const { launchNotices: _dropped, ...rest } = tab
+          return rest
+        })
+      }
+    })
+  }
+
+  private applyLaunchNoticesToSnapshot(
+    worktreeId: string,
+    tabId: string,
+    nextState: PersistedLaunchNoticeState | undefined
+  ): void {
+    const snapshot = this.mobileSessionTabsByWorktree.get(worktreeId)
+    if (!snapshot) {
+      return
+    }
+    let changed = false
+    const tabs = snapshot.tabs.map((tab) => {
+      if (tab.type !== 'terminal' || tab.parentTabId !== tabId) {
+        return tab
+      }
+      changed = true
+      if (nextState) {
+        return { ...tab, launchNotices: nextState }
+      }
+      const { launchNotices: _dropped, ...rest } = tab
+      return rest
     })
     if (!changed) {
       return
@@ -10809,7 +11441,12 @@ export class OrcaRuntimeService {
       tabId: string
       leafId: string
       incarnationId?: PtyIncarnationId
-      agentLaunchAuthority?: { launchToken: string; launchAgent: TuiAgent }
+      agentLaunchAuthority?: {
+        launchToken: string
+        launchAgent: TuiAgent
+        /** Requested (possibly custom) identity for display; launchAgent stays the base. */
+        requestedAgent?: TuiAgent
+      }
     },
     isWsl?: boolean
   ): void {
@@ -10847,6 +11484,11 @@ export class OrcaRuntimeService {
       pty.launchToken = agentLaunchAuthority.launchToken
       pty.launchIncarnationId = binding.incarnationId
       pty.launchAgent = agentLaunchAuthority.launchAgent
+      pty.launchRequestedAgent =
+        isTuiAgent(agentLaunchAuthority.requestedAgent) &&
+        agentLaunchAuthority.requestedAgent !== agentLaunchAuthority.launchAgent
+          ? agentLaunchAuthority.requestedAgent
+          : null
     }
     const pendingIncarnation = this.pendingPtyRegistrationIncarnations.get(ptyId)
     if (
@@ -15095,7 +15737,10 @@ export class OrcaRuntimeService {
     // mobile subscriber. With multi-mobile, peer subscribers keep the
     // floor; only when the inner map empties do we transition to desktop.
     const ptysWithSurvivingPeers: string[] = []
-    const ptysToRestore: { ptyId: string; baseline: { cols: number; rows: number } | null }[] = []
+    const ptysToRestore: {
+      ptyId: string
+      baseline: { cols: number; rows: number } | null
+    }[] = []
     for (const [ptyId, inner] of this.mobileSubscribers) {
       const subscriber = inner.get(clientId)
       if (!subscriber) {
@@ -15386,6 +16031,16 @@ export class OrcaRuntimeService {
       // Retire before publishing so paired clients never persist a ghost.
       this.retireMobileSessionSurfacesForPty(ptyId, incarnationId, exactSurfaces)
     }
+    // Release the main-private terminal->receipt attribution recorded at agent-
+    // launch registration; the terminal is gone, so its settled-launched replay
+    // receipt can no longer be reissued and must not leak past the PTY's life.
+    const exitedHandle = this.handleByPtyId.get(ptyId)
+    if (exitedHandle) {
+      getHostAgentLaunchOperationStore().clearRegisteredReceipt(exitedHandle)
+      // Runtime/mobile registrations stage by terminal id, never by pane key, so the
+      // pane-keyed cleanup alone would leak them for the process lifetime.
+      getHostAgentSessionRecordStore().disposeStagingForTerminal(exitedHandle)
+    }
 
     const exitedSurfaces: { handle: string; paneKey: string | null }[] = []
     for (const leaf of this.getLeavesForPty(ptyId)) {
@@ -15477,7 +16132,11 @@ export class OrcaRuntimeService {
   getRemoteDesktopFitHold(
     ptyId: string,
     subscriptionKey: string
-  ): { mode: 'remote-desktop-fit' | 'desktop-fit'; cols: number; rows: number } {
+  ): {
+    mode: 'remote-desktop-fit' | 'desktop-fit'
+    cols: number
+    rows: number
+  } {
     const size = this.getTerminalSize(ptyId) ?? { cols: 0, rows: 0 }
     return {
       mode: this.isRemoteDesktopViewerOwner(ptyId, subscriptionKey)
@@ -15497,7 +16156,10 @@ export class OrcaRuntimeService {
     return owner ? (this.remoteDesktopViewers.get(ptyId)?.get(owner) ?? null) : null
   }
 
-  private resolveRemoteDesktopHostReclaimTarget(ptyId: string): { cols: number; rows: number } {
+  private resolveRemoteDesktopHostReclaimTarget(ptyId: string): {
+    cols: number
+    rows: number
+  } {
     const target = this.remoteDesktopHostReclaimTargets.get(ptyId)
     if (target) {
       return target
@@ -16163,10 +16825,18 @@ export class OrcaRuntimeService {
   private pickEarliestRestoreTarget(
     inner: Map<
       string,
-      { subscribedAt: number; previousCols: number | null; previousRows: number | null }
+      {
+        subscribedAt: number
+        previousCols: number | null
+        previousRows: number | null
+      }
     >
   ): { previousCols: number; previousRows: number } | null {
-    let best: { subscribedAt: number; previousCols: number; previousRows: number } | null = null
+    let best: {
+      subscribedAt: number
+      previousCols: number
+      previousRows: number
+    } | null = null
     for (const sub of inner.values()) {
       if (sub.previousCols == null || sub.previousRows == null) {
         continue
@@ -16213,7 +16883,10 @@ export class OrcaRuntimeService {
   // Why: four-step fallback chain for desktop-restore targets. Always
   // returns a value; the terminal {80,24} branch is reached only under
   // bug. Wrapping the chain as a single helper prevents callsite drift.
-  private resolveDesktopRestoreTarget(ptyId: string): { cols: number; rows: number } {
+  private resolveDesktopRestoreTarget(ptyId: string): {
+    cols: number
+    rows: number
+  } {
     // 1. Earliest-by-subscribedAt subscriber with non-null baseline.
     const inner = this.mobileSubscribers.get(ptyId)
     if (inner) {
@@ -16696,10 +17369,16 @@ export class OrcaRuntimeService {
         subscriber.previousRows != null &&
         !this.pickEarliestRestoreTarget(inner)
       ) {
-        let earliestSurvivor: { clientId: string; subscribedAt: number } | null = null
+        let earliestSurvivor: {
+          clientId: string
+          subscribedAt: number
+        } | null = null
         for (const sub of inner.values()) {
           if (earliestSurvivor === null || sub.subscribedAt < earliestSurvivor.subscribedAt) {
-            earliestSurvivor = { clientId: sub.clientId, subscribedAt: sub.subscribedAt }
+            earliestSurvivor = {
+              clientId: sub.clientId,
+              subscribedAt: sub.subscribedAt
+            }
           }
         }
         if (earliestSurvivor) {
@@ -17022,7 +17701,13 @@ export class OrcaRuntimeService {
 
   private notifyTerminalResize(
     ptyId: string,
-    event: { cols: number; rows: number; displayMode: string; reason: string; seq?: number }
+    event: {
+      cols: number
+      rows: number
+      displayMode: string
+      reason: string
+      seq?: number
+    }
   ): void {
     const listeners = this.resizeListeners.get(ptyId)
     if (!listeners) {
@@ -21552,9 +22237,11 @@ export class OrcaRuntimeService {
     return { removed: true }
   }
 
-  async inspectTerminalProcess(
-    terminalSelector: string
-  ): Promise<{ foregroundProcess: string | null; hasChildProcesses: boolean; unavailable?: true }> {
+  async inspectTerminalProcess(terminalSelector: string): Promise<{
+    foregroundProcess: string | null
+    hasChildProcesses: boolean
+    unavailable?: true
+  }> {
     const leaf = this.resolveLiveLeafForHandle(terminalSelector)
     if (!leaf?.ptyId || !this.ptyController) {
       throw new Error('terminal_gone')
@@ -22060,7 +22747,10 @@ export class OrcaRuntimeService {
   }
 
   async createHostedReview(
-    args: CreateHostedReviewInput & { repoSelector: string; worktreeSelector?: string }
+    args: CreateHostedReviewInput & {
+      repoSelector: string
+      worktreeSelector?: string
+    }
   ): Promise<CreateHostedReviewResult> {
     const { repo, repoPath } = await this.resolveHostedReviewTarget(args)
     const executionOptions = this.getHostedReviewExecutionOptions(repo)
@@ -22093,7 +22783,10 @@ export class OrcaRuntimeService {
   }
 
   async createStackedHostedReview(
-    args: CreateStackedHostedReviewInput & { repoSelector: string; worktreeSelector?: string }
+    args: CreateStackedHostedReviewInput & {
+      repoSelector: string
+      worktreeSelector?: string
+    }
   ): Promise<CreateStackedHostedReviewResult> {
     const { repo, repoPath } = await this.resolveHostedReviewTarget(args)
     const executionOptions = this.getHostedReviewExecutionOptions(repo)
@@ -22420,7 +23113,12 @@ export class OrcaRuntimeService {
   async updateGitLabRepoMR(
     repoSelector: string,
     iid: number,
-    updates: { title?: string; body?: string; addLabels?: string[]; removeLabels?: string[] },
+    updates: {
+      title?: string
+      body?: string
+      addLabels?: string[]
+      removeLabels?: string[]
+    },
     projectRef?: GitLabProjectRef | null
   ): Promise<Awaited<ReturnType<typeof updateGitLabMR>>> {
     const repo = await this.resolveRepoSelector(repoSelector)
@@ -23683,6 +24381,92 @@ export class OrcaRuntimeService {
     return { repoId: repo.id, worktreeId: worktree.id, activated: true, sleepingAgentWake }
   }
 
+  /** The resolve-only spawn target for a repo. Detection stays unknown; automation
+   *  may opt into the local home its real launch receives, while the legacy shim
+   *  preserves its historical null target home. */
+  private buildResolveOnlySpawnTarget(
+    repo: Repo,
+    includeLocalTargetHome = false
+  ): AgentLaunchSpawnTarget {
+    const descriptor = this.buildRepoAgentLaunchDescriptor(repo)
+    const confidentiality = defaultTransportConfidentiality(descriptor)
+    return {
+      platform: platformForDescriptor(descriptor),
+      ...(descriptor.shell ? { shell: descriptor.shell } : {}),
+      isRemote: isRemoteForDescriptor(descriptor),
+      executionHostId: executionHostIdForDescriptor(descriptor),
+      targetHomePath:
+        includeLocalTargetHome &&
+        descriptor.kind === 'local' &&
+        descriptor.platform === process.platform
+          ? homedir()
+          : null,
+      detectedStockBaseAgents: null,
+      ...(confidentiality !== undefined
+        ? { transportConfidentialityAvailable: confidentiality }
+        : {})
+    }
+  }
+
+  /** Resolve a legacy renderer-spawned worktree-create startup request through the
+   *  host boundary's resolve-only path without admission. One-release shim;
+   *  removed with the legacy startupAgent/startupDraft fields. */
+  private resolveLegacyStartupPlan(
+    repo: Repo,
+    request: AgentLaunchSpawnRequest
+  ): ResolveAgentLaunchPlanResult {
+    return resolveAgentLaunchStartupPlanWithoutAdmission(
+      {
+        boundary: getHostAgentLaunchBoundary(),
+        getSettings: () => this.requireStore().getSettings(),
+        getCatalogRevision: () => this.requireStore().getSettings().agentCatalogRevision ?? 1
+      },
+      {
+        request,
+        intent: { kind: 'interactive', client: 'desktop' },
+        target: this.buildResolveOnlySpawnTarget(repo),
+        variables: {},
+        scope: 'legacy-startup',
+        principal: { kind: 'local' }
+      }
+    )
+  }
+
+  /** Resolve-only classification of an automation's agent identity (U6). Reuses
+   *  the resolve-only path (no PTY, no admission) so a deleted/disabled/unbuildable
+   *  custom agent surfaces a structured failure the automation run records instead
+   *  of a bare spawn error. Returns null when the launch would resolve, or when the
+   *  resolver reports a request error (not a launch failure) — the real launch then
+   *  surfaces that. Never spawns anything. */
+  classifyAgentLaunchForAutomation(
+    agent: TuiAgent,
+    repo: Repo,
+    runId: string,
+    worktreePath: string
+  ): AgentLaunchFailure | null {
+    const result = resolveAgentLaunchStartupPlanWithoutAdmission(
+      {
+        boundary: getHostAgentLaunchBoundary(),
+        getSettings: () => this.requireStore().getSettings(),
+        getCatalogRevision: () => this.requireStore().getSettings().agentCatalogRevision ?? 1
+      },
+      {
+        request: { selection: { kind: 'agent', agent }, prompt: '', allowEmptyPromptLaunch: true },
+        intent: { kind: 'automation', runId },
+        target: this.buildResolveOnlySpawnTarget(repo, true),
+        variables: { repoPath: repo.path, worktreePath },
+        scope: `automation:${runId}`,
+        principal: { kind: 'local' }
+      }
+    )
+    if (result.ok || !('failure' in result)) {
+      return null
+    }
+    // Return the PLAIN failure — the service stamps the persisted wrapper at its
+    // single persist point (ledger #12), so the classifier never mints here.
+    return result.failure
+  }
+
   private async buildStartupForDraft(
     repo: Repo,
     draft: string,
@@ -23727,79 +24511,114 @@ export class OrcaRuntimeService {
       return null
     }
 
-    // Why: a mobile client can run on Windows while the workspace shell is
-    // Linux over SSH. Startup command quoting must target the shell that runs it.
-    const agentLaunchPlatform = this.getAgentLaunchPlatformForRepo(repo)
-    const isRemote = repoIsRemote(repo)
-    const queuedShell = resolveLocalWindowsAgentStartupShell({
-      platform: agentLaunchPlatform,
-      isRemote,
-      terminalWindowsShell: settings.terminalWindowsShell
+    // The detection-pick above resolves the concrete agent; the boundary then
+    // resolves the plan for it. Draft delivery lands the prompt unsubmitted via
+    // the agent's native flag/env, or hands it back as draftPrompt for the
+    // renderer to paste (mapped to draftPaste below).
+    const resolution = this.resolveLegacyStartupPlan(repo, {
+      selection: { kind: 'agent', agent },
+      prompt: content,
+      allowEmptyPromptLaunch: true,
+      promptDelivery: 'draft'
     })
-    const draftLaunchPlan = buildAgentDraftLaunchPlan({
-      agent,
-      draft: content,
-      cmdOverrides: settings.agentCmdOverrides ?? {},
-      agentArgs: resolveTuiAgentLaunchArgs(agent, settings.agentDefaultArgs),
-      agentEnv: resolveTuiAgentLaunchEnv(agent, settings.agentDefaultEnv),
-      platform: agentLaunchPlatform,
-      shell: queuedShell,
-      isRemote
-    })
-    if (draftLaunchPlan) {
-      return {
-        agent,
-        startup: {
-          command: draftLaunchPlan.launchCommand,
-          launchConfig: draftLaunchPlan.launchConfig,
-          ...(draftLaunchPlan.startupCommandDelivery
-            ? { startupCommandDelivery: draftLaunchPlan.startupCommandDelivery }
-            : {}),
-          ...(draftLaunchPlan.env ? { env: draftLaunchPlan.env } : {})
-        }
-      }
-    }
-
-    const startupPlan = buildAgentStartupPlan({
-      agent,
-      prompt: '',
-      cmdOverrides: settings.agentCmdOverrides ?? {},
-      agentArgs: resolveTuiAgentLaunchArgs(agent, settings.agentDefaultArgs),
-      agentEnv: resolveTuiAgentLaunchEnv(agent, settings.agentDefaultEnv),
-      platform: agentLaunchPlatform,
-      shell: queuedShell,
-      isRemote,
-      allowEmptyPromptLaunch: true
-    })
-    if (!startupPlan) {
+    if (!resolution.ok) {
+      // Startup drafts are best-effort: a typed launch failure keeps the shell,
+      // matching the legacy null-on-build-failure contract.
       return null
     }
-    return {
-      agent,
-      startup: {
-        command: startupPlan.launchCommand,
-        launchConfig: startupPlan.launchConfig,
-        ...(startupPlan.startupCommandDelivery
-          ? { startupCommandDelivery: startupPlan.startupCommandDelivery }
-          : {}),
-        ...(startupPlan.env ? { env: startupPlan.env } : {})
-      },
-      draftPaste: { agent, content }
+    const plan = resolution.plan
+    const startup: WorktreeStartupLaunch = {
+      command: plan.launchCommand,
+      ...(plan.launchConfig ? { launchConfig: plan.launchConfig } : {}),
+      ...(plan.startupCommandDelivery
+        ? { startupCommandDelivery: plan.startupCommandDelivery }
+        : {}),
+      ...(plan.env ? { env: plan.env } : {})
     }
+    // draftPrompt is set only when the draft has no native flag/env affordance and
+    // the renderer must paste it post-ready; otherwise the draft rides the command.
+    if (plan.draftPrompt) {
+      return { agent, startup, draftPaste: { agent, content } }
+    }
+    return { agent, startup }
   }
 
   private buildStartupForAgent(
     repo: Repo,
     agent: TuiAgent,
     prompt: string | undefined,
-    launchPreferences?: AgentLaunchPreferences
-  ): { agent: TuiAgent; startup: WorktreeStartupLaunch; followup?: WorktreeStartupFollowup } {
+    launchPreferences?: AgentLaunchPreferences,
+    worktreePath?: string
+  ): {
+    agent: TuiAgent
+    startup: WorktreeStartupLaunch
+    followup?: WorktreeStartupFollowup
+    /** Base harness for terminal surfacing when `agent` is a custom id. */
+    launchAgent?: TuiAgent
+  } {
     if (!this.store) {
       throw new Error('runtime_unavailable')
     }
     const settings = this.store.getSettings()
     if (!isTuiAgentEnabled(agent, settings.disabledTuiAgents)) {
       throw new Error('Selected agent is disabled. Choose an enabled agent before creating.')
+    }
+    if (!isBuiltInTuiAgent(agent)) {
+      // Custom ids carry no static startup config: resolve to the base harness
+      // through the boundary's resolve-only path — the same resolver interactive
+      // launches use. Only trusted in-process callers (headless automation, the
+      // unix-socket CLI legacy shim) reach here with a custom id; remote clients
+      // are rejected at the RPC guard (U7).
+      const resolution = resolveAgentLaunchStartupPlanWithoutAdmission(
+        {
+          boundary: getHostAgentLaunchBoundary(),
+          getSettings: () => this.requireStore().getSettings(),
+          getCatalogRevision: () => this.requireStore().getSettings().agentCatalogRevision ?? 1
+        },
+        {
+          request: {
+            selection: { kind: 'agent', agent },
+            prompt: prompt ?? '',
+            allowEmptyPromptLaunch: true
+          },
+          intent: { kind: 'interactive', client: 'desktop' },
+          target: this.buildResolveOnlySpawnTarget(repo, true),
+          variables: { repoPath: repo.path, ...(worktreePath ? { worktreePath } : {}) },
+          scope: 'legacy-startup',
+          principal: { kind: 'local' }
+        }
+      )
+      if (!resolution.ok) {
+        const code =
+          'failure' in resolution ? resolution.failure.code : resolution.requestError.code
+        throw new Error(`Could not build launch command for ${agent} (${code}).`)
+      }
+      const plan = resolution.plan
+      return {
+        agent,
+        startup: {
+          command: plan.launchCommand,
+          ...(plan.launchConfig ? { launchConfig: plan.launchConfig } : {}),
+          ...(plan.startupCommandDelivery
+            ? { startupCommandDelivery: plan.startupCommandDelivery }
+            : {}),
+          ...(plan.env ? { env: plan.env } : {})
+        },
+        ...(plan.followupPrompt
+          ? {
+              followup: {
+                expectedProcess: plan.expectedProcess,
+                prompt: plan.followupPrompt
+              }
+            }
+          : {}),
+        launchAgent:
+          resolveTuiAgentBaseAgent(
+            agent,
+            (settings as GlobalSettings).customTuiAgents,
+            (settings as GlobalSettings).deletedCustomTuiAgents
+          ) ?? agent
+      }
     }
     // Why: CLI clients may target SSH runtimes from macOS/Windows, so quote for
     // the workspace shell rather than the client shell.
@@ -23825,6 +24644,8 @@ export class OrcaRuntimeService {
       allowEmptyPromptLaunch: true
     })
     if (!startupPlan) {
+      // Preserve the legacy throwing contract: this surface has no failure card,
+      // so an unbuildable launch aborts creation rather than spawning a bare shell.
       throw new Error(`Could not build launch command for ${agent}.`)
     }
     return {
@@ -23848,8 +24669,16 @@ export class OrcaRuntimeService {
     }
   }
 
+  // Custom ids carry no static config; a custom agent's base harness owns its
+  // trust/startup behavior. Resolve to the base config before reading it so a
+  // custom (or tombstoned) id never reads undefined from the built-in registry.
+  private resolveAgentConfigForRegistry(agent: TuiAgent): TuiAgentConfig | null {
+    const settings = this.store?.getSettings() as GlobalSettings | undefined
+    return resolveTuiAgentConfig(agent, settings?.customTuiAgents, settings?.deletedCustomTuiAgents)
+  }
+
   private markLocalWorkspaceTrustedForAgent(agent: TuiAgent, workspacePath: string): void {
-    const preset = TUI_AGENT_CONFIG[agent].preflightTrust
+    const preset = this.resolveAgentConfigForRegistry(agent)?.preflightTrust
     if (!preset) {
       return
     }
@@ -23871,7 +24700,7 @@ export class OrcaRuntimeService {
     connectionId: string,
     workspacePath: string
   ): Promise<void> {
-    const preset = TUI_AGENT_CONFIG[agent].preflightTrust
+    const preset = this.resolveAgentConfigForRegistry(agent)?.preflightTrust
     if (!preset) {
       return
     }
@@ -23995,7 +24824,7 @@ export class OrcaRuntimeService {
   private async createDefaultTabTerminals(
     worktreeSelector: string,
     worktreeId: string,
-    defaultTabs: CreateWorktreeResult['defaultTabs'] | undefined,
+    defaultTabs: CreatedWorktreeResult['defaultTabs'] | undefined,
     surfacing: { surfaceOwner?: false } = {}
   ): Promise<string[]> {
     if (!defaultTabs || defaultTabs.tabs.length === 0 || !this.ptyController?.spawn) {
@@ -24028,8 +24857,8 @@ export class OrcaRuntimeService {
     worktreeSelector: string
     worktreeId: string
     worktreePath: string
-    setup?: CreateWorktreeResult['setup']
-    defaultTabs?: CreateWorktreeResult['defaultTabs']
+    setup?: CreatedWorktreeResult['setup']
+    defaultTabs?: CreatedWorktreeResult['defaultTabs']
     primaryTerminalHandle?: string | null
     hasStartupTerminal: boolean
     setupCommandPlatform: 'windows' | 'posix'
@@ -24159,7 +24988,8 @@ export class OrcaRuntimeService {
       return Promise.resolve(null)
     }
     const readySignal =
-      TUI_AGENT_CONFIG[agent].draftPasteReadySignal ?? 'render-quiet-after-bracketed-paste'
+      this.resolveAgentConfigForRegistry(agent)?.draftPasteReadySignal ??
+      'render-quiet-after-bracketed-paste'
     return new Promise<string | null>((resolve) => {
       let settled = false
       const scanner = createDraftPasteReadyScanner(readySignal)
@@ -24205,7 +25035,18 @@ export class OrcaRuntimeService {
       if (replay) {
         observeData(replay)
       }
-      hardTimer = setTimeout(() => finish(null), resolveDraftPasteReadyTimeoutMs(agent))
+      // Thread the catalog so a custom id inherits its base harness's readiness
+      // budget instead of the default; the resolver still defaults if absent.
+      const catalogSettings = this.store?.getSettings() as GlobalSettings | undefined
+      hardTimer = setTimeout(
+        () => finish(null),
+        resolveDraftPasteReadyTimeoutMs(
+          agent,
+          undefined,
+          catalogSettings?.customTuiAgents,
+          catalogSettings?.deletedCustomTuiAgents
+        )
+      )
     })
   }
 
@@ -24225,55 +25066,9 @@ export class OrcaRuntimeService {
     })
   }
 
-  async createManagedWorktree(args: {
-    repoSelector: string
-    name: string
-    /** True only when `name` came from Orca's creature-name generator; gates retirement so a name
-     *  the user typed stays reusable. Absent for CLI and automation callers. */
-    nameWasGenerated?: boolean
-    baseBranch?: string
-    compareBaseRef?: string
-    branchNameOverride?: string
-    linkedIssue?: number | null
-    linkedPR?: number | null
-    linkedLinearIssue?: string
-    linkedLinearIssueWorkspaceId?: string | null
-    linkedLinearIssueOrganizationUrlKey?: string | null
-    linkedGitLabMR?: number | null
-    linkedGitLabIssue?: number | null
-    linkedBitbucketPR?: number | null
-    linkedAzureDevOpsPR?: number | null
-    linkedGiteaPR?: number | null
-    linkedWorkItem?: WorkspaceLinkedItem | null
-    linkedTaskSourceContext?: TaskSourceContext | null
-    comment?: string
-    displayName?: string
-    telemetrySource?: WorkspaceCreateTelemetrySource
-    workspaceStatus?: string
-    manualOrder?: number
-    sparseCheckout?: { directories: string[]; presetId?: string }
-    pushTarget?: GitPushTarget
-    runHooks?: boolean
-    activate?: boolean
-    /** Who the create's activation is addressed to. Defaults to 'all' so host/CLI callers keep
-     *  revealing on every surface; the RPC layer narrows it to 'caller' for paired clients. */
-    navigation?: RuntimeNavigationTarget
-    setupDecision?: 'run' | 'skip' | 'inherit'
-    awaitTerminalProvisioning?: boolean
-    observeSetupCompletion?: boolean
-    createdWithAgent?: TuiAgent
-    startupAgent?: TuiAgent
-    startupLaunchPreferences?: AgentLaunchPreferences
-    startupPrompt?: string
-    pendingFirstAgentMessageRename?: boolean
-    automationProvenance?: AutomationWorkspaceProvenance
-    cliProvenance?: CliWorkspaceProvenance
-    creatorProvenance?: Worktree['creatorProvenance']
-    startup?: WorktreeStartupLaunch
-    startupDraft?: string
-    startupDraftPaste?: WorktreeStartupDraftPaste
-    lineage?: WorktreeLineageInput
-  }): Promise<CreateWorktreeResult> {
+  async createManagedWorktree(
+    args: Parameters<OrcaRuntimeService['createManagedWorktreeAfterLaunchPrepare']>[0]
+  ): Promise<CreatedWorktreeResult> {
     if (!this.store) {
       throw new Error('runtime_unavailable')
     }
@@ -24295,6 +25090,144 @@ export class OrcaRuntimeService {
     ) {
       throw new Error('Selected agent is disabled. Choose an enabled agent before creating.')
     }
+
+    const agentLaunchPrepared = args.agentLaunch
+      ? await this.prepareWorktreeCreateAgentLaunch(
+          repo,
+          args.agentLaunch,
+          args.agentLaunchClientKind,
+          worktreeCreateRpcLaunchIntent(args.agentLaunchClientKind),
+          args.agentLaunchDeviceId
+        )
+      : null
+    if (agentLaunchPrepared && !agentLaunchPrepared.ok) {
+      throw new WorktreeAgentLaunchPreCreateError({
+        ...(agentLaunchPrepared.failure ? { failure: agentLaunchPrepared.failure } : {}),
+        ...(agentLaunchPrepared.requestError
+          ? { requestError: agentLaunchPrepared.requestError }
+          : {})
+      })
+    }
+    const agentLaunchFinish = agentLaunchPrepared?.ok ? agentLaunchPrepared : null
+    let launchReservationReleased = false
+    const releaseLaunchReservation = (): void => {
+      if (launchReservationReleased) {
+        return
+      }
+      launchReservationReleased = true
+      agentLaunchFinish?.release()
+    }
+    const guardedAgentLaunchFinish = agentLaunchFinish
+      ? { ...agentLaunchFinish, release: releaseLaunchReservation }
+      : null
+    try {
+      return await this.createManagedWorktreeAfterLaunchPrepare(
+        args,
+        repo,
+        createSettings,
+        guardedAgentLaunchFinish
+      )
+    } catch (error) {
+      // Stage 1 has no durable owner until the post-prepare body settles.
+      releaseLaunchReservation()
+      throw error
+    }
+  }
+
+  private async createManagedWorktreeAfterLaunchPrepare(
+    args: {
+      repoSelector: string
+      name: string
+      /** True only when `name` came from Orca's creature-name generator; gates retirement so a name
+       *  the user typed stays reusable. Absent for CLI and automation callers. */
+      nameWasGenerated?: boolean
+      baseBranch?: string
+      compareBaseRef?: string
+      branchNameOverride?: string
+      linkedIssue?: number | null
+      linkedPR?: number | null
+      linkedLinearIssue?: string
+      linkedLinearIssueWorkspaceId?: string | null
+      linkedLinearIssueOrganizationUrlKey?: string | null
+      linkedGitLabMR?: number | null
+      linkedGitLabIssue?: number | null
+      linkedBitbucketPR?: number | null
+      linkedAzureDevOpsPR?: number | null
+      linkedGiteaPR?: number | null
+      linkedWorkItem?: WorkspaceLinkedItem | null
+      linkedTaskSourceContext?: TaskSourceContext | null
+      comment?: string
+      displayName?: string
+      telemetrySource?: WorkspaceCreateTelemetrySource
+      workspaceStatus?: string
+      manualOrder?: number
+      sparseCheckout?: { directories: string[]; presetId?: string }
+      pushTarget?: GitPushTarget
+      runHooks?: boolean
+      activate?: boolean
+      /** Who the create's activation is addressed to. Defaults to 'all' so host/CLI callers keep
+       *  revealing on every surface; the RPC layer narrows it to 'caller' for paired clients. */
+      navigation?: RuntimeNavigationTarget
+      setupDecision?: 'run' | 'skip' | 'inherit'
+      awaitTerminalProvisioning?: boolean
+      observeSetupCompletion?: boolean
+      createdWithAgent?: TuiAgent
+      startupAgent?: TuiAgent
+      startupLaunchPreferences?: AgentLaunchPreferences
+      startupPrompt?: string
+      pendingFirstAgentMessageRename?: boolean
+      automationProvenance?: AutomationWorkspaceProvenance
+      cliProvenance?: CliWorkspaceProvenance
+      creatorProvenance?: Worktree['creatorProvenance']
+      startup?: WorktreeStartupLaunch
+      startupDraft?: string
+      startupDraftPaste?: WorktreeStartupDraftPaste
+      lineage?: WorktreeLineageInput
+      // The one host-atomic launch request shape (shared with pty.spawn,
+      // terminal.create, and session.tabs.createTerminal). When present the host
+      // IGNORES the client startup/createdWithAgent for the agent terminal and
+      // runs the two-stage transactional launch.
+      agentLaunch?: AgentLaunchSpawnRequest
+      agentLaunchClientKind?: AuthenticatedClientKind
+      /** Authenticated paired device behind `agentLaunchClientKind`. Host-set at the
+       *  RPC boundary (never client JSON); narrows the admission principal so one
+       *  phone's capacity and recovery rows are its own. */
+      agentLaunchDeviceId?: string
+      // Surface-owned agent_started telemetry for a host-emitted interactive create
+      // (Option A: the host emits from the validated receipt, not the renderer).
+      // agent_kind + used_custom_agent are host-derived from the receipt — only the
+      // surface fields cross. Omitted for automation/orchestration/background creates,
+      // which must not emit agent_started (omission = no host emit).
+      agentLaunchTelemetry?: Pick<
+        NonNullable<WorktreeStartupLaunch['telemetry']>,
+        'launch_source' | 'request_kind'
+      >
+    },
+    repo: Repo,
+    createSettings: ReturnType<RuntimeStore['getSettings']>,
+    agentLaunchFinish: WorktreeCreateAgentLaunchPreparedOk | null
+  ): Promise<CreatedWorktreeResult> {
+    // The public entry guarded this, but the narrowing does not cross the call.
+    if (!this.store) {
+      throw new Error('runtime_unavailable')
+    }
+    const requestedAgent = args.startupAgent ?? args.createdWithAgent
+    const requestedAgentEnabled =
+      requestedAgent !== undefined
+        ? isTuiAgentEnabled(requestedAgent, createSettings.disabledTuiAgents)
+        : false
+    if ((args.startup || args.startupAgent) && requestedAgent && !requestedAgentEnabled) {
+      throw new Error('Selected agent is disabled. Choose an enabled agent before creating.')
+    }
+    if (
+      args.startup &&
+      args.startupDraftPaste &&
+      !isTuiAgentEnabled(args.startupDraftPaste.agent, createSettings.disabledTuiAgents)
+    ) {
+      throw new Error('Selected agent is disabled. Choose an enabled agent before creating.')
+    }
+    // The host-atomic agentLaunch owns the agent terminal; suppress the legacy
+    // client startup path for it entirely.
     const agentStartup =
       !args.startup && args.startupAgent
         ? this.buildStartupForAgent(
@@ -24305,10 +25238,12 @@ export class OrcaRuntimeService {
           )
         : null
     const draftStartup =
-      !args.startup && !agentStartup && args.startupDraft
+      !args.agentLaunch && !args.startup && !agentStartup && args.startupDraft
         ? await this.buildStartupForDraft(repo, args.startupDraft, requestedAgent)
         : null
-    const effectiveStartup = args.startup ?? agentStartup?.startup ?? draftStartup?.startup
+    const effectiveStartup = args.agentLaunch
+      ? undefined
+      : (args.startup ?? agentStartup?.startup ?? draftStartup?.startup)
     const effectiveStartupFollowup = agentStartup?.followup
     const effectiveCreatedWithAgent = args.startup
       ? args.createdWithAgent
@@ -24379,8 +25314,36 @@ export class OrcaRuntimeService {
       const shouldActivate = args.activate === true || args.runHooks === true
       let warning: string | undefined
       let didSpawnStartup = false
-      let startupTerminal: CreateWorktreeResult['startupTerminal']
-      if (effectiveStartup && this.ptyController?.spawn) {
+      let startupTerminal: CreatedWorktreeResult['startupTerminal']
+      let agentLaunchResult: CreatedWorktreeResult['agentLaunchResult']
+      if (agentLaunchFinish) {
+        // Stage 2: convert the reservation and spawn the single agent terminal.
+        // A leaked reservation would burn capacity, so release it if the
+        // transaction itself throws (execute releases on its own failures).
+        try {
+          const outcome = await agentLaunchFinish.finish(
+            worktree.id,
+            { repoPath: repo.path, worktreePath: worktree.path },
+            (plan, receipt) =>
+              this.spawnWorktreeAgentLaunchTerminal(
+                worktree.id,
+                plan,
+                receipt,
+                args.agentLaunchTelemetry
+              )
+          )
+          agentLaunchResult = this.toWorktreeAgentLaunchResult(outcome)
+          didSpawnStartup = outcome.status === 'launched'
+          if (outcome.status === 'launched') {
+            // Why: agent callers read agentTerminalHandle off the create result
+            // on every path; without this the folder path drops the handle.
+            startupTerminal = { spawned: true, handle: outcome.terminalId, surface: 'background' }
+          }
+        } catch (err) {
+          agentLaunchFinish.release()
+          throw err
+        }
+      } else if (effectiveStartup && this.ptyController?.spawn) {
         try {
           const startupTrustAgent = effectiveDraftPaste?.agent ?? effectiveCreatedWithAgent
           if (startupTrustAgent) {
@@ -24430,7 +25393,9 @@ export class OrcaRuntimeService {
             navigationTarget: args.navigation
           })
         }
-      } else if (this.ptyController?.spawn && !didSpawnStartup) {
+      } else if (this.ptyController?.spawn && !didSpawnStartup && !agentLaunchFinish) {
+        // A failed agent launch keeps the workspace with its failure card and
+        // NEVER falls back to a substitute blank terminal (I9).
         try {
           await this.createTerminal(`id:${worktree.id}`, { surfaceOwner: false })
         } catch (err) {
@@ -24456,7 +25421,8 @@ export class OrcaRuntimeService {
           }
         },
         ...(startupTerminal ? { startupTerminal } : {}),
-        ...(warning ? { warning } : {})
+        ...(warning ? { warning } : {}),
+        ...(agentLaunchResult ? { agentLaunchResult } : {})
       }
     }
     const lineageInput =
@@ -24469,8 +25435,45 @@ export class OrcaRuntimeService {
         ...(effectiveStartup ? { startup: effectiveStartup } : {}),
         ...(effectiveStartupFollowup ? { startupFollowup: effectiveStartupFollowup } : {}),
         ...(effectiveCreatedWithAgent ? { createdWithAgent: effectiveCreatedWithAgent } : {}),
-        ...(effectiveDraftPaste ? { startupDraftPaste: effectiveDraftPaste } : {})
+        ...(effectiveDraftPaste ? { startupDraftPaste: effectiveDraftPaste } : {}),
+        ...(agentLaunchFinish ? { agentLaunchPending: true } : {})
       })
+      // Stage 2 for a remote worktree: the workspace now exists on the target, so
+      // convert the reservation and spawn the single agent terminal through the
+      // same createTerminal path (which routes to the remote provider).
+      let remoteAgentLaunchResult: CreatedWorktreeResult['agentLaunchResult']
+      let remoteStartupTerminal: CreatedWorktreeResult['startupTerminal']
+      if (agentLaunchFinish) {
+        try {
+          const outcome = await agentLaunchFinish.finish(
+            result.worktree.id,
+            { repoPath: repo.path, worktreePath: result.worktree.path },
+            // Known gap (G4 enhancement follow-up): remote setup runs as its own
+            // tab inside createManagedRemoteWorktree, so this spawn cannot wrap the
+            // wait-for-agent marker (#6298) the local-git/desktop-IPC paths apply.
+            (plan, receipt) =>
+              this.spawnWorktreeAgentLaunchTerminal(
+                result.worktree.id,
+                plan,
+                receipt,
+                args.agentLaunchTelemetry
+              )
+          )
+          remoteAgentLaunchResult = this.toWorktreeAgentLaunchResult(outcome)
+          if (outcome.status === 'launched') {
+            // Why: agent callers read agentTerminalHandle off the create result
+            // on every path; without this the SSH path drops the handle.
+            remoteStartupTerminal = {
+              spawned: true,
+              handle: outcome.terminalId,
+              surface: 'background'
+            }
+          }
+        } catch (err) {
+          agentLaunchFinish.release()
+          throw err
+        }
+      }
       const recordedLineage = this.recordCreatedWorktreeLineage(result.worktree, lineageResolution)
       this.emitWorktreeLifecycle({
         kind: 'created',
@@ -24493,7 +25496,9 @@ export class OrcaRuntimeService {
               workspaceLineage: recordedLineage.workspaceLineage,
               warnings: recordedLineage.warnings
             }
-          : {})
+          : {}),
+        ...(remoteStartupTerminal ? { startupTerminal: remoteStartupTerminal } : {}),
+        ...(remoteAgentLaunchResult ? { agentLaunchResult: remoteAgentLaunchResult } : {})
       }
     }
     const settings = createSettings
@@ -25053,7 +26058,7 @@ export class OrcaRuntimeService {
       }
     }
 
-    let setup: CreateWorktreeResult['setup']
+    let setup: CreatedWorktreeResult['setup']
     let warning: string | undefined = includeCopyWarning
     // Why: CLI-created worktrees do not have a renderer preview to mismatch
     // against. Trust is granted by the direct CLI invocation (`--run-hooks`),
@@ -25065,7 +26070,7 @@ export class OrcaRuntimeService {
     // defers to the repo's orca.yaml setupRunPolicy. runHooks === true maps
     // to 'run' for backwards compatibility with the desktop create flow.
     const effectiveDecision = args.runHooks ? 'run' : (args.setupDecision ?? 'inherit')
-    let defaultTabs: CreateWorktreeResult['defaultTabs']
+    let defaultTabs: CreatedWorktreeResult['defaultTabs']
     try {
       defaultTabs = getDefaultTabsLaunch(yamlHooks, repo, effectiveDecision)
     } catch (error) {
@@ -25136,6 +26141,7 @@ export class OrcaRuntimeService {
     this.notifyWorktreesChanged(repo.id)
     const shouldActivate = args.activate === true || args.runHooks === true
     let didSpawnStartup = false
+    let agentLaunchResult: CreatedWorktreeResult['agentLaunchResult']
     // Why: tracks whether runtime itself launched the setup script (via
     // provisionManagedWorktreeTerminals). When true, renderer activation and the
     // RPC return value must omit setup so the client does not spawn it a second
@@ -25209,6 +26215,65 @@ export class OrcaRuntimeService {
           ? `${warning} Also failed to create the startup terminal for ${worktreePath}: ${message}`
           : `Failed to create the startup terminal for ${worktreePath}: ${message}`
         console.warn(`[worktree-create] ${warning}`)
+      }
+    }
+    if (agentLaunchFinish && this.ptyController?.spawn) {
+      // Stage 2 for a local git worktree: the workspace now exists, so convert
+      // the reservation and spawn the single agent terminal. It becomes the
+      // primary/startup terminal so setup + default tabs provision around it.
+      try {
+        const outcome = await agentLaunchFinish.finish(
+          worktree.id,
+          { repoPath: repo.path, worktreePath },
+          async (plan, receipt) => {
+            // Wait-for-agent setup (#6298): the agent terminal waits on the
+            // setup marker, then runs the resolved launch command. The wrap runs
+            // here — AFTER admission — so the sequenced env (which carries the
+            // real launch command) never enters the admitted snapshot or a
+            // persisted failure.
+            const spawnCommand = wrapAgentPlanWithSetupSequence(plan, setup)
+            const terminal = await this.createTerminal(`id:${worktree.id}`, {
+              command: spawnCommand.command,
+              ...(spawnCommand.env ? { env: spawnCommand.env } : {}),
+              launchConfig: plan.launchConfig,
+              launchAgent: receipt.baseAgent,
+              launchToken: receipt.launchToken,
+              ...(plan.startupCommandDelivery
+                ? { startupCommandDelivery: plan.startupCommandDelivery }
+                : {})
+            })
+            if (spawnCommand.wrappedSetupCommand) {
+              wrappedSetupCommandStr = spawnCommand.wrappedSetupCommand
+            }
+            startupTerminalHandle = terminal.handle
+            startupTerminalTabId = terminal.tabId ?? null
+            startupTerminalPaneKey = terminal.paneKey ?? null
+            startupTerminalPtyId = terminal.ptyId ?? null
+            // Record terminal->receipt attribution so a settled-launched replay
+            // (createWorktree/retry with a replayed clientMutationId after a
+            // restart) can reissue the receipt from the terminal — the settled
+            // ledger holds no token by design. Local-git creations reach that
+            // path too, so this must match the other two spawn sites.
+            getHostAgentLaunchOperationStore().recordRegisteredReceipt(terminal.handle, receipt)
+            // Stage the private resume attribution for this worktree-create agent.
+            registerHostSessionLaunch({
+              boundary: getHostAgentLaunchBoundary(),
+              store: getHostAgentSessionRecordStore(),
+              launchToken: receipt.launchToken,
+              worktreeId: worktree.id,
+              receipt,
+              ...(terminal.paneKey ? { paneKey: terminal.paneKey } : {}),
+              terminalId: terminal.handle
+            })
+            this.deliverWorktreeAgentLaunchPrompt(terminal.handle, plan, receipt)
+            return { terminalId: terminal.handle }
+          }
+        )
+        agentLaunchResult = this.toWorktreeAgentLaunchResult(outcome)
+        didSpawnStartup = outcome.status === 'launched'
+      } catch (err) {
+        agentLaunchFinish.release()
+        throw err
       }
     }
     if (shouldActivate) {
@@ -25295,7 +26360,9 @@ export class OrcaRuntimeService {
           didSpawnSetup = true
         }
       }
-    } else if (this.ptyController?.spawn) {
+    } else if (this.ptyController?.spawn && !agentLaunchFinish) {
+      // A failed agent launch keeps the workspace with its durable failure card
+      // and never falls back to a substitute blank terminal (I9).
       try {
         await this.createTerminal(`id:${worktree.id}`, { surfaceOwner: false })
       } catch (err) {
@@ -25355,6 +26422,7 @@ export class OrcaRuntimeService {
           }
         : {}),
       ...(defaultTabs ? { defaultTabs } : {}),
+      ...(agentLaunchResult ? { agentLaunchResult } : {}),
       ...(warning ? { warning } : {}),
       ...(addResult.localBaseRefRefresh
         ? { localBaseRefRefresh: addResult.localBaseRefRefresh }
@@ -25416,8 +26484,11 @@ export class OrcaRuntimeService {
       startup?: WorktreeStartupLaunch
       startupFollowup?: WorktreeStartupFollowup
       startupDraftPaste?: WorktreeStartupDraftPaste
+      // The caller runs a two-stage agent launch after this returns, so suppress
+      // the no-startup blank-terminal fallback (the agent terminal is the one).
+      agentLaunchPending?: boolean
     }
-  ): Promise<CreateWorktreeResult> {
+  ): Promise<CreatedWorktreeResult> {
     if (!this.store) {
       throw new Error('runtime_unavailable')
     }
@@ -25643,7 +26714,7 @@ export class OrcaRuntimeService {
           didSpawnSetup = true
         }
       }
-    } else if (!shouldActivate && this.ptyController?.spawn) {
+    } else if (!shouldActivate && this.ptyController?.spawn && !args.agentLaunchPending) {
       try {
         await this.createTerminal(`path:${result.worktree.path}`, { surfaceOwner: false })
       } catch (err) {
@@ -26382,7 +27453,12 @@ export class OrcaRuntimeService {
     targetBranch?: string
     isCrossRepository?: boolean
   }): Promise<
-    { baseBranch: string; compareBaseRef?: string; pushTarget?: GitPushTarget } | { error: string }
+    | {
+        baseBranch: string
+        compareBaseRef?: string
+        pushTarget?: GitPushTarget
+      }
+    | { error: string }
   > {
     if (!this.store) {
       throw new Error('runtime_unavailable')
@@ -27563,12 +28639,8 @@ export class OrcaRuntimeService {
     const pty = this.getLivePtyForHandle(handle)
     if (pty) {
       pty.pty.title = title
-      // Why: a manual rename must outrank later agent OSC title updates (which
-      // win by timestamp), so stamp it as the freshest title.
       pty.pty.titleUpdatedAt = Date.now()
       this.touchMobileSessionSnapshotsForPty(pty.pty.ptyId)
-      // Why: without a renderer the rename only lived on the live pty and was
-      // lost on restart. Persist customTitle so a headless rebuild keeps it.
       if (!this.notifier?.renameTerminal && pty.pty.tabId) {
         this.persistHeadlessTerminalTitle(pty.pty.worktreeId, pty.pty.tabId, title)
       }
@@ -27586,10 +28658,2174 @@ export class OrcaRuntimeService {
     return { handle, tabId: leaf.tabId, title }
   }
 
+  /** The WSL distro a divergent-platform (→ linux) local surface executes in: a
+   *  WSL UNC path names it directly, otherwise the repo's project runtime does.
+   *  Null when no distro can be named — the surface then stays an honest local
+   *  host rather than claiming a WSL identity it cannot prove. */
+  private resolveWslDistroForLocalSurface(
+    platform: NodeJS.Platform,
+    paths: readonly (string | null | undefined)[],
+    repo: Repo | null
+  ): string | null {
+    // A UNC path names its distro outright, so it classifies even when the surface's
+    // platform matches this host's (a Windows-host repo under \\wsl$).
+    for (const path of paths) {
+      const distro = path ? parseWslUncPath(path)?.distro : undefined
+      if (distro) {
+        return distro
+      }
+    }
+    if (platform === process.platform || !repo || repo.connectionId) {
+      return null
+    }
+    const resolution = resolveLocalProjectRuntimeForRepo(this.requireStore(), repo)
+    if (resolution?.status === 'resolved') {
+      return resolution.runtime.kind === 'wsl' ? resolution.runtime.distro : null
+    }
+    return resolution?.status === 'repair-required'
+      ? resolution.repair.preferredRuntime.distro
+      : null
+  }
+
+  /** Execution-host descriptor for a terminal workspace: SSH keeps its
+   *  connection id; a local workspace whose shell runs a divergent platform
+   *  (WSL → linux) is still a local host but its detection/home stay honest
+   *  unknowns (see resolve* below) rather than probing the wrong environment. */
+  private buildTerminalAgentLaunchDescriptor(
+    workspace: TerminalWorkspaceLaunchScope
+  ): AgentLaunchHostDescriptor {
+    const platform = this.getAgentLaunchPlatformForWorkspace(workspace)
+    const isRemote = workspace.repo ? repoIsRemote(workspace.repo) : repoIsRemote(workspace)
+    const shell = resolveLocalWindowsAgentStartupShell({
+      platform,
+      isRemote,
+      terminalWindowsShell: this.store?.getSettings().terminalWindowsShell
+    })
+    if (workspace.connectionId) {
+      return {
+        kind: 'ssh',
+        connectionId: workspace.connectionId,
+        platform,
+        ...(shell ? { shell } : {})
+      }
+    }
+    const wslDistro = this.resolveWslDistroForLocalSurface(
+      platform,
+      [workspace.path, workspace.repo?.path],
+      workspace.repo
+    )
+    if (wslDistro) {
+      return { kind: 'wsl', distro: wslDistro }
+    }
+    return { kind: 'local', platform, ...(shell ? { shell } : {}) }
+  }
+
+  /** Real stock detection only where this host can honestly observe it: SSH via
+   *  the relay, and a same-platform local host on this machine's PATH. A local
+   *  host running a divergent shell (WSL) returns null (unknown) so the resolver
+   *  skips its gate instead of failing on a PATH that isn't the target's. */
+  private async detectStockBaseAgentsForDescriptor(
+    descriptor: AgentLaunchHostDescriptor,
+    baseAgents?: readonly BuiltInTuiAgent[]
+  ): Promise<readonly string[] | null> {
+    try {
+      if (descriptor.kind === 'ssh') {
+        // Why the ...IfReachable variant: a downed/reconnecting relay must stay an
+        // honest unknown here. The plain probe reports `[]` for an unreachable host,
+        // which resolve-agent-launch's stock-name gate would read as "base agent
+        // absent" and abort the launch (and worktree create) during a relay blip.
+        return await detectRemoteAgentsIfReachable({
+          connectionId: descriptor.connectionId,
+          ...(baseAgents ? { baseAgents } : {})
+        })
+      }
+      if (descriptor.kind === 'local' && descriptor.platform === process.platform) {
+        return await detectInstalledAgentsWithShellPathHydration()
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  /** Native-Windows SSH quoting follows the relay's OpenSSH DefaultShell, not
+   * this client's terminal setting. Cache only for the live mux generation. */
+  private async resolveAgentLaunchStartupShellForDescriptor(
+    descriptor: AgentLaunchHostDescriptor
+  ): Promise<AgentStartupShell | undefined> {
+    if (descriptor.kind !== 'ssh' || descriptor.platform !== 'win32') {
+      return undefined
+    }
+    const mux = getActiveMultiplexer(descriptor.connectionId)
+    if (!mux || mux.isDisposed()) {
+      return undefined
+    }
+    const existing = this.sshAgentStartupShellByConnection.get(mux)
+    if (existing) {
+      return await existing
+    }
+    const probe = mux
+      .request('pty.getDefaultShell')
+      .then((shell) =>
+        typeof shell === 'string' ? resolveWindowsShellStartupFamily(shell) : undefined
+      )
+    this.sshAgentStartupShellByConnection.set(mux, probe)
+    try {
+      return await probe
+    } catch {
+      if (this.sshAgentStartupShellByConnection.get(mux) === probe) {
+        this.sshAgentStartupShellByConnection.delete(mux)
+      }
+      return undefined
+    }
+  }
+
+  /** Target home for `~` expansion: this machine's home for a same-platform local
+   *  host, null (honest unknown) otherwise — the resolver then fails typed only
+   *  when a `~`-prefixed value actually needs it. */
+  private async resolveTargetHomeForDescriptor(
+    descriptor: AgentLaunchHostDescriptor
+  ): Promise<string | null> {
+    return descriptor.kind === 'local' && descriptor.platform === process.platform
+      ? homedir()
+      : null
+  }
+
+  /** Execution-host descriptor for a worktree-create launch, derived from the
+   *  repo alone (the worktree does not exist yet at pre-create). SSH keeps its
+   *  connection id; every other repo is a local host. */
+  private buildRepoAgentLaunchDescriptor(repo: Repo): AgentLaunchHostDescriptor {
+    const platform = this.getAgentLaunchPlatformForRepo(repo)
+    const isRemote = repoIsRemote(repo)
+    const shell = resolveLocalWindowsAgentStartupShell({
+      platform,
+      isRemote,
+      terminalWindowsShell: this.store?.getSettings().terminalWindowsShell
+    })
+    if (repo.connectionId) {
+      return { kind: 'ssh', connectionId: repo.connectionId, platform, ...(shell ? { shell } : {}) }
+    }
+    const wslDistro = this.resolveWslDistroForLocalSurface(platform, [repo.path], repo)
+    if (wslDistro) {
+      return { kind: 'wsl', distro: wslDistro }
+    }
+    return { kind: 'local', platform, ...(shell ? { shell } : {}) }
+  }
+
+  private buildWorktreeAgentLaunchDeps(repo: Repo): WorktreeAgentLaunchDeps {
+    return {
+      boundary: getHostAgentLaunchBoundary(),
+      getSettings: () => this.requireStore().getSettings(),
+      getCatalogRevision: () => this.requireStore().getSettings().agentCatalogRevision ?? 1,
+      detectStockBaseAgents: (descriptor, baseAgents) =>
+        this.detectStockBaseAgentsForDescriptor(descriptor, baseAgents),
+      resolveTargetHomePath: (descriptor) => this.resolveTargetHomeForDescriptor(descriptor),
+      resolveStartupShell: (descriptor) =>
+        this.resolveAgentLaunchStartupShellForDescriptor(descriptor),
+      // Best-effort workspace trust runs as the boundary's pre-admission
+      // preflight against the authoritative worktree path the resolver used.
+      markWorkspaceTrusted: async (launch) => {
+        const worktreePath = launch.variables.values.worktreePath
+        if (!worktreePath) {
+          return
+        }
+        if (repo.connectionId) {
+          await this.markRemoteWorkspaceTrustedForAgent(
+            launch.baseAgent,
+            repo.connectionId,
+            worktreePath
+          )
+        } else {
+          this.markLocalWorkspaceTrustedForAgent(launch.baseAgent, worktreePath)
+        }
+      }
+    }
+  }
+
+  /** Stage 1 of a two-stage worktree launch: pin the requested identity + config
+   *  digest and reserve capacity BEFORE any git mutation. A pre-git failure
+   *  (capacity or a deterministic identity/enabled/template error) aborts
+   *  creation. On success it returns a `finish` the branch calls once the
+   *  worktree exists, and a `release` the branch calls if git creation throws so
+   *  a held reservation never burns capacity forever. */
+  private async prepareWorktreeCreateAgentLaunch(
+    repo: Repo,
+    request: AgentLaunchSpawnRequest,
+    clientKind: AuthenticatedClientKind,
+    intent: LaunchIntent,
+    deviceId?: string
+  ): Promise<WorktreeCreateAgentLaunchPrepared> {
+    request = sanitizeClientAgentLaunchSourceRecord(request)
+    const boundary = getHostAgentLaunchBoundary()
+    const deps = this.buildWorktreeAgentLaunchDeps(repo)
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    const context: WorktreeAgentLaunchContext = {
+      request,
+      // The caller supplies the intent (never the client): the CLI resolves in
+      // the fail-fast `cli` column, desktop/paired stay interactive.
+      intent,
+      descriptor: this.buildRepoAgentLaunchDescriptor(repo),
+      // Unused by prepare; execute rebuilds the context with the real worktree id.
+      scope: 'pending',
+      principal
+    }
+    // Provisional paths are non-null so required-variable NAMES validate pre-git;
+    // the authoritative values re-resolve post-create and the config-only digest
+    // excludes path variables, so the pin survives the path change.
+    const prepared = await prepareWorktreeAgentLaunch(deps, context, {
+      repoPath: repo.path,
+      worktreePath: repo.path
+    })
+    if (!prepared.ok) {
+      return 'failure' in prepared
+        ? { ok: false, failure: prepared.failure }
+        : { ok: false, requestError: prepared.requestError }
+    }
+    const operationId = mintAgentLaunchOperationId()
+    const reservationId = prepared.reservationId
+    return {
+      ok: true,
+      release: () => boundary.releaseReservedAgentLaunch(reservationId),
+      finish: (worktreeId, authoritativePaths, spawn) => {
+        const store = this.requireStore()
+        const operationStore = getHostAgentLaunchOperationStore()
+        const scopedContext: WorktreeAgentLaunchContext = { ...context, scope: worktreeId }
+        return runWorktreeAgentLaunchTransaction(
+          {
+            boundary,
+            operationStore,
+            persistPending: (pending) => {
+              store.setWorktreeMeta(worktreeId, { pendingAgentLaunch: pending })
+              this.notifyWorktreesChanged(repo.id)
+            },
+            spawn,
+            clearPublicPending: () => {
+              store.setWorktreeMeta(worktreeId, { pendingAgentLaunch: undefined })
+              this.notifyWorktreesChanged(repo.id)
+            },
+            persistFailure: (failure) => {
+              store.setWorktreeMeta(worktreeId, {
+                agentLaunchFailure: failure,
+                pendingAgentLaunch: undefined
+              })
+              this.notifyWorktreesChanged(repo.id)
+            },
+            mintFailureId: () => randomUUID()
+          },
+          {
+            operationId,
+            idempotencyKey: agentLaunchIdempotencyKey({
+              principal,
+              scope: worktreeId,
+              clientMutationId: operationId
+            }),
+            scope: worktreeId,
+            payloadDigest: canonicalPayloadDigest(request),
+            clientMutationId: null,
+            requestedAgent: prepared.requestedAgent,
+            intent: intent.kind,
+            // The reservation's holder; persisted into the pending snapshot so a
+            // restart rebuilds capacity into this device's bucket, not the kind's.
+            principal,
+            execute: () =>
+              executeWorktreeAgentLaunch(deps, scopedContext, authoritativePaths, {
+                reservationId,
+                expectedStableInputDigest: prepared.stableInputDigest
+              })
+          }
+        )
+      }
+    }
+  }
+
+  /** Retry a settled agent-launch failure on an existing worktree (U4). Reuses
+   *  the create transaction; the orchestrator owns idempotency, the failure-id
+   *  guard, and server-side recovery-card gating. Authorization is authenticated
+   *  worktree access — the same boundary as every other worktree mutation. */
+  async retryWorktreeAgentLaunch(
+    worktreeSelector: string,
+    args: {
+      expectedFailureId: string
+      clientMutationId: string
+      action: RetryAgentLaunchAction
+    },
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<WorktreeRetryAgentLaunchResult> {
+    const worktree = await this.resolveWorktreeSelector(worktreeSelector)
+    const store = this.requireStore()
+    const repo = store.getRepo(worktree.repoId)
+    if (!repo) {
+      throw new Error('repo_not_found')
+    }
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    return runWorktreeRetryAgentLaunch(
+      {
+        operationStore: getHostAgentLaunchOperationStore(),
+        idempotencyKeyFor: (clientMutationId) =>
+          agentLaunchIdempotencyKey({ principal, scope: worktree.id, clientMutationId }),
+        findInFlight: (key) => findWorktreeRetryInFlight(key),
+        registerInFlight: (key, digest, promise) =>
+          registerWorktreeRetryInFlight(key, digest, promise),
+        resolveSettled: (settled) => this.resolveSettledWorktreeRetry(worktree.id, settled),
+        loadDurableFailure: () => store.getWorktreeMeta(worktree.id)?.agentLaunchFailure ?? null,
+        resolveRecoveryGate: () =>
+          retryRecoveryGateForFailureCode(
+            store.getWorktreeMeta(worktree.id)?.agentLaunchFailure?.code
+          ),
+        runLaunch: (input) =>
+          this.runWorktreeRetryLaunch(
+            repo,
+            worktree.id,
+            worktree.path,
+            principal,
+            clientKind,
+            input
+          )
+      },
+      {
+        scope: worktree.id,
+        expectedFailureId: args.expectedFailureId,
+        clientMutationId: args.clientMutationId,
+        action: args.action
+      }
+    )
+  }
+
+  /** Explicitly forget a worktree launch stranded in launch_state_unknown (U4).
+   *  Never kills or spawns — the remote process may still run — it only releases
+   *  Orca's private pending attribution, the held reservation, and the public
+   *  pending/failure card. Authorization is authenticated worktree access;
+   *  expectedOperationId is an anti-race guard, never a capability secret. */
+  async forgetUnknownWorktreeAgentLaunch(
+    worktreeSelector: string,
+    args: { expectedOperationId: string; clientMutationId: string },
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<ForgetUnknownAgentLaunchResult> {
+    const worktree = await this.resolveWorktreeSelector(worktreeSelector)
+    const store = this.requireStore()
+    const repo = store.getRepo(worktree.repoId)
+    if (!repo) {
+      throw new Error('repo_not_found')
+    }
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    return runForgetUnknownAgentLaunch(
+      {
+        operationStore: getHostAgentLaunchOperationStore(),
+        idempotencyKeyFor: (clientMutationId) =>
+          agentLaunchIdempotencyKey({ principal, scope: worktree.id, clientMutationId }),
+        loadPendingSnapshot: () =>
+          getHostAgentLaunchOperationStore().findPendingByScope(worktree.id),
+        loadFailureCode: () => store.getWorktreeMeta(worktree.id)?.agentLaunchFailure?.code,
+        // The unknown launch's reservation is still HELD (never settled while
+        // unknown); settling it `failed` releases the capacity it was holding.
+        releaseReservation: (launchToken) =>
+          getHostAgentLaunchBoundary().settleAgentLaunch(launchToken, 'failed'),
+        clearPublicState: () => {
+          store.setWorktreeMeta(worktree.id, {
+            pendingAgentLaunch: undefined,
+            agentLaunchFailure: undefined
+          })
+          this.notifyWorktreesChanged(repo.id)
+        }
+      },
+      {
+        scope: worktree.id,
+        expectedOperationId: args.expectedOperationId,
+        clientMutationId: args.clientMutationId,
+        callerPrincipal: principal
+      }
+    )
+  }
+
+  /** Forget a generic background attempt stranded in launch_state_unknown (U6,
+   *  ledger #13). Same reconciler/warning as the worktree forget, scoped by the
+   *  attempt id: settles the attempt `forgotten`, drops the private attribution,
+   *  and frees EXACTLY ONE reservation — never kills or spawns (the remote process
+   *  may still run). Authorization is authenticated worktree access to the
+   *  attempt's worktree; expectedOperationId is an anti-race guard, not a secret. */
+  async forgetBackgroundAgentLaunch(
+    args: {
+      attemptId: string
+      expectedOperationId: string
+      clientMutationId: string
+    },
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<ForgetUnknownAgentLaunchResult> {
+    const bgStore = getHostBackgroundAgentLaunchStore()
+    const attempt = bgStore.get(args.attemptId)
+    if (!attempt) {
+      // A vanished attempt cannot be forgotten; report the same non-mutating
+      // rejection the operation-id guard would return for a missing pending.
+      return { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    return runForgetUnknownAgentLaunch(
+      {
+        operationStore: getHostAgentLaunchOperationStore(),
+        idempotencyKeyFor: (clientMutationId) =>
+          agentLaunchIdempotencyKey({ principal, scope: args.attemptId, clientMutationId }),
+        loadPendingSnapshot: () =>
+          getHostAgentLaunchOperationStore().findPendingByScope(args.attemptId),
+        loadFailureCode: () => bgStore.get(args.attemptId)?.failure?.code,
+        releaseReservation: (launchToken) =>
+          getHostAgentLaunchBoundary().settleAgentLaunch(launchToken, 'failed'),
+        clearPublicState: () => {
+          // The store's forget stamps forgottenAt + retains the unknown failure
+          // and frees the client-visible attempt; then notify its worktree.
+          bgStore.forget(args.attemptId)
+          const repoId = splitWorktreeId(attempt.worktreeId)?.repoId
+          if (repoId) {
+            this.notifyWorktreesChanged(repoId)
+          }
+        }
+      },
+      {
+        scope: args.attemptId,
+        expectedOperationId: args.expectedOperationId,
+        clientMutationId: args.clientMutationId,
+        callerPrincipal: principal
+      }
+    )
+  }
+
+  /** Retry a generic background attempt's settled failure (U6, ledger #13). Reuses
+   *  the shared retry orchestrator scoped by attempt id: idempotency, the
+   *  expectedFailureId guard, and server-side recovery-card gating
+   *  (retryRecoveryGateForFailureCode) all mirror the worktree retry, so a retry
+   *  while unknown/invalid is blocked WITHOUT mutation. A retryable failure re-runs
+   *  the launch in the attempt's worktree under a background intent. */
+  async retryBackgroundAgentLaunch(
+    args: {
+      attemptId: string
+      expectedFailureId: string
+      clientMutationId: string
+      action: RetryAgentLaunchAction
+    },
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<WorktreeRetryAgentLaunchResult> {
+    const bgStore = getHostBackgroundAgentLaunchStore()
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    return runWorktreeRetryAgentLaunch(
+      {
+        operationStore: getHostAgentLaunchOperationStore(),
+        idempotencyKeyFor: (clientMutationId) =>
+          agentLaunchIdempotencyKey({ principal, scope: args.attemptId, clientMutationId }),
+        findInFlight: (key) => findWorktreeRetryInFlight(key),
+        registerInFlight: (key, digest, promise) =>
+          registerWorktreeRetryInFlight(key, digest, promise),
+        resolveSettled: (settled) => this.resolveSettledBackgroundRetry(args.attemptId, settled),
+        loadDurableFailure: () => bgStore.get(args.attemptId)?.failure ?? null,
+        resolveRecoveryGate: () =>
+          retryRecoveryGateForFailureCode(bgStore.get(args.attemptId)?.failure?.code),
+        runLaunch: (input) => this.runBackgroundRetryLaunch(args.attemptId, principal, input)
+      },
+      {
+        scope: args.attemptId,
+        expectedFailureId: args.expectedFailureId,
+        clientMutationId: args.clientMutationId,
+        action: args.action
+      }
+    )
+  }
+
+  /** Reissue the result a settled background-retry ledger entry references: the
+   *  current durable attempt failure, the reissued launched receipt, or a benign
+   *  block for a forgotten/unattributable op. Parallels the worktree variant. */
+  private resolveSettledBackgroundRetry(
+    attemptId: string,
+    settled: SettledAgentLaunchOperation
+  ): WorktreeRetryAgentLaunchResult {
+    if (settled.status === 'failed') {
+      const failure = getHostBackgroundAgentLaunchStore().get(attemptId)?.failure
+      return failure && failure.failureId === settled.failureId
+        ? { status: 'failed', failure }
+        : { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    if (settled.status === 'launched' && settled.terminalId) {
+      const receipt = getHostAgentLaunchOperationStore().registeredReceipt(settled.terminalId)
+      return receipt
+        ? { status: 'launched', receipt }
+        : { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    return { status: 'blocked', failure: { code: 'launch_state_unknown' } }
+  }
+
+  /** Run the shared reserve -> execute -> spawn -> settle launch for a background
+   *  retry against the attempt's EXISTING worktree, under a background intent.
+   *  Reuses the worktree two-stage transaction with background persistence slices
+   *  so the relaunch is admission-capped, reconcilable, and settles the attempt.
+   *  This recovers an EXISTING attempt; it never originates one (ledger #13's
+   *  no-production-producer bound is about senders, not owner-driven recovery). */
+  private async runBackgroundRetryLaunch(
+    attemptId: string,
+    principal: AdmissionPrincipal,
+    input: {
+      request: AgentLaunchSpawnRequest
+      idempotencyKey: string
+      clientMutationId: string
+      payloadDigest: string
+      priorFailureId: string
+    }
+  ): Promise<WorktreeRetryAgentLaunchResult> {
+    const bgStore = getHostBackgroundAgentLaunchStore()
+    const attempt = bgStore.get(attemptId)
+    if (!attempt) {
+      return { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    const store = this.requireStore()
+    let worktree: ResolvedWorktree
+    try {
+      worktree = await this.resolveWorktreeSelector(`id:${attempt.worktreeId}`)
+    } catch {
+      // The attempt's worktree was removed out from under the failure card.
+      return { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    const repo = store.getRepo(worktree.repoId)
+    if (!repo) {
+      return { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    const deps = this.buildWorktreeAgentLaunchDeps(repo)
+    const context: WorktreeAgentLaunchContext = {
+      request: input.request,
+      intent: { kind: 'background', attemptId, worktreeId: attempt.worktreeId },
+      descriptor: this.buildRepoAgentLaunchDescriptor(repo),
+      scope: attemptId,
+      principal
+    }
+    const authoritativePaths = { repoPath: repo.path, worktreePath: worktree.path }
+    const prepared = await prepareWorktreeAgentLaunch(deps, context, authoritativePaths)
+    if (!prepared.ok) {
+      return 'failure' in prepared
+        ? { status: 'blocked', failure: prepared.failure }
+        : { status: 'rejected', requestError: prepared.requestError }
+    }
+    const notifyWorktree = (): void => this.notifyWorktreesChanged(repo.id)
+    const outcome = await runWorktreeAgentLaunchTransaction(
+      {
+        boundary: getHostAgentLaunchBoundary(),
+        operationStore: getHostAgentLaunchOperationStore(),
+        // The attempt already exists; the durable op-store pending (beginPending)
+        // is what the reconciler joins. No worktree-meta pending write for a
+        // background attempt — its own store is the public record.
+        persistPending: () => {},
+        spawn: (plan, receipt) =>
+          this.spawnWorktreeAgentLaunchTerminal(attempt.worktreeId, plan, receipt),
+        clearPublicPending: () => {},
+        persistFailure: (failure) => {
+          bgStore.settleFailed(attemptId, failure)
+          notifyWorktree()
+        },
+        mintFailureId: () => randomUUID()
+      },
+      {
+        operationId: mintAgentLaunchOperationId(),
+        idempotencyKey: input.idempotencyKey,
+        scope: attemptId,
+        payloadDigest: input.payloadDigest,
+        clientMutationId: input.clientMutationId,
+        requestedAgent: prepared.requestedAgent,
+        intent: 'background',
+        principal,
+        priorFailureId: input.priorFailureId,
+        execute: () =>
+          executeWorktreeAgentLaunch(deps, context, authoritativePaths, {
+            reservationId: prepared.reservationId,
+            expectedStableInputDigest: prepared.stableInputDigest
+          })
+      }
+    )
+    if (outcome.status === 'launched') {
+      bgStore.settleLaunched(attemptId)
+      notifyWorktree()
+      return { status: 'launched', receipt: outcome.receipt }
+    }
+    return outcome.status === 'failed'
+      ? { status: 'failed', failure: outcome.failure }
+      : { status: 'rejected', requestError: outcome.requestError }
+  }
+
+  /** Redacted pending-launch rows for the capacity-recovery sheet, access-filtered
+   *  to the caller's own admission principal (clientKind scopes the principal;
+   *  never derived from client JSON). Secret-free: the boundary hands back only
+   *  non-secret snapshot fields, and the launch token stays host-side — used here
+   *  solely for the liveness scan and never projected into the client DTO. */
+  pendingAgentLaunchSummary(
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): PendingAgentLaunchSummary {
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    const rows = getHostAgentLaunchBoundary().capacitySummaryFor(principal)
+    const store = this.requireStore()
+    const liveTokens = this.collectLiveLaunchTokens()
+    return buildPendingAgentLaunchSummary(rows, {
+      // A local terminal dies with main, so no token match is authoritative
+      // 'absent'; a remote host may merely be unreachable, so never claim a false
+      // 'absent' — report 'unknown' until provider reconciliation lists the host.
+      resolveLiveness: (row) =>
+        liveTokens.has(row.launchToken)
+          ? 'live'
+          : row.executionHostId === 'local'
+            ? 'absent'
+            : 'unknown',
+      // Only interactive/cli launches are admitted today, both scoped to a
+      // worktree; other owner kinds deep-link when their producers (U5/U6/U9)
+      // land. A folder-workspace scope names no worktree and gets no deep link.
+      resolveDeepLink: (row) =>
+        store.getWorktreeMeta(row.scope) ? { kind: 'worktree', worktreeId: row.scope } : undefined,
+      sshLabelFor: (targetId) => store.getSshTarget(targetId)?.label
+    })
+  }
+
+  /** Launch tokens owned by a live local PTY. A token here means the launch's
+   *  terminal is present, so it is NOT stranded and must never be bulk-forgotten. */
+  private collectLiveLaunchTokens(): Set<string> {
+    const liveTokens = new Set<string>()
+    for (const pty of this.ptysById.values()) {
+      if (pty.launchToken) {
+        liveTokens.add(pty.launchToken)
+      }
+    }
+    return liveTokens
+  }
+
+  /** The anchor launch's execution host, but ONLY when it is a disconnected REMOTE
+   *  provider. Bulk forget spans a single disconnected remote host (plan :498 never
+   *  clears a local-host reservation), so a local or unknown anchor has no siblings. */
+  private resolveBulkForgetAnchorHost(
+    clientKind: AuthenticatedClientKind,
+    anchorScope: string,
+    deviceId?: string
+  ): AgentLaunchExecutionHostId | null {
+    const principal = agentLaunchAdmissionPrincipal(clientKind, deviceId)
+    const anchorRow = getHostAgentLaunchBoundary()
+      .capacitySummaryFor(principal)
+      .find((row) => row.scope === anchorScope)
+    if (!anchorRow || anchorRow.executionHostId === 'local') {
+      return null
+    }
+    return anchorRow.executionHostId
+  }
+
+  /** Same-principal worktree launches stranded in launch_state_unknown on ONE
+   *  disconnected remote host — the eligible siblings for bulk forget (§U9 ledger
+   *  #15). Every guard is applied here, not by the caller: same principal (the
+   *  boundary's own filter), same remote host, a worktree/direct-interactive intent
+   *  (automation/orchestration/background are structurally excluded), no live
+   *  terminal, and a durable launch_state_unknown failure. Returns the sibling
+   *  worktree scopes, excluding the anchor. */
+  private enumerateBulkForgetWorktreeSiblings(
+    clientKind: AuthenticatedClientKind,
+    opts: {
+      executionHostId: AgentLaunchExecutionHostId
+      excludeScope: string
+      deviceId?: string
+    }
+  ): string[] {
+    const principal = agentLaunchAdmissionPrincipal(clientKind, opts.deviceId)
+    const store = this.requireStore()
+    const liveTokens = this.collectLiveLaunchTokens()
+    return getHostAgentLaunchBoundary()
+      .capacitySummaryFor(principal)
+      .filter(
+        (row) =>
+          row.scope !== opts.excludeScope &&
+          row.executionHostId === opts.executionHostId &&
+          !BULK_FORGET_EXCLUDED_INTENTS.has(row.intent) &&
+          !liveTokens.has(row.launchToken) &&
+          store.getWorktreeMeta(row.scope)?.agentLaunchFailure?.code === 'launch_state_unknown'
+      )
+      .map((row) => row.scope)
+  }
+
+  /** Count of same-principal stranded siblings on the anchor's disconnected host —
+   *  the ":498 Also forget N other stranded launches on {host}" preflight. Lazy: the
+   *  renderer calls it only when the confirm dialog opens, keeping the sibling join
+   *  off the hot pending-summary path. */
+  async unknownWorktreeAgentLaunchSiblingCount(
+    anchorSelector: string,
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<number> {
+    const anchor = await this.resolveWorktreeSelector(anchorSelector)
+    const executionHostId = this.resolveBulkForgetAnchorHost(clientKind, anchor.id, deviceId)
+    if (!executionHostId) {
+      return 0
+    }
+    return this.enumerateBulkForgetWorktreeSiblings(clientKind, {
+      executionHostId,
+      excludeScope: anchor.id,
+      ...(deviceId ? { deviceId } : {})
+    }).length
+  }
+
+  /** Forget every eligible same-principal sibling on the anchor's disconnected host.
+   *  Each sibling settles through the SAME single-forget reconciler — which re-guards
+   *  its own operation id and launch_state_unknown gate, so a sibling that changed
+   *  under us self-rejects and is simply not counted. Frees only each launch's own
+   *  reservation; never kills or spawns (the remote processes may still run). */
+  async forgetUnknownWorktreeAgentLaunchSiblings(
+    anchorSelector: string,
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<{ forgottenCount: number }> {
+    const anchor = await this.resolveWorktreeSelector(anchorSelector)
+    const executionHostId = this.resolveBulkForgetAnchorHost(clientKind, anchor.id, deviceId)
+    if (!executionHostId) {
+      return { forgottenCount: 0 }
+    }
+    const siblingScopes = this.enumerateBulkForgetWorktreeSiblings(clientKind, {
+      executionHostId,
+      excludeScope: anchor.id,
+      ...(deviceId ? { deviceId } : {})
+    })
+    let forgottenCount = 0
+    for (const scope of siblingScopes) {
+      const pending = getHostAgentLaunchOperationStore().findPendingByScope(scope)
+      if (!pending) {
+        continue
+      }
+      const result = await this.forgetUnknownWorktreeAgentLaunch(
+        `id:${scope}`,
+        { expectedOperationId: pending.operationId, clientMutationId: randomUUID() },
+        clientKind,
+        deviceId
+      )
+      if (result.status === 'forgotten') {
+        forgottenCount += 1
+      }
+    }
+    return { forgottenCount }
+  }
+
+  /** The revoked remote principal that owns this stranded worktree row, or null.
+   *  A `remote:{kind}` principal qualifies only when it is EXPLICITLY REVOKED —
+   *  no paired device of that scope remains in the pairing store (revocation is
+   *  removal; checked against the store, NOT connection liveness, so a merely
+   *  disconnected-but-still-paired device does NOT qualify) — and it currently
+   *  owns the row on a disconnected REMOTE provider. A scope has one owner, so at
+   *  most one kind matches; a still-paired kind is skipped, and a local-host row is
+   *  never returned (plan :498 never clears a local reservation). */
+  private resolveRevokedRemoteRowOwner(scope: string): DeviceScope | null {
+    let pairedScopes: Set<DeviceScope>
+    try {
+      const readPairedScopes = this.getPairedDeviceScopesFn
+      if (!readPairedScopes) {
+        return null
+      }
+      pairedScopes = new Set(readPairedScopes())
+    } catch {
+      return null
+    }
+    const boundary = getHostAgentLaunchBoundary()
+    for (const kind of REVOCABLE_REMOTE_CLIENT_KINDS) {
+      if (pairedScopes.has(kind)) {
+        continue
+      }
+      const owns = boundary
+        .capacitySummaryFor({ kind: 'remote', id: kind })
+        .some((row) => row.scope === scope && row.executionHostId !== 'local')
+      if (owns) {
+        return kind
+      }
+    }
+    return null
+  }
+
+  /** LOCAL-DESKTOP-ONLY override: forget a worktree launch stranded in
+   *  launch_state_unknown whose owning remote principal has been explicitly REVOKED
+   *  and whose provider is disconnected (plan :498). When a paired device is
+   *  unpaired, its stranded rows are orphaned — no owner-facing surface remains to
+   *  forget them — so the authenticated local desktop host owner may clear them one
+   *  at a time. The added gate (revoked owner + remote-owned row) is what keeps this
+   *  from ever touching an active paired device's, the local host's, automation's,
+   *  or orchestration's reservation. Worktree mutation access is the same bar as the
+   *  owner-facing forget: the worktree resolves and its repo is present. Never bulk,
+   *  and NEVER exposed as a runtime RPC — no remote caller gets this override; the
+   *  paired-web preload rejects it. Same reconciler + :498 warning as the plain
+   *  forget; never kills or spawns (the remote process may still run). */
+  async forgetRevokedRemoteWorktreeAgentLaunch(
+    worktreeSelector: string,
+    args: { expectedOperationId: string; clientMutationId: string }
+  ): Promise<ForgetUnknownAgentLaunchResult> {
+    const worktree = await this.resolveWorktreeSelector(worktreeSelector)
+    const store = this.requireStore()
+    const repo = store.getRepo(worktree.repoId)
+    if (!repo) {
+      throw new Error('repo_not_found')
+    }
+    const revokedOwner = this.resolveRevokedRemoteRowOwner(worktree.id)
+    if (!revokedOwner) {
+      // No revoked remote principal owns this row (still-paired, local-owned, or
+      // absent) — the same non-mutating rejection the op-id guard would return.
+      return { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    const principal: AdmissionPrincipal = { kind: 'remote', id: revokedOwner }
+    return runForgetUnknownAgentLaunch(
+      {
+        operationStore: getHostAgentLaunchOperationStore(),
+        idempotencyKeyFor: (clientMutationId) =>
+          agentLaunchIdempotencyKey({ principal, scope: worktree.id, clientMutationId }),
+        loadPendingSnapshot: () =>
+          getHostAgentLaunchOperationStore().findPendingByScope(worktree.id),
+        loadFailureCode: () => store.getWorktreeMeta(worktree.id)?.agentLaunchFailure?.code,
+        releaseReservation: (launchToken) =>
+          getHostAgentLaunchBoundary().settleAgentLaunch(launchToken, 'failed'),
+        clearPublicState: () => {
+          store.setWorktreeMeta(worktree.id, {
+            pendingAgentLaunch: undefined,
+            agentLaunchFailure: undefined
+          })
+          this.notifyWorktreesChanged(repo.id)
+        }
+      },
+      {
+        scope: worktree.id,
+        expectedOperationId: args.expectedOperationId,
+        clientMutationId: args.clientMutationId
+      }
+    )
+  }
+
+  /** The worktree launch-card writer for reconciliation. settleLaunched clears the
+   *  public pending; settleFailed records the durable failure and clears pending;
+   *  markUnknown records the failure but KEEPS pending (coexistence rule). */
+  private worktreeReconcilePersistence(worktreeId: string): ReconcileScopePersistence {
+    const store = this.requireStore()
+    const repoId = splitWorktreeId(worktreeId)?.repoId
+    const notify = (): void => {
+      if (repoId) {
+        this.notifyWorktreesChanged(repoId)
+      }
+    }
+    return {
+      settleLaunched: () => {
+        store.setWorktreeMeta(worktreeId, {
+          agentLaunchFailure: undefined,
+          pendingAgentLaunch: undefined
+        })
+        notify()
+      },
+      settleFailed: (failure) => {
+        store.setWorktreeMeta(worktreeId, {
+          agentLaunchFailure: failure,
+          pendingAgentLaunch: undefined
+        })
+        notify()
+      },
+      markUnknown: (failure) => {
+        // Contract: keep an existing launch_state_unknown failureId stable
+        // across idempotent re-runs so the client's expectedFailureId guard
+        // does not churn (ReconcileScopePersistence).
+        const existing = store.getWorktreeMeta(worktreeId)?.agentLaunchFailure
+        store.setWorktreeMeta(worktreeId, {
+          agentLaunchFailure:
+            existing?.code === 'launch_state_unknown'
+              ? { ...failure, failureId: existing.failureId }
+              : failure
+        })
+        notify()
+      }
+    }
+  }
+
+  /** The background-attempt store's reconcile slice, wrapped to re-notify the
+   *  attempt's worktree so a settled/unknown background launch surfaces in the
+   *  client's Worktree.backgroundAgentLaunches projection. */
+  private backgroundReconcilePersistence(attemptId: string): ReconcileScopePersistence {
+    const bgStore = getHostBackgroundAgentLaunchStore()
+    const slice = bgStore.persistenceForAttempt(attemptId)
+    const notify = (): void => {
+      const worktreeId = bgStore.get(attemptId)?.worktreeId
+      const repoId = worktreeId ? splitWorktreeId(worktreeId)?.repoId : undefined
+      if (repoId) {
+        this.notifyWorktreesChanged(repoId)
+      }
+    }
+    return {
+      settleLaunched: () => {
+        slice.settleLaunched()
+        notify()
+      },
+      settleFailed: (failure) => {
+        slice.settleFailed(failure)
+        notify()
+      },
+      markUnknown: (failure) => {
+        slice.markUnknown(failure)
+        notify()
+      }
+    }
+  }
+
+  /** Automation-run reconcile slice. Additive: the structured launch failure is
+   *  written/cleared while the generic `error` string is untouched. settleLaunched
+   *  and markUnknown preserve the run's current status (only the failure card
+   *  changes); settleFailed is the hard dispatch_failed transition. */
+  private automationReconcilePersistence(runId: string): ReconcileScopePersistence {
+    const store = this.requireStore()
+    const currentRun = (): AutomationRun | undefined =>
+      store.listAutomationRuns().find((run) => run.id === runId)
+    return {
+      settleLaunched: () => {
+        const status = currentRun()?.status
+        if (status) {
+          store.updateAutomationRun({ runId, status, agentLaunchFailure: null })
+        }
+      },
+      settleFailed: (failure) => {
+        store.updateAutomationRun({
+          runId,
+          status: 'dispatch_failed',
+          error: failure.code,
+          agentLaunchFailure: failure
+        })
+      },
+      markUnknown: (failure) => {
+        const run = currentRun()
+        if (run) {
+          // Contract: keep an existing launch_state_unknown failureId stable
+          // across idempotent re-runs (ReconcileScopePersistence).
+          const existing = run.agentLaunchFailure
+          // The reconciler supplies an ALREADY-minted wrapper, so this write must
+          // go in as the persist input rather than the plain wire failure the
+          // dispatch path stamps.
+          const update: AutomationRunPersistInput = {
+            runId,
+            status: run.status,
+            agentLaunchFailure:
+              existing?.code === 'launch_state_unknown'
+                ? { ...failure, failureId: existing.failureId }
+                : failure
+          }
+          store.updateAutomationRun(update)
+        }
+      }
+    }
+  }
+
+  /** Orchestration-dispatch reconcile slice. settleLaunched clears the launch card
+   *  keeping the dispatch 'dispatched'; settleFailed routes through failDispatch
+   *  (retry/circuit-break preserved); markUnknown writes the card without settling
+   *  (coexistence). No-ops when the orchestration db is unavailable. */
+  private orchestrationReconcilePersistence(dispatchId: string): ReconcileScopePersistence {
+    const db = this.getOrchestrationDbIfAvailable()
+    return {
+      settleLaunched: () => {
+        db?.clearDispatchLaunchFailure(dispatchId)
+      },
+      settleFailed: (failure) => {
+        db?.failDispatch(dispatchId, failure.code, failure)
+      },
+      markUnknown: (failure) => {
+        db?.markDispatchLaunchUnknown(dispatchId, failure)
+      }
+    }
+  }
+
+  /** The relay connection that owns an execution host's terminals: null for local
+   *  and WSL (both execute on this machine), the SSH target for ssh/runtime hosts.
+   *  Null return = unparseable host id. */
+  private connectionOwnerForExecutionHost(
+    hostId: AgentLaunchExecutionHostId
+  ): { connectionId: string | null } | null {
+    if (hostId === LOCAL_EXECUTION_HOST_ID || hostId.startsWith('wsl:')) {
+      return { connectionId: null }
+    }
+    const parsed = parseExecutionHostId(hostId)
+    if (parsed?.kind === 'ssh') {
+      return { connectionId: parsed.targetId }
+    }
+    if (parsed?.kind === 'runtime') {
+      // Same prefix rule as getRuntimeOwnedSshTargetId (shared constant).
+      return { connectionId: `${RUNTIME_OWNED_SSH_TARGET_ID_PREFIX}${parsed.environmentId}` }
+    }
+    return null
+  }
+
+  /** Whether a MISSING launchToken in this host's listing is absence proof: the
+   *  provider that would list it must echo the token it was handed. A pre-v34
+   *  daemon or a relay predating the echo answers false, so reconciliation falls
+   *  back to non-token identification instead of settling a live launch failed.
+   *  Sync answers only — a re-list cannot await a capability probe — and an
+   *  in-process provider (nothing survived main, so main's own token registry is
+   *  authoritative) never answers at all. */
+  private hostEchoesLaunchTokens(hostId: AgentLaunchExecutionHostId): boolean {
+    const owner = this.connectionOwnerForExecutionHost(hostId)
+    if (owner?.connectionId) {
+      // A dropped SSH connection answers nothing, and silence is not an echo: counting
+      // it as authoritative lets a missing token settle a live agent as absent.
+      const provider = this.getSshProviderFn?.(owner.connectionId)
+      return provider ? provider.providesLaunchTokenListings?.() !== false : false
+    }
+    // The in-process local provider never answers at all, so absence means yes here.
+    return (owner ? this.getLocalProvider() : null)?.providesLaunchTokenListings?.() !== false
+  }
+
+  /** The worktree a launch's terminal must belong to, by intent. */
+  private expectedWorktreeIdForLaunch(pending: PendingAgentLaunchSnapshot): string | null {
+    switch (pending.intent) {
+      case 'interactive':
+      case 'cli':
+      case 'resume':
+        return pending.scope
+      case 'background':
+        return getHostBackgroundAgentLaunchStore().get(pending.scope)?.worktreeId ?? null
+      case 'automation':
+      case 'orchestration':
+        return null
+    }
+  }
+
+  /** Pre-launchToken identification for a host that cannot echo tokens: the
+   *  launch's terminal is proven gone only when the pass re-listed that host and
+   *  found NO live terminal it could still be — no unattributable session on the
+   *  connection, and nothing live left in the launch's own worktree. Anything
+   *  else is inconclusive and holds the launch pending, because settling it
+   *  failed would let Retry spawn a duplicate beside the surviving agent. */
+  private identifyLaunchWithoutTokenEcho(
+    pending: PendingAgentLaunchSnapshot,
+    unattributedRelistConnectionIds?: ReadonlySet<string | null>
+  ): TokenlessLaunchLiveness {
+    const owner = this.connectionOwnerForExecutionHost(pending.snapshot.target.executionHostId)
+    if (!owner || unattributedRelistConnectionIds?.has(owner.connectionId)) {
+      return 'inconclusive'
+    }
+    const expectedWorktreeId = this.expectedWorktreeIdForLaunch(pending)
+    if (!expectedWorktreeId) {
+      return 'inconclusive'
+    }
+    for (const pty of this.ptysById.values()) {
+      if (!pty.connected || (pty.connectionId ?? null) !== owner.connectionId) {
+        continue
+      }
+      if (!pty.worktreeId || !runtimeWorktreeIdsEqual(pty.worktreeId, expectedWorktreeId)) {
+        continue
+      }
+      // A terminal carrying another launch's token is evidence for that launch, not this one.
+      if (pty.launchToken && pty.launchToken !== pending.launchToken) {
+        continue
+      }
+      return 'inconclusive'
+    }
+    return 'absent'
+  }
+
+  /** Reconcile every pending agent launch against the current live-terminal view
+   *  (U6). Settles-only-on-provider-events: `isHostAuthoritative` names the hosts
+   *  this pass can speak for (a non-live pending on such a host is authoritatively
+   *  `absent`; every other host stays `unknown`, non-retryable, until its own
+   *  reconnect re-probes). Listing authority is ANDed with token-echo authority so
+   *  a survivor that cannot echo launch tokens falls back to non-token
+   *  identification. Never polls, never spawns/kills. Routes each settled outcome
+   *  to its owner record by launch intent. */
+  private reconcilePendingAgentLaunches(
+    isHostAuthoritative: (hostId: AgentLaunchExecutionHostId) => boolean,
+    filter?: (pending: PendingAgentLaunchSnapshot) => boolean,
+    // Launch tokens the triggering re-list saw on live sessions whose worktree
+    // could NOT be resolved (so they never entered ptysById). The token match
+    // alone proves the launch's terminal is alive; without this a live SSH
+    // session with failed worktree inference resolves `absent` while its own
+    // connection marks the host authoritative → false spawn_failed + duplicate.
+    relistedTokenPtyIds?: ReadonlyMap<string, string>,
+    // Connections (null = this machine) whose re-list held a live session that
+    // resolved to no worktree. Only the tokenless fallback needs them: a session
+    // it cannot attribute may be the very launch it is judging.
+    unattributedRelistConnectionIds?: ReadonlySet<string | null>
+  ): void {
+    if (!this.store) {
+      return
+    }
+    const arms: ReconcileIntentRouterArms = {
+      worktree: (id) => this.worktreeReconcilePersistence(id),
+      automation: (id) => this.automationReconcilePersistence(id),
+      orchestration: (id) => this.orchestrationReconcilePersistence(id),
+      background: (id) => this.backgroundReconcilePersistence(id)
+    }
+    const deps = buildReconcileAgentLaunchDeps({
+      operationStore: getHostAgentLaunchOperationStore(),
+      liveTerminalByToken: (launchToken) => {
+        for (const pty of this.ptysById.values()) {
+          if (pty.launchToken === launchToken && pty.connected) {
+            return { ptyId: pty.ptyId, worktreeId: pty.worktreeId }
+          }
+        }
+        const relistedPtyId = relistedTokenPtyIds?.get(launchToken)
+        return relistedPtyId ? { ptyId: relistedPtyId, worktreeId: null } : null
+      },
+      isHostAuthoritative,
+      isHostTokenAuthoritative: (hostId) => this.hostEchoesLaunchTokens(hostId),
+      identifyLaunchWithoutTokenEcho: (pending) =>
+        this.identifyLaunchWithoutTokenEcho(pending, unattributedRelistConnectionIds),
+      expectedWorktreeId: (pending) => this.expectedWorktreeIdForLaunch(pending),
+      arms,
+      settleBoundary: (launchToken, settlement) =>
+        getHostAgentLaunchBoundary().settleAgentLaunch(launchToken, settlement),
+      mintFailureId: () => randomUUID()
+    })
+    reconcileAllPendingAgentLaunches(deps, filter)
+  }
+
+  /** Reissue the result a settled retry ledger entry references: the current
+   *  durable failure (or stale if it rotated out from under the reference), the
+   *  reissued launched receipt from private terminal attribution, or a benign
+   *  block for a forgotten/unattributable op. */
+  private resolveSettledWorktreeRetry(
+    worktreeId: string,
+    settled: SettledAgentLaunchOperation
+  ): WorktreeRetryAgentLaunchResult {
+    if (settled.status === 'failed') {
+      const failure = this.requireStore().getWorktreeMeta(worktreeId)?.agentLaunchFailure
+      return failure && failure.failureId === settled.failureId
+        ? { status: 'failed', failure }
+        : { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    if (settled.status === 'launched' && settled.terminalId) {
+      const receipt = getHostAgentLaunchOperationStore().registeredReceipt(settled.terminalId)
+      return receipt
+        ? { status: 'launched', receipt }
+        : { status: 'rejected', requestError: { code: 'stale_agent_launch_failure' } }
+    }
+    return { status: 'blocked', failure: { code: 'launch_state_unknown' } }
+  }
+
+  /** Run the shared reserve -> execute -> spawn -> settle launch for a retry. The
+   *  worktree already exists, so both stages use the authoritative paths. A
+   *  deterministic/capacity prepare failure blocks WITHOUT mutation; a request
+   *  error is rejected — neither churns the existing durable failure. */
+  private async runWorktreeRetryLaunch(
+    repo: Repo,
+    worktreeId: string,
+    worktreePath: string,
+    principal: AdmissionPrincipal,
+    clientKind: AuthenticatedClientKind,
+    input: {
+      request: AgentLaunchSpawnRequest
+      idempotencyKey: string
+      clientMutationId: string
+      payloadDigest: string
+      priorFailureId: string
+    }
+  ): Promise<WorktreeRetryAgentLaunchResult> {
+    const deps = this.buildWorktreeAgentLaunchDeps(repo)
+    const context: WorktreeAgentLaunchContext = {
+      request: input.request,
+      intent: { kind: 'interactive', client: mapClientKindToLaunchClient(clientKind) },
+      descriptor: this.buildRepoAgentLaunchDescriptor(repo),
+      scope: worktreeId,
+      principal
+    }
+    const authoritativePaths = { repoPath: repo.path, worktreePath }
+    const prepared = await prepareWorktreeAgentLaunch(deps, context, authoritativePaths)
+    if (!prepared.ok) {
+      return 'failure' in prepared
+        ? { status: 'blocked', failure: prepared.failure }
+        : { status: 'rejected', requestError: prepared.requestError }
+    }
+    const store = this.requireStore()
+    const outcome = await runWorktreeAgentLaunchTransaction(
+      {
+        boundary: getHostAgentLaunchBoundary(),
+        operationStore: getHostAgentLaunchOperationStore(),
+        persistPending: (pending) => {
+          store.setWorktreeMeta(worktreeId, { pendingAgentLaunch: pending })
+          this.notifyWorktreesChanged(repo.id)
+        },
+        spawn: (plan, receipt) => this.spawnWorktreeAgentLaunchTerminal(worktreeId, plan, receipt),
+        clearPublicPending: () => {
+          store.setWorktreeMeta(worktreeId, { pendingAgentLaunch: undefined })
+          this.notifyWorktreesChanged(repo.id)
+        },
+        persistFailure: (failure) => {
+          store.setWorktreeMeta(worktreeId, {
+            agentLaunchFailure: failure,
+            pendingAgentLaunch: undefined
+          })
+          this.notifyWorktreesChanged(repo.id)
+        },
+        mintFailureId: () => randomUUID()
+      },
+      {
+        operationId: mintAgentLaunchOperationId(),
+        idempotencyKey: input.idempotencyKey,
+        scope: worktreeId,
+        payloadDigest: input.payloadDigest,
+        clientMutationId: input.clientMutationId,
+        requestedAgent: prepared.requestedAgent,
+        intent: 'interactive',
+        principal,
+        priorFailureId: input.priorFailureId,
+        execute: () =>
+          executeWorktreeAgentLaunch(deps, context, authoritativePaths, {
+            reservationId: prepared.reservationId,
+            expectedStableInputDigest: prepared.stableInputDigest
+          })
+      }
+    )
+    if (outcome.status === 'launched') {
+      // A successful retry clears the prior durable failure card.
+      store.setWorktreeMeta(worktreeId, { agentLaunchFailure: undefined })
+      this.notifyWorktreesChanged(repo.id)
+      return { status: 'launched', receipt: outcome.receipt }
+    }
+    return outcome.status === 'failed'
+      ? { status: 'failed', failure: outcome.failure }
+      : { status: 'rejected', requestError: outcome.requestError }
+  }
+
+  /** Map a resolved agent-launch plan into a single background agent terminal for
+   *  a freshly created worktree. Throws on spawn failure so the transaction
+   *  settles the reservation `failed`; returns the terminal id on success. */
+  private async spawnWorktreeAgentLaunchTerminal(
+    worktreeId: string,
+    plan: AgentStartupPlan,
+    receipt: AgentLaunchReceipt,
+    // Present only for an interactive create: the host emits agent_started from the
+    // receipt's host-derived kind/marker plus these surface fields. Absent for
+    // automation/orchestration/background launches, which emit nothing.
+    surfaceTelemetry?: Pick<
+      NonNullable<WorktreeStartupLaunch['telemetry']>,
+      'launch_source' | 'request_kind'
+    >
+  ): Promise<{ terminalId: string }> {
+    const terminal = await this.createTerminal(`id:${worktreeId}`, {
+      command: plan.launchCommand,
+      ...(plan.env ? { env: plan.env } : {}),
+      launchConfig: plan.launchConfig,
+      launchAgent: receipt.baseAgent,
+      launchToken: receipt.launchToken,
+      ...(plan.startupCommandDelivery
+        ? { startupCommandDelivery: plan.startupCommandDelivery }
+        : {}),
+      ...(surfaceTelemetry
+        ? {
+            telemetry: {
+              agent_kind: receipt.telemetry.agentKind,
+              launch_source: surfaceTelemetry.launch_source,
+              request_kind: surfaceTelemetry.request_kind,
+              used_custom_agent: receipt.telemetry.usedCustomAgent
+            }
+          }
+        : {})
+    })
+    // Main-private terminal -> receipt attribution so a settled `launched` retry
+    // replay can reissue the client-safe receipt without the ledger holding a token.
+    getHostAgentLaunchOperationStore().recordRegisteredReceipt(terminal.handle, receipt)
+    // Stage the private resume attribution so a slept worktree-create agent resumes
+    // by ownership key once its provider hook binds (§577). Runs mid-spawn (before
+    // the transaction settles the token), so the helper reads the pending snapshot.
+    registerHostSessionLaunch({
+      boundary: getHostAgentLaunchBoundary(),
+      store: getHostAgentSessionRecordStore(),
+      launchToken: receipt.launchToken,
+      worktreeId,
+      receipt,
+      terminalId: terminal.handle
+    })
+    this.deliverWorktreeAgentLaunchPrompt(terminal.handle, plan, receipt)
+    return { terminalId: terminal.handle }
+  }
+
+  /** Deliver a resolved launch's post-ready prompt on a host-spawned agent
+   *  terminal. The created worktree terminal is host-spawned with no renderer
+   *  writer armed, so the host owns delivery through the same readiness writers
+   *  the headless startup path uses: a stdin-after-start prompt is submitted; a
+   *  no-native-affordance draft is pasted UNSUBMITTED (input-box-unsubmitted).
+   *  Command-deliverable modes (argv/flag/env) carry no post-ready text and no-op
+   *  here. The full draft text already lives in the plan (the resolver retained
+   *  it rather than truncating), so this delivery never drops it. */
+  private deliverWorktreeAgentLaunchPrompt(
+    handle: string,
+    plan: AgentStartupPlan,
+    receipt: AgentLaunchReceipt
+  ): void {
+    if (!plan.followupPrompt && !plan.draftPrompt) {
+      return
+    }
+    this.deliverTerminalLaunchPrompt(handle, receipt.baseAgent, {
+      expectedProcess: plan.expectedProcess,
+      ...(plan.followupPrompt ? { followupPrompt: plan.followupPrompt } : {}),
+      ...(plan.draftPrompt ? { draftPrompt: plan.draftPrompt } : {})
+    })
+  }
+
+  /** Deliver a resolved launch's post-ready prompt on a host-spawned agent
+   *  terminal through the readiness writers — the one writer shared by worktree-
+   *  create and terminal-create. A stdin-after-start followup is submitted; a
+   *  no-native-affordance draft is pasted UNSUBMITTED (input-box-unsubmitted).
+   *  Command-deliverable modes (argv/flag/env) carry no post-ready text and never
+   *  reach here. The full draft text already lives in the resolved plan (retained
+   *  rather than truncated), so this delivery never drops it. */
+  private deliverTerminalLaunchPrompt(
+    handle: string,
+    baseAgent: BuiltInTuiAgent,
+    postReady: ResolvedTerminalPostReadyPrompt
+  ): void {
+    if (postReady.followupPrompt) {
+      this.sendStartupFollowupWhenReady(handle, {
+        expectedProcess: postReady.expectedProcess,
+        prompt: postReady.followupPrompt
+      })
+      return
+    }
+    if (postReady.draftPrompt) {
+      // Key the render-ready signal off the base agent: a custom requestedAgent
+      // id is not in TUI_AGENT_CONFIG, but its base always is.
+      this.pasteStartupDraftWhenReady(handle, {
+        agent: baseAgent,
+        content: postReady.draftPrompt
+      })
+    }
+  }
+
+  /** Map a settled worktree launch to the create-result field. A post-create
+   *  failure is an RPC success carrying `status: 'failed'`; a request error
+   *  performs no owner-state write and carries no result field. */
+  private toWorktreeAgentLaunchResult(
+    outcome: WorktreeAgentLaunchOutcome
+  ): CreatedWorktreeResult['agentLaunchResult'] {
+    if (outcome.status === 'launched') {
+      return { status: 'launched', receipt: outcome.receipt }
+    }
+    if (outcome.status === 'failed') {
+      return { status: 'failed', failure: outcome.failure }
+    }
+    return undefined
+  }
+
+  /** Stage 1 for the desktop-local IPC create path (parallel-wire): reserve
+   *  capacity + pin identity BEFORE git so a capacity/identity failure creates no
+   *  worktree. The IPC handler runs git between this and `finishLocalWorktree-
+   *  CreateAgentLaunch`. Desktop-local principal — the IPC surface never carries a
+   *  remote client kind. Dormant until the renderer passes `agentLaunch`. */
+  async prepareLocalWorktreeCreateAgentLaunch(
+    repo: Repo,
+    request: AgentLaunchSpawnRequest
+  ): Promise<WorktreeCreateAgentLaunchPrepared> {
+    // Desktop composer is interactive; only the unix-socket CLI resolves in the
+    // fail-fast `cli` column, and it never reaches this desktop-local entry.
+    return this.prepareWorktreeCreateAgentLaunch(repo, request, undefined, {
+      kind: 'interactive',
+      client: 'desktop'
+    })
+  }
+
+  /** Stage 2 for the desktop-local IPC create path: convert the held reservation
+   *  and host-spawn the ONE agent terminal for the just-created worktree, wrapping
+   *  the setup sequence around it (#6298) so the Setup tab and the agent share one
+   *  marker. The launched result is inseparable from the registered PTY (the
+   *  receipt is recorded only after settle 'registered'), so the signal the
+   *  renderer reads cannot claim a primary the host did not spawn. A post-create
+   *  failure keeps the workspace with a durable card and NEVER spawns a substitute
+   *  blank terminal (I9); the reservation is released if the transaction throws. */
+  async finishLocalWorktreeCreateAgentLaunch(
+    prepared: WorktreeCreateAgentLaunchPreparedOk,
+    worktreeId: string,
+    authoritativePaths: {
+      repoPath: string | null
+      worktreePath: string | null
+    },
+    setup: CreatedWorktreeResult['setup']
+  ): Promise<LocalWorktreeCreateAgentLaunchFinished> {
+    let wrappedSetupCommand: string | undefined
+    let startupTerminal: CreatedWorktreeResult['startupTerminal']
+    try {
+      const outcome = await prepared.finish(
+        worktreeId,
+        authoritativePaths,
+        async (plan, receipt) => {
+          // Wait-for-agent wrap runs AFTER admission (spawn path only), so the
+          // sequenced env carrying the real launch command never enters the
+          // admitted snapshot or a persisted failure.
+          const spawnCommand = wrapAgentPlanWithSetupSequence(plan, setup)
+          const terminal = await this.createTerminal(`id:${worktreeId}`, {
+            command: spawnCommand.command,
+            ...(spawnCommand.env ? { env: spawnCommand.env } : {}),
+            launchConfig: plan.launchConfig,
+            launchAgent: receipt.baseAgent,
+            launchToken: receipt.launchToken,
+            ...(plan.startupCommandDelivery
+              ? { startupCommandDelivery: plan.startupCommandDelivery }
+              : {}),
+            activate: true
+          })
+          if (spawnCommand.wrappedSetupCommand) {
+            wrappedSetupCommand = spawnCommand.wrappedSetupCommand
+          }
+          startupTerminal = { spawned: true, handle: terminal.handle, surface: terminal.surface }
+          // Main-private terminal -> receipt attribution recorded only on the
+          // registered PTY, so a settled `launched` retry replay can reissue the
+          // client-safe receipt without the ledger ever holding a token.
+          getHostAgentLaunchOperationStore().recordRegisteredReceipt(terminal.handle, receipt)
+          // Stage the private resume attribution for this worktree-create agent.
+          registerHostSessionLaunch({
+            boundary: getHostAgentLaunchBoundary(),
+            store: getHostAgentSessionRecordStore(),
+            launchToken: receipt.launchToken,
+            worktreeId,
+            receipt,
+            terminalId: terminal.handle
+          })
+          this.deliverWorktreeAgentLaunchPrompt(terminal.handle, plan, receipt)
+          return { terminalId: terminal.handle }
+        }
+      )
+      return {
+        agentLaunchResult: this.toWorktreeAgentLaunchResult(outcome),
+        ...(wrappedSetupCommand ? { wrappedSetupCommand } : {}),
+        ...(startupTerminal ? { startupTerminal } : {})
+      }
+    } catch (err) {
+      prepared.release()
+      throw err
+    }
+  }
+  async resolveMobileTerminalStartup(
+    workspace: TerminalWorkspaceLaunchScope,
+    opts: MobileSessionTerminalCreateOptions
+  ): Promise<MobileTerminalStartupResolution> {
+    if (opts.agentLaunch) {
+      const resolution = await this.resolveWorkspaceAgentLaunch(
+        workspace,
+        opts.agentLaunch,
+        opts.clientKind,
+        opts.deviceId
+      )
+      if (resolution.kind === 'failed') {
+        return { kind: 'failed', outcome: resolution.outcome }
+      }
+      // A vault resume bypasses admission: a plain terminal command with no settle
+      // token or receipt (attribution rides ORCA_PANE_KEY like legacy replay).
+      if (resolution.kind === 'bypass') {
+        return {
+          kind: 'command',
+          admissionToken: null,
+          receipt: null,
+          ...(resolution.fields.launchNotices
+            ? { launchNotices: resolution.fields.launchNotices }
+            : {}),
+          startupCommand: {
+            command: resolution.fields.command,
+            ...(resolution.fields.env ? { env: resolution.fields.env } : {}),
+            ...(resolution.fields.envToDelete
+              ? { envToDelete: resolution.fields.envToDelete }
+              : {}),
+            ...(resolution.fields.launchConfig
+              ? { launchConfig: resolution.fields.launchConfig }
+              : {})
+          }
+        }
+      }
+      return {
+        kind: 'launched',
+        admissionToken: resolution.admissionToken,
+        receipt: resolution.receipt,
+        ...(resolution.receipt.notices.length > 0
+          ? {
+              launchNotices: {
+                launchToken: resolution.receipt.launchToken,
+                notices: resolution.receipt.notices
+              }
+            }
+          : {}),
+        ...(resolution.fields.postReadyPrompt
+          ? { postReadyPrompt: resolution.fields.postReadyPrompt }
+          : {}),
+        startupCommand: {
+          command: resolution.fields.command,
+          ...(resolution.fields.env ? { env: resolution.fields.env } : {}),
+          launchConfig: resolution.fields.launchConfig,
+          launchAgent: resolution.fields.launchAgent,
+          launchToken: resolution.fields.launchToken,
+          ...(resolution.fields.startupCommandDelivery
+            ? {
+                startupCommandDelivery: resolution.fields.startupCommandDelivery
+              }
+            : {})
+        }
+      }
+    }
+    return {
+      kind: 'command',
+      admissionToken: null,
+      receipt: null,
+      startupCommand: await this.resolveMobileSessionTerminalCommand(workspace, opts)
+    }
+  }
+
+  async spawnMobileSessionTerminalSurface(
+    opts: {
+      afterTabId?: string
+      targetGroupId?: string
+      activate?: boolean
+      signal?: AbortSignal
+    },
+    worktreeId: string,
+    cwd: string | undefined,
+    afterDesktopTabId: string | undefined,
+    startupCommand: {
+      command?: string
+      env?: Record<string, string>
+      startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
+      launchConfig?: SleepingAgentLaunchConfig
+      launchAgent?: TuiAgent
+    }
+  ): Promise<RuntimeMobileSessionCreateTerminalResult> {
+    const win = this.getAvailableAuthoritativeWindow()
+    if (!win) {
+      return await this.createHeadlessMobileSessionTerminal(
+        worktreeId,
+        opts.activate !== false,
+        opts.afterTabId,
+        {
+          command: startupCommand.command,
+          cwd,
+          env: startupCommand.env,
+          startupCommandDelivery: startupCommand.startupCommandDelivery,
+          launchAgent: startupCommand.launchAgent,
+          targetGroupId: opts.targetGroupId,
+          launchConfig: startupCommand.launchConfig
+        }
+      )
+    }
+    const requestId = randomUUID()
+    const reply = await new Promise<{ tabId: string; title: string }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        getRuntimeDesktopSurface().removeIpcListener('terminal:tabCreateReply', handler)
+        opts.signal?.removeEventListener('abort', onAbort)
+        reject(new Error('Terminal creation timed out'))
+      }, 10_000)
+      // Why: a dead client connection cancels the wait; the renderer tab (and
+      // its shell) stays alive for the host and mirrors on reconnect (#7718).
+      const onAbort = (): void => {
+        clearTimeout(timer)
+        getRuntimeDesktopSurface().removeIpcListener('terminal:tabCreateReply', handler)
+        reject(new Error('client_disconnected'))
+      }
+
+      const handler = (
+        event: Electron.IpcMainEvent,
+        r: {
+          requestId: string
+          tabId?: string
+          title?: string
+          error?: string
+        }
+      ): void => {
+        if (event.sender !== win.webContents || r.requestId !== requestId) {
+          return
+        }
+        clearTimeout(timer)
+        getRuntimeDesktopSurface().removeIpcListener('terminal:tabCreateReply', handler)
+        opts.signal?.removeEventListener('abort', onAbort)
+        if (r.error) {
+          reject(new Error(r.error))
+        } else {
+          resolve({ tabId: r.tabId!, title: r.title ?? '' })
+        }
+      }
+      opts.signal?.addEventListener('abort', onAbort, { once: true })
+      getRuntimeDesktopSurface().onIpc('terminal:tabCreateReply', handler)
+      win.webContents.send('terminal:requestTabCreate', {
+        requestId,
+        worktreeId,
+        afterTabId: afterDesktopTabId,
+        targetGroupId: opts.targetGroupId,
+        command: startupCommand.command,
+        cwd,
+        ...(startupCommand.env ? { env: startupCommand.env } : {}),
+        ...(startupCommand.launchConfig ? { launchConfig: startupCommand.launchConfig } : {}),
+        ...(startupCommand.launchAgent ? { launchAgent: startupCommand.launchAgent } : {}),
+        startupCommandDelivery: startupCommand.startupCommandDelivery,
+        source: 'runtime-session',
+        activate: opts.activate
+      })
+    })
+
+    if (opts.activate !== false) {
+      this.notifier?.focusTerminal(reply.tabId, worktreeId, null)
+    }
+    // Why: register the wait before the renderer's PTY spawn arrives so that
+    // spawn (registerPty) can publish the pty-backed surface main-side even if
+    // graph-sync is stalled (#7587). Removed in the finally below.
+    const pendingCreateKey = `${worktreeId}::${reply.tabId}`
+    // Why: a rescue publishes into the active group (opts.targetGroupId is not
+    // threaded); the renderer's reconciling publication then moves the tab to the
+    // requested group, so any wrong-group placement is cosmetic and stall-window-only.
+    this.pendingMobileTerminalCreatesByKey.set(pendingCreateKey, {
+      activate: opts.activate !== false,
+      paired: false,
+      selectIfNoActiveTab: true
+    })
+    try {
+      // Why: the PTY spawn and the tabCreate reply race on independent IPC
+      // channels; if the spawn already registered, publish immediately so the
+      // wait resolves without depending on a graph sync.
+      this.ensurePtyBackedMobileSurfaceForRendererTab(worktreeId, reply.tabId)
+      const surface = await this.waitForMobileTerminalSurface(worktreeId, reply.tabId, {
+        timeoutMs: MOBILE_TERMINAL_SURFACE_TIMEOUT_MS,
+        signal: opts.signal
+      })
+      if (this.isReadyMobileTerminalSurface(surface)) {
+        return surface
+      }
+      const readySurface = await this.waitForMobileTerminalSurface(worktreeId, reply.tabId, {
+        timeoutMs: MOBILE_TERMINAL_READY_FALLBACK_MS,
+        requireReady: true,
+        signal: opts.signal
+      }).catch(() => null)
+      if (readySurface) {
+        return readySurface
+      }
+      if (opts.signal?.aborted) {
+        // Why: nobody is waiting for this create anymore; do not materialize
+        // or roll back — the renderer's own publication settles the tab.
+        throw new Error('client_disconnected')
+      }
+      const pendingSurface = this.findMobileTerminalSurface(worktreeId, reply.tabId)
+      if (!pendingSurface) {
+        throw new Error('Timed out waiting for terminal surface after creation')
+      }
+      // Why: hidden/occluded renderer windows can publish the tab shell before
+      // TerminalPane mounts and spawns the PTY. Materialize into the same
+      // identity so later renderer focus adopts instead of creating another tab.
+      return await this.createHeadlessMobileSessionTerminal(
+        worktreeId,
+        opts.activate !== false,
+        opts.afterTabId,
+        {
+          command: startupCommand.command,
+          cwd,
+          env: startupCommand.env,
+          startupCommandDelivery: startupCommand.startupCommandDelivery,
+          identity: { tabId: pendingSurface.tab.parentTabId, leafId: pendingSurface.tab.leafId },
+          launchAgent: startupCommand.launchAgent,
+          targetGroupId: opts.targetGroupId,
+          launchConfig: startupCommand.launchConfig
+        }
+      )
+    } catch (error) {
+      // Why: publication latency (throttled/hidden renderer), not spawn failure,
+      // can trip the surface timeout. Rescue only when a live PTY actually backs
+      // the tab — gating on a surface would let a handle-less shell (or a failed
+      // materialize) resolve as success and skip the ghost-tab rollback (#7587).
+      if (this.findLiveRegisteredPtyForRendererTab(worktreeId, reply.tabId)) {
+        const rescued = this.ensurePtyBackedMobileSurfaceForRendererTab(worktreeId, reply.tabId)
+        if (rescued) {
+          return rescued
+        }
+      }
+      // Why: don't roll back when (a) the client connection died — the wait
+      // was cancelled, not the spawn — or (b) a live shell already backs the
+      // tab (its pane key may simply not be registered yet). Killing a real
+      // terminal the host user can see is the "tab dies after ~10s" bug (#7718).
+      if (
+        isClientDisconnectedError(error) ||
+        this.hasLiveShellForRendererTab(worktreeId, reply.tabId)
+      ) {
+        throw error
+      }
+      // Why: the renderer created the tab but no live PTY backs it (true PTY
+      // spawn/handle failure). Roll the half-created tab back via the renderer
+      // close path so it can't linger as a ghost in mobile snapshots, then
+      // surface the failure to the caller.
+      this.notifier?.closeTerminal(reply.tabId)
+      throw error
+    } finally {
+      this.pendingMobileTerminalCreatesByKey.delete(pendingCreateKey)
+    }
+  }
+
+  private async createHeadlessMobileSessionTerminal(
+    worktreeId: string,
+    activate: boolean,
+    afterTabId?: string,
+    opts: {
+      command?: string
+      cwd?: string
+      env?: Record<string, string>
+      startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
+      identity?: { tabId: string; leafId: string; sessionId?: string }
+      launchAgent?: TuiAgent
+      targetGroupId?: string
+      launchConfig?: SleepingAgentLaunchConfig
+    } = {}
+  ): Promise<RuntimeMobileSessionCreateTerminalResult> {
+    const workspace = await this.resolveTerminalWorkspaceLaunchScope(`id:${worktreeId}`)
+    const cwd = this.resolveWorkspaceTerminalStartupCwd(workspace, opts.cwd)
+    // Why: SshPtyProvider treats sessionId as a relay reattach request. Only
+    // synthesize local serve ids; SSH fresh terminals must call pty.spawn.
+    const stableSessionId =
+      opts.identity?.sessionId ?? (workspace.connectionId ? undefined : `serve-${randomUUID()}`)
+    const terminal = await this.createTerminal(`id:${worktreeId}`, {
+      focus: false,
+      command: opts.command,
+      cwd,
+      env: opts.env,
+      ...(opts.launchConfig ? { launchConfig: opts.launchConfig } : {}),
+      ...(opts.launchAgent ? { launchAgent: opts.launchAgent } : {}),
+      startupCommandDelivery: opts.startupCommandDelivery,
+      ...(opts.identity
+        ? {
+            tabId: opts.identity.tabId,
+            leafId: opts.identity.leafId,
+            ...(stableSessionId ? { sessionId: stableSessionId } : {})
+          }
+        : stableSessionId
+          ? { sessionId: stableSessionId }
+          : {}),
+      persistHostSessionBinding: true,
+      // Why: this method publishes the authoritative snapshot (with the target
+      // group) below; skip the intermediate publish to avoid a wrong-group flash.
+      deferMobileSessionPublish: true
+    })
+    const livePty = this.getLivePtyForHandle(terminal.handle)
+    if (!livePty) {
+      throw new Error('terminal_handle_stale')
+    }
+    const parentTabId = livePty.pty.tabId ?? `pty:${livePty.pty.ptyId}`
+    const leafId = parsePaneKey(livePty.pty.paneKey ?? '')?.leafId ?? randomUUID()
+    const existing = this.mobileSessionTabsByWorktree.get(worktreeId)
+    const existingSurface =
+      existing?.tabs.find(
+        (candidate): candidate is RuntimeMobileSessionTerminalTab =>
+          candidate.type === 'terminal' &&
+          candidate.parentTabId === parentTabId &&
+          candidate.leafId === leafId
+      ) ?? null
+    const parentLayout = this.buildMaterializedHeadlessParentLayout(
+      leafId,
+      livePty.pty.ptyId,
+      existingSurface?.parentLayout
+    )
+    const tab: RuntimeMobileSessionTerminalTab = {
+      type: 'terminal',
+      id: `${parentTabId}::${leafId}`,
+      parentTabId,
+      leafId,
+      ptyId: livePty.pty.ptyId,
+      title: terminal.title ?? livePty.pty.title ?? 'Terminal',
+      ...(cwd ? { startupCwd: cwd } : {}),
+      ...(opts.launchAgent ? { launchAgent: opts.launchAgent } : {}),
+      parentLayout,
+      isActive: activate
+    }
+    const tabs = (existing?.tabs ?? [])
+      .filter((candidate) => candidate.id !== tab.id)
+      .map((candidate) => ({
+        ...candidate,
+        ...(candidate.type === 'terminal' && candidate.parentTabId === parentTabId
+          ? { parentLayout }
+          : {}),
+        isActive: activate ? false : candidate.isActive
+      }))
+    const insertAfter = afterTabId ? tabs.findIndex((candidate) => candidate.id === afterTabId) : -1
+    if (insertAfter >= 0) {
+      tabs.splice(insertAfter + 1, 0, tab)
+    } else {
+      tabs.push(tab)
+    }
+    const next: RuntimeMobileSessionTabsSnapshot = {
+      worktree: worktreeId,
+      publicationEpoch: `headless:${Date.now().toString(36)}`,
+      snapshotVersion: (existing?.snapshotVersion ?? 0) + 1,
+      // Why: activating the new tab also focuses its group, so when "+" targeted
+      // a specific split group, make that group active too.
+      activeGroupId:
+        activate && opts.targetGroupId
+          ? opts.targetGroupId
+          : (existing?.activeGroupId ?? this.getHeadlessMobileSessionGroupId(worktreeId)),
+      activeTabId: activate ? tab.id : (existing?.activeTabId ?? null),
+      activeTabType: activate ? 'terminal' : (existing?.activeTabType ?? null),
+      tabGroups: this.buildHeadlessMobileSessionTabGroups(
+        worktreeId,
+        tabs,
+        activate ? tab : null,
+        existing?.tabGroups,
+        opts.targetGroupId ? { tabId: parentTabId, groupId: opts.targetGroupId } : undefined
+      ),
+      // Why: keep the group split geometry when a new tab is created, otherwise
+      // opening a terminal while split loses the groups' arrangement.
+      ...(existing?.tabGroupLayout ? { tabGroupLayout: existing.tabGroupLayout } : {}),
+      tabs
+    }
+    this.mobileSessionTabsByWorktree.set(worktreeId, next)
+    const result = this.toMobileSessionTabsResult(next)
+    for (const subscription of this.mobileSessionTabListeners) {
+      subscription.listener(
+        this.clientSessionTabSelections.project(result, subscription.clientNavigationId)
+      )
+    }
+    const created = result.tabs.find((candidate) => candidate.id === tab.id)
+    if (!created || created.type !== 'terminal') {
+      throw new Error('terminal_handle_stale')
+    }
+    return {
+      tab: created,
+      publicationEpoch: result.publicationEpoch,
+      snapshotVersion: result.snapshotVersion
+    }
+  }
+
+  attachLineageToResolvedWorktrees(worktrees: ResolvedWorktree[]): ResolvedWorktree[] {
+    const lineageById = this.store?.getAllWorktreeLineage?.() ?? {}
+    const worktreeById = new Map(worktrees.map((worktree) => [worktree.id, worktree]))
+    const validLineageByChildId = new Map<string, WorktreeLineage>()
+    const childIdsByParentId = new Map<string, string[]>()
+
+    for (const [childId, lineage] of Object.entries(lineageById)) {
+      const child = worktreeById.get(childId)
+      const parent = worktreeById.get(lineage.parentWorktreeId)
+      if (
+        !child ||
+        !parent ||
+        child.instanceId !== lineage.worktreeInstanceId ||
+        parent.instanceId !== lineage.parentWorktreeInstanceId
+      ) {
+        // Why: worktree IDs are path-derived. Instance checks keep replacement
+        // checkouts from appearing as children of stale same-path lineage.
+        continue
+      }
+      validLineageByChildId.set(childId, lineage)
+      const children = childIdsByParentId.get(lineage.parentWorktreeId) ?? []
+      children.push(childId)
+      childIdsByParentId.set(lineage.parentWorktreeId, children)
+    }
+
+    return worktrees.map((worktree) => {
+      const lineage = validLineageByChildId.get(worktree.id) ?? null
+      return {
+        ...worktree,
+        parentWorktreeId: lineage?.parentWorktreeId ?? null,
+        childWorktreeIds: childIdsByParentId.get(worktree.id) ?? [],
+        lineage
+      }
+    })
+  }
+
+  pruneLineageForMissingRepoWorktrees(repo: Repo, gitWorktrees: GitWorktreeInfo[]): void {
+    const store = this.store
+    if (
+      !store ||
+      typeof store.getAllWorktreeLineage !== 'function' ||
+      typeof store.removeWorktreeLineage !== 'function'
+    ) {
+      return
+    }
+    const liveIds = new Set(gitWorktrees.map((worktree) => `${repo.id}::${worktree.path}`))
+    const repoPrefix = `${repo.id}::`
+    for (const childWorkspaceKey of Object.keys(store.getAllWorkspaceLineage?.() ?? {})) {
+      const childScope = parseWorkspaceKey(childWorkspaceKey)
+      if (
+        childScope?.type === 'worktree' &&
+        childScope.worktreeId.startsWith(repoPrefix) &&
+        !liveIds.has(childScope.worktreeId)
+      ) {
+        if (isWorkspaceKey(childWorkspaceKey)) {
+          store.removeWorkspaceLineage?.(childWorkspaceKey)
+        }
+      }
+    }
+    for (const [childId, lineage] of Object.entries(store.getAllWorktreeLineage())) {
+      if (childId.startsWith(repoPrefix) && !liveIds.has(childId)) {
+        // Why: runtime selector scans can be the only scan before a path is
+        // reused. Once a successful scan proves the child is gone, stale
+        // lineage must not survive into the replacement checkout.
+        store.removeWorktreeLineage(childId)
+        store.removeWorkspaceLineage?.(worktreeWorkspaceKey(childId))
+      }
+      if (
+        lineage.parentWorktreeId.startsWith(repoPrefix) &&
+        !liveIds.has(lineage.parentWorktreeId)
+      ) {
+        const parentMeta = store.getWorktreeMeta(lineage.parentWorktreeId)
+        if (!parentMeta || parentMeta.instanceId === lineage.parentWorktreeInstanceId) {
+          // Why: preserving child lineage powers the repair UI, but a missing
+          // parent path only needs one fresh identity to keep same-path
+          // replacement checkouts from validating old lineage.
+          store.setWorktreeMeta(lineage.parentWorktreeId, { instanceId: randomUUID() })
+        }
+      }
+    }
+  }
+
+  async listRepoWorktreesForResolutionLegacy(
+    repo: Repo,
+    projectRuntimeByRepoId?: ReadonlyMap<string, ProjectExecutionRuntimeResolution>
+  ): Promise<RuntimeWorktreeScanResult> {
+    if (!repo.connectionId) {
+      const projectRuntime = projectRuntimeByRepoId
+        ? projectRuntimeByRepoId.get(repo.id)
+        : resolveLocalProjectRuntimeForRepo(this.requireStore(), repo)
+      return {
+        ok: true,
+        worktrees: await listRepoWorktrees(
+          repo,
+          getLocalProjectWorktreeGitOptionsForRuntime(repo, projectRuntime)
+        )
+      }
+    }
+    const provider = getSshGitProvider(repo.connectionId)
+    if (!provider) {
+      return { ok: false, worktrees: this.listStoredSshWorktreesForResolution(repo) }
+    }
+    try {
+      return { ok: true, worktrees: await provider.listWorktrees(repo.path) }
+    } catch {
+      return { ok: false, worktrees: this.listStoredSshWorktreesForResolution(repo) }
+    }
+  }
+
+  private listStoredSshWorktreesForResolution(repo: Repo): GitWorktreeInfo[] {
+    const store = this.store
+    if (!store) {
+      return []
+    }
+    const byWorktreeId = new Map<string, GitWorktreeInfo>()
+    for (const [worktreeId, meta] of Object.entries(store.getAllWorktreeMeta())) {
+      const parsed = splitWorktreeId(worktreeId)
+      if (!parsed || parsed.repoId !== repo.id) {
+        continue
+      }
+      // Why: this mirrors desktop worktrees:list's disconnected-SSH fallback.
+      // Web clients should keep showing persisted SSH worktrees while the
+      // provider is reconnecting instead of dropping the repo to zero rows.
+      byWorktreeId.set(worktreeId, {
+        path: parsed.worktreePath,
+        head: '',
+        branch: '',
+        isBare: false,
+        isMainWorktree: areWorktreePathsEqual(parsed.worktreePath, repo.path),
+        ...(meta.sparseDirectories !== undefined ||
+        meta.sparseBaseRef !== undefined ||
+        meta.sparsePresetId !== undefined
+          ? { isSparse: true }
+          : {})
+      })
+    }
+    return [...byWorktreeId.values()]
+  }
+
+  /** Resolve a host-owned agentLaunch for a terminal workspace through the launch
+   *  boundary, marking workspace trust in the boundary's pre-admission preflight
+   *  hook (driven by the resolved base agent's preflightTrust preset). */
+  private async resolveWorkspaceAgentLaunch(
+    workspace: TerminalWorkspaceLaunchScope,
+    request: AgentLaunchInput,
+    clientKind: AuthenticatedClientKind,
+    deviceId?: string
+  ): Promise<WorkspaceAgentLaunchResolution> {
+    if (!('resume' in request) && !('vaultResume' in request)) {
+      request = sanitizeClientAgentLaunchSourceRecord(request)
+    }
+    const descriptor = this.buildTerminalAgentLaunchDescriptor(workspace)
+    if ('vaultResume' in request) {
+      const vault = request.vaultResume
+      if (vault.operation !== 'resume') {
+        return {
+          kind: 'failed',
+          outcome: { status: 'failed', failure: { code: 'invalid_launch_snapshot' } }
+        }
+      }
+      // Runtime discovery is local to this process. Restamp it to the client-
+      // visible runtime id before matching so the echoed locator selects the
+      // same row the listing returned; correlation below still uses the actual
+      // terminal target from the descriptor.
+      const discovered = await this.listAiVaultSessions({ limit: 2000, force: true })
+      const sessions = discovered.sessions.some(
+        (session) => session.executionHostId === vault.entry.executionHostId
+      )
+        ? discovered.sessions
+        : restampAiVaultListResult(discovered, vault.entry.executionHostId).sessions
+      const session = findVaultResumeSession(
+        vault.entry,
+        sessions.filter((candidate): candidate is NonNullable<typeof candidate> =>
+          Boolean(candidate)
+        )
+      )
+      if (!session) {
+        return {
+          kind: 'failed',
+          outcome: {
+            status: 'failed',
+            failure: { code: 'invalid_launch_snapshot' }
+          }
+        }
+      }
+      // The echoed entry carries identity only: the Codex account repin the
+      // client computed cannot ride over it, so redo it against this host's
+      // own freshly discovered row before assembling anything.
+      const preparedSession = await applyAiVaultResumePreparation(session, (prepareArgs) =>
+        this.prepareAiVaultSessionResume(prepareArgs)
+      )
+      const resolution = resolveRevalidatedVaultResume({
+        session: preparedSession,
+        sessionRecordStore: getHostAgentSessionRecordStore(),
+        targetExecutionHostId: executionHostIdForDescriptor(descriptor),
+        targetPlatform: platformForDescriptor(descriptor),
+        preferredWorktreeId: workspace.id,
+        settings: this.store?.getSettings?.()
+      })
+      if (resolution.kind === 'fallback') {
+        return {
+          kind: 'bypass',
+          fields: {
+            command: resolution.startup.command,
+            ...(resolution.startup.env ? { env: resolution.startup.env } : {}),
+            ...(resolution.startup.envToDelete
+              ? { envToDelete: resolution.startup.envToDelete }
+              : {}),
+            ...(resolution.startup.launchConfig
+              ? { launchConfig: resolution.startup.launchConfig }
+              : {}),
+            ...(resolution.launchNotices ? { launchNotices: resolution.launchNotices } : {})
+          }
+        }
+      }
+      request = resolution.request
+    }
+    return resolveTerminalAgentLaunch(
+      {
+        boundary: getHostAgentLaunchBoundary(),
+        getSettings: () => this.requireStore().getSettings(),
+        getCatalogRevision: () => this.requireStore().getSettings().agentCatalogRevision ?? 1,
+        detectStockBaseAgents: (descriptor, baseAgents) =>
+          this.detectStockBaseAgentsForDescriptor(descriptor, baseAgents),
+        resolveTargetHomePath: (descriptor) => this.resolveTargetHomeForDescriptor(descriptor),
+        resolveStartupShell: (descriptor) =>
+          this.resolveAgentLaunchStartupShellForDescriptor(descriptor),
+        sessionRecordStore: getHostAgentSessionRecordStore(),
+        markWorkspaceTrusted: async (launch) => {
+          if (workspace.connectionId) {
+            await this.markRemoteWorkspaceTrustedForAgent(
+              launch.baseAgent,
+              workspace.connectionId,
+              workspace.path
+            )
+          } else {
+            this.markLocalWorkspaceTrustedForAgent(launch.baseAgent, workspace.path)
+          }
+        }
+      },
+      {
+        request,
+        clientKind,
+        descriptor,
+        scope: workspace.id,
+        worktreePath: workspace.path,
+        repoPath: workspace.repo?.path ?? null,
+        // Host-trusted repo overrides for a source-control-recipe sourceRecord
+        // (U7): derived from the resolved workspace, never client-supplied.
+        recipeRepo: workspace.repo,
+        // Authenticated RPC clients scope admission to their kind and paired
+        // device; in-process desktop callers are local. Never derived from
+        // client JSON.
+        principal: agentLaunchAdmissionPrincipal(clientKind, deviceId)
+      }
+    )
+  }
+
+  /** Presentation/identity passthroughs common to every host-resolved terminal
+   *  create — the fields that are NOT the (dropped) client launch payload. */
+  private pickTerminalPresentationOptions(opts: TerminalCreateOptions): TerminalCreateOptions {
+    return {
+      ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      ...(opts.focus !== undefined ? { focus: opts.focus } : {}),
+      ...(opts.rendererBacked !== undefined ? { rendererBacked: opts.rendererBacked } : {}),
+      ...(opts.activate !== undefined ? { activate: opts.activate } : {}),
+      ...(opts.presentation !== undefined ? { presentation: opts.presentation } : {}),
+      ...(opts.tabId !== undefined ? { tabId: opts.tabId } : {}),
+      ...(opts.leafId !== undefined ? { leafId: opts.leafId } : {}),
+      ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
+      ...(opts.persistHostSessionBinding !== undefined
+        ? { persistHostSessionBinding: opts.persistHostSessionBinding }
+        : {}),
+      ...(opts.deferMobileSessionPublish !== undefined
+        ? { deferMobileSessionPublish: opts.deferMobileSessionPublish }
+        : {})
+    }
+  }
+
+  /** Overlay the host-resolved launch onto presentation/identity options while
+   *  DROPPING every client-authored launch field (command/env/launchConfig/
+   *  launchAgent/startupCommandDelivery). Security boundary: only the resolved
+   *  plan may spawn on the untrusted RPC surface. */
+  private applyResolvedLaunchToTerminalOptions(
+    opts: TerminalCreateOptions,
+    fields: ResolvedTerminalLaunchFields
+  ): TerminalCreateOptions {
+    return {
+      ...this.pickTerminalPresentationOptions(opts),
+      command: fields.command,
+      ...(fields.env ? { env: fields.env } : {}),
+      launchConfig: fields.launchConfig,
+      launchAgent: fields.launchAgent,
+      launchToken: fields.launchToken,
+      ...(fields.startupCommandDelivery
+        ? { startupCommandDelivery: fields.startupCommandDelivery }
+        : {})
+    }
+  }
+
+  /** Overlay a vault-resume bypass onto presentation options: a plain terminal
+   *  command with NO launchAgent/launchToken (no admission/receipt), dropping the
+   *  client launch payload exactly like the resolved path. */
+  private applyVaultResumeBypassToOptions(
+    opts: TerminalCreateOptions,
+    fields: VaultResumeBypassFields
+  ): TerminalCreateOptions {
+    return {
+      ...this.pickTerminalPresentationOptions(opts),
+      command: fields.command,
+      ...(fields.env ? { env: fields.env } : {}),
+      // A real-home Codex resume must UNSET the home Orca's own process exports.
+      ...(fields.envToDelete ? { envToDelete: fields.envToDelete } : {}),
+      ...(fields.launchConfig ? { launchConfig: fields.launchConfig } : {}),
+      ...(fields.launchNotices ? { launchNotices: fields.launchNotices } : {})
+    }
+  }
+
   private async resolveAgentTerminalCreateOptions(
     workspace: TerminalWorkspaceLaunchScope,
     opts: TerminalCreateOptions
-  ): Promise<TerminalCreateOptions> {
+  ): Promise<AgentTerminalCreateResolution> {
+    // U3: a host-resolved agentLaunch request wins over any client-authored
+    // fields — resolve it from host state and ignore the client command/env/
+    // launchConfig/launchAgent entirely. A pre-spawn typed failure creates no
+    // terminal.
+    if (opts.agentLaunch) {
+      const resolution = await this.resolveWorkspaceAgentLaunch(
+        workspace,
+        opts.agentLaunch,
+        opts.clientKind,
+        opts.deviceId
+      )
+      if (resolution.kind === 'failed') {
+        return resolution
+      }
+      // A vault resume bypasses admission: it is a plain terminal with the
+      // host-assembled resume command, no settle token or receipt.
+      if (resolution.kind === 'bypass') {
+        return {
+          kind: 'options',
+          options: this.applyVaultResumeBypassToOptions(opts, resolution.fields)
+        }
+      }
+      return {
+        kind: 'launched',
+        admissionToken: resolution.admissionToken,
+        receipt: resolution.receipt,
+        ...(resolution.fields.postReadyPrompt
+          ? { postReadyPrompt: resolution.fields.postReadyPrompt }
+          : {}),
+        options: this.applyResolvedLaunchToTerminalOptions(opts, resolution.fields)
+      }
+    }
+
     // Why: raw shell commands like `codex exec` must remain user-authored shell.
     // Only unmanaged, repo-backed, bare agent launches get Settings defaults.
     const callerSuppliedLaunch =
@@ -27612,8 +30848,45 @@ export class OrcaRuntimeService {
       if (!store) {
         throw new Error('runtime_unavailable')
       }
+      if (!isBuiltInTuiAgent(opts.startupAgent)) {
+        // Custom ids carry no static startup config: the built-in-only plan
+        // builder below would throw opaquely, so resolve them through the same
+        // host agentLaunch boundary as the sanctioned launch path. Built-in ids
+        // keep the legacy plan byte-for-byte for old clients.
+        const resolution = await this.resolveWorkspaceAgentLaunch(
+          workspace,
+          {
+            selection: { kind: 'agent', agent: opts.startupAgent },
+            prompt: '',
+            allowEmptyPromptLaunch: true
+          },
+          opts.clientKind,
+          opts.deviceId
+        )
+        if (resolution.kind === 'failed') {
+          // Preserve this surface's throwing contract: a typed pre-spawn failure
+          // must abort creation loudly, never fall through to a bare shell.
+          const outcome = resolution.outcome
+          const code =
+            outcome.status === 'failed' ? outcome.failure.code : outcome.requestError.code
+          throw new Error(`Could not launch ${opts.startupAgent} (${code}).`)
+        }
+        if (resolution.kind === 'bypass') {
+          // A fresh selection can never resolve as a vault-resume bypass.
+          throw new Error(`Could not build launch command for ${opts.startupAgent}.`)
+        }
+        return {
+          kind: 'launched',
+          admissionToken: resolution.admissionToken,
+          receipt: resolution.receipt,
+          ...(resolution.fields.postReadyPrompt
+            ? { postReadyPrompt: resolution.fields.postReadyPrompt }
+            : {}),
+          options: this.applyResolvedLaunchToTerminalOptions(opts, resolution.fields)
+        }
+      }
     } else if (callerSuppliedLaunch || !store || !opts.command || !workspace.repo) {
-      return opts
+      return { kind: 'options', options: opts }
     }
 
     const settings = store.getSettings()
@@ -27636,7 +30909,7 @@ export class OrcaRuntimeService {
         isRemote
       })
     if (!agent) {
-      return opts
+      return { kind: 'options', options: opts }
     }
 
     const sessionOptions = this.toAgentSessionOptions(opts.launchPreferences)
@@ -27659,7 +30932,7 @@ export class OrcaRuntimeService {
       if (opts.startupAgent) {
         throw new Error(`Could not build launch command for ${opts.startupAgent}.`)
       }
-      return opts
+      return { kind: 'options', options: opts }
     }
 
     if (workspace.connectionId) {
@@ -27669,19 +30942,27 @@ export class OrcaRuntimeService {
     }
 
     return {
-      ...opts,
-      command: startupPlan.launchCommand,
-      ...(startupPlan.env ? { env: startupPlan.env } : {}),
-      launchConfig: startupPlan.launchConfig,
-      launchAgent: agent,
-      startupCommandDelivery: startupPlan.startupCommandDelivery
+      kind: 'options',
+      options: {
+        ...opts,
+        command: startupPlan.launchCommand,
+        ...(startupPlan.env ? { env: startupPlan.env } : {}),
+        launchConfig: startupPlan.launchConfig,
+        launchAgent: agent,
+        startupCommandDelivery: startupPlan.startupCommandDelivery
+      }
     }
   }
 
   private getAgentSessionExecutionNamespace(
     workspace: TerminalWorkspaceLaunchScope,
     agent: TuiAgent
-  ): { machine: string; principal: string; container: string; providerRoot: string } | null {
+  ): {
+    machine: string
+    principal: string
+    container: string
+    providerRoot: string
+  } | null {
     if (workspace.connectionId) {
       // Why: SSH target ids are not execution-namespace proof. Preserve the
       // legacy launch until an attested route can safely participate in claims.
@@ -27958,25 +31239,39 @@ export class OrcaRuntimeService {
         shell,
         isRemote
       }
-      const startup =
-        request.promptDelivery === 'draft'
+      // Custom ids carry no static startup config: route them through the same
+      // host agentLaunch boundary as terminal.create (catalog base resolution,
+      // admission, typed failures) instead of the built-in-only plan builders,
+      // which throw an opaque error for them.
+      const customAgentLaunch = !isBuiltInTuiAgent(request.agent)
+      if (customAgentLaunch && request.agentArgs !== undefined) {
+        // The boundary launches the catalog's own args template; a per-launch
+        // override would be silently dropped, so refuse rather than mislaunch.
+        throw new Error(`Custom agent ${request.agent} does not accept an agentArgs override.`)
+      }
+      const startup = customAgentLaunch
+        ? null
+        : request.promptDelivery === 'draft'
           ? buildAgentDraftLaunchPlan({ ...startupArgs, draft: request.prompt ?? '' })
           : buildAgentStartupPlan({
               ...startupArgs,
               prompt: request.prompt ?? '',
               allowEmptyPromptLaunch: true
             })
-      if (!startup) {
+      if (!customAgentLaunch && !startup) {
         throw new Error('agent_session_identity_required')
       }
-      if (workspace.connectionId) {
-        await this.markRemoteWorkspaceTrustedForAgent(
-          request.agent,
-          workspace.connectionId,
-          workspace.path
-        )
-      } else {
-        this.markLocalWorkspaceTrustedForAgent(request.agent, workspace.path)
+      if (!customAgentLaunch) {
+        // The boundary marks trust in its pre-admission preflight for custom ids.
+        if (workspace.connectionId) {
+          await this.markRemoteWorkspaceTrustedForAgent(
+            request.agent,
+            workspace.connectionId,
+            workspace.path
+          )
+        } else {
+          this.markLocalWorkspaceTrustedForAgent(request.agent, workspace.path)
+        }
       }
       if (caller.signal?.aborted) {
         throw new Error('client_disconnected')
@@ -27994,25 +31289,50 @@ export class OrcaRuntimeService {
       const operationLeafId =
         request.placement?.leafId ?? deterministicAgentSessionUuid(`${executionOperationId}:leaf`)
       const operationHandle = `term_${deterministicAgentSessionUuid(`${executionOperationId}:handle`)}`
+      const operationSurfaceOptions = {
+        cwd: startupCwd,
+        presentation: request.presentation ?? 'background',
+        tabId: operationTabId,
+        leafId: operationLeafId,
+        preAllocatedHandle: operationHandle,
+        viewMode: request.viewMode,
+        agentSessionCreateOperationId: executionOperationId,
+        signal: caller.signal,
+        onPtySpawnCommitted: () => {
+          retainReplayFence = true
+        }
+      }
       try {
-        terminal = await this.createTerminal(`id:${workspace.id}`, {
-          command: startup.launchCommand,
-          env: startup.env,
-          launchConfig: startup.launchConfig,
-          launchAgent: request.agent,
-          startupCommandDelivery: startup.startupCommandDelivery,
-          cwd: startupCwd,
-          presentation: request.presentation ?? 'background',
-          tabId: operationTabId,
-          leafId: operationLeafId,
-          preAllocatedHandle: operationHandle,
-          viewMode: request.viewMode,
-          agentSessionCreateOperationId: executionOperationId,
-          signal: caller.signal,
-          onPtySpawnCommitted: () => {
-            retainReplayFence = true
+        if (startup) {
+          terminal = await this.createTerminal(`id:${workspace.id}`, {
+            command: startup.launchCommand,
+            env: startup.env,
+            launchConfig: startup.launchConfig,
+            launchAgent: request.agent,
+            startupCommandDelivery: startup.startupCommandDelivery,
+            ...operationSurfaceOptions
+          })
+        } else {
+          const created = await this.createTerminal(`id:${workspace.id}`, {
+            agentLaunch: {
+              selection: { kind: 'agent', agent: request.agent },
+              prompt: request.prompt ?? '',
+              allowEmptyPromptLaunch: true,
+              ...(request.promptDelivery === 'draft' ? { promptDelivery: 'draft' as const } : {})
+            },
+            clientKind: caller.clientKind,
+            ...operationSurfaceOptions
+          })
+          if (!('handle' in created)) {
+            // Pre-spawn typed failure: no terminal exists — keep this surface's
+            // throwing contract instead of the RPC-success failure envelope.
+            const outcome = created.agentLaunch
+            const code =
+              outcome.status === 'failed' ? outcome.failure.code : outcome.requestError.code
+            throw new Error(`Could not launch ${request.agent} (${code}).`)
           }
-        })
+          terminal = created
+        }
       } catch (error) {
         if (isAgentSessionOperationOutcomeUnknown(error)) {
           retainReplayFence = true
@@ -28053,10 +31373,20 @@ export class OrcaRuntimeService {
     }
   }
 
+  // A host-resolved agentLaunch may fail before spawn: that call gets the failure
+  // arm; every other (legacy) call keeps the pure RuntimeTerminalCreate result.
+  async createTerminal(
+    worktreeSelector: string | undefined,
+    opts: TerminalCreateOptions & { agentLaunch: AgentLaunchInput }
+  ): Promise<RuntimeTerminalCreate | RuntimeTerminalCreateAgentLaunchFailure>
+  async createTerminal(
+    worktreeSelector?: string,
+    opts?: TerminalCreateOptions
+  ): Promise<RuntimeTerminalCreate>
   async createTerminal(
     worktreeSelector?: string,
     opts: TerminalCreateOptions = {}
-  ): Promise<RuntimeTerminalCreate> {
+  ): Promise<RuntimeTerminalCreate | RuntimeTerminalCreateAgentLaunchFailure> {
     if (opts.startupAgent && worktreeSelector === undefined) {
       // Why: the launch is resolved against a workspace, so with no selector
       // startupAgent is silently dropped and the terminal is a bare shell.
@@ -28087,7 +31417,24 @@ export class OrcaRuntimeService {
         throw new Error('runtime_unavailable')
       }
       const workspace = await this.resolveTerminalWorkspaceLaunchScope(worktreeSelector)
-      const launchOpts = await this.resolveAgentTerminalCreateOptions(workspace, opts)
+      const resolution = await this.resolveAgentTerminalCreateOptions(workspace, opts)
+      if (resolution.kind === 'failed') {
+        return { agentLaunch: resolution.outcome }
+      }
+      const launchOpts = resolution.options
+      const agentLaunchAdmissionToken =
+        resolution.kind === 'launched' ? resolution.admissionToken : null
+      const agentLaunchReceipt = resolution.kind === 'launched' ? resolution.receipt : null
+      let agentLaunchSettled = false
+      // Every exit between admission and registration settles exactly once;
+      // a stranded token holds admission capacity until the process restarts.
+      const settleAgentLaunchOnce = (settlement: 'registered' | 'failed'): void => {
+        if (agentLaunchAdmissionToken === null || agentLaunchSettled) {
+          return
+        }
+        agentLaunchSettled = true
+        getHostAgentLaunchBoundary().settleAgentLaunch(agentLaunchAdmissionToken, settlement)
+      }
       let ptySpawnCommitReported = false
       const reportPtySpawnCommitted = (): void => {
         if (ptySpawnCommitReported) {
@@ -28281,6 +31628,9 @@ export class OrcaRuntimeService {
             // and prunes the tab out from under a running agent.
             persistHostSessionBinding: true
           })
+        } catch (error) {
+          settleAgentLaunchOnce('failed')
+          throw error
         } finally {
           releaseStablePaneCreate?.()
         }
@@ -28338,9 +31688,29 @@ export class OrcaRuntimeService {
             pty.launchToken = launchToken ?? null
             pty.launchIncarnationId = launchToken ? pty.incarnationId : null
             pty.launchAgent = launchOpts.launchAgent ?? null
+            pty.launchRequestedAgent =
+              agentLaunchReceipt &&
+              agentLaunchReceipt.requestedAgent !== agentLaunchReceipt.baseAgent
+                ? agentLaunchReceipt.requestedAgent
+                : null
+            pty.launchNotices =
+              agentLaunchReceipt && agentLaunchReceipt.notices.length > 0
+                ? {
+                    launchToken: agentLaunchReceipt.launchToken,
+                    notices: agentLaunchReceipt.notices
+                  }
+                : (launchOpts.launchNotices ?? null)
           }
           pty.tabId = tabId
           pty.paneKey = paneKey
+        }
+        if (!adoptedStablePane && pty?.launchNotices && agentLaunchReceipt) {
+          await this.commitSuccessfulLaunchNotices(
+            workspace.id,
+            tabId,
+            pty.launchNotices,
+            result.id
+          )
         }
         const handle = pty ? this.issuePtyHandle(pty) : preAllocatedHandle
         if (pty && !adoptedStablePane && launchOpts.deferMobileSessionPublish !== true) {
@@ -28386,6 +31756,27 @@ export class OrcaRuntimeService {
         } else if (presentation !== 'background') {
           warning = createTerminalRevealWarning(handle)
         }
+        if (agentLaunchAdmissionToken !== null) {
+          settleAgentLaunchOnce('registered')
+          if (agentLaunchReceipt) {
+            registerHostSessionLaunch({
+              boundary: getHostAgentLaunchBoundary(),
+              store: getHostAgentSessionRecordStore(),
+              launchToken: agentLaunchAdmissionToken,
+              worktreeId: workspace.id,
+              receipt: agentLaunchReceipt,
+              ...(paneKey ? { paneKey } : {}),
+              terminalId: result.id
+            })
+          }
+        }
+        if (resolution.kind === 'launched' && resolution.postReadyPrompt) {
+          this.deliverTerminalLaunchPrompt(
+            handle,
+            resolution.receipt.baseAgent,
+            resolution.postReadyPrompt
+          )
+        }
         return {
           handle,
           tabId,
@@ -28399,8 +31790,15 @@ export class OrcaRuntimeService {
             ? { agentSessionDisposition: result.agentSessionEnsure.disposition }
             : {}),
           ...(adoptedStablePane ? { isReattach: true as const } : {}),
-          ...(warning ? { warning } : {})
+          ...(warning ? { warning } : {}),
+          ...(agentLaunchReceipt
+            ? { agentLaunch: { status: 'launched' as const, receipt: agentLaunchReceipt } }
+            : {})
         }
+      } catch (error) {
+        // Pre-spawn work (pane adoption, agent-teams plan build) throws here too.
+        settleAgentLaunchOnce('failed')
+        throw error
       } finally {
         releaseStablePaneCreate()
       }
@@ -28413,9 +31811,19 @@ export class OrcaRuntimeService {
     const workspace = worktreeSelector
       ? await this.resolveTerminalWorkspaceLaunchScope(worktreeSelector)
       : null
-    const launchOpts = workspace
+    const resolution = workspace
       ? await this.resolveAgentTerminalCreateOptions(workspace, opts)
-      : opts
+      : null
+    if (resolution?.kind === 'failed') {
+      // Pre-spawn typed failure: no tab created, returned as an RPC success.
+      return { agentLaunch: resolution.outcome }
+    }
+    const launchOpts = resolution ? resolution.options : opts
+    // The renderer owns the spawn on this path; settle admission once it accepts
+    // the tab ('registered') or refuses/times out ('failed').
+    const rendererAdmissionToken =
+      resolution?.kind === 'launched' ? resolution.admissionToken : null
+    const rendererReceipt = resolution?.kind === 'launched' ? resolution.receipt : null
     const worktreeId = workspace?.id
     const cwd = workspace
       ? this.resolveWorkspaceTerminalStartupCwd(workspace, launchOpts.cwd)
@@ -28433,7 +31841,12 @@ export class OrcaRuntimeService {
 
       const handler = (
         event: Electron.IpcMainEvent,
-        r: { requestId: string; tabId?: string; title?: string; error?: string }
+        r: {
+          requestId: string
+          tabId?: string
+          title?: string
+          error?: string
+        }
       ): void => {
         if (event.sender !== win.webContents || r.requestId !== requestId) {
           return
@@ -28466,12 +31879,47 @@ export class OrcaRuntimeService {
         ...(presentation ? { presentation } : {}),
         ...ownerSurfacing(opts.surfaceOwner !== false)
       })
+    }).catch((err: unknown) => {
+      if (rendererAdmissionToken !== null) {
+        getHostAgentLaunchBoundary().settleAgentLaunch(rendererAdmissionToken, 'failed')
+      }
+      throw err
     })
+    if (rendererAdmissionToken !== null) {
+      getHostAgentLaunchBoundary().settleAgentLaunch(rendererAdmissionToken, 'registered')
+    }
 
     // Why: the renderer created the tab immediately, but the graph sync that
     // populates this.leaves may not have arrived yet. Wait for the leaf to
     // appear so we can return a valid handle the caller can use right away.
     const handle = await this.waitForTerminalHandle(reply.tabId)
+    const rendererLaunchNotices =
+      launchOpts.launchNotices ??
+      (rendererReceipt && rendererReceipt.notices.length > 0
+        ? { launchToken: rendererReceipt.launchToken, notices: rendererReceipt.notices }
+        : undefined)
+    if (rendererLaunchNotices && worktreeId) {
+      const livePtyId = this.getLivePtyForHandle(handle)?.pty.ptyId ?? null
+      await this.commitSuccessfulLaunchNotices(
+        worktreeId,
+        reply.tabId,
+        rendererLaunchNotices,
+        livePtyId
+      )
+    }
+    // The launch was resolved main-side and the renderer spawned the PTY from the
+    // pre-resolved command (no client agentLaunch), so pty.ts does not register
+    // this one — stage its private resume attribution here (§577).
+    if (rendererAdmissionToken !== null && rendererReceipt && worktreeId) {
+      registerHostSessionLaunch({
+        boundary: getHostAgentLaunchBoundary(),
+        store: getHostAgentSessionRecordStore(),
+        launchToken: rendererAdmissionToken,
+        worktreeId,
+        receipt: rendererReceipt,
+        terminalId: handle
+      })
+    }
     return {
       handle,
       tabId: reply.tabId,
@@ -28491,7 +31939,27 @@ export class OrcaRuntimeService {
       canonicalWorktreeSelector: string | undefined,
       preAllocatedHandle: string | undefined
     ) => Promise<RuntimeTerminalCreate>
-  ): Promise<RuntimeTerminalCreate> {
+  ): Promise<RuntimeTerminalCreate>
+  async dedupeTerminalCreate(
+    clientIdentity: string,
+    worktreeSelector: string | undefined,
+    clientMutationId: string | undefined,
+    reconcileExisting: boolean,
+    run: (
+      canonicalWorktreeSelector: string | undefined,
+      preAllocatedHandle: string | undefined
+    ) => Promise<RuntimeTerminalCreate | RuntimeTerminalCreateAgentLaunchFailure>
+  ): Promise<RuntimeTerminalCreate | RuntimeTerminalCreateAgentLaunchFailure>
+  async dedupeTerminalCreate(
+    clientIdentity: string,
+    worktreeSelector: string | undefined,
+    clientMutationId: string | undefined,
+    reconcileExisting: boolean,
+    run: (
+      canonicalWorktreeSelector: string | undefined,
+      preAllocatedHandle: string | undefined
+    ) => Promise<RuntimeTerminalCreate | RuntimeTerminalCreateAgentLaunchFailure>
+  ): Promise<RuntimeTerminalCreate | RuntimeTerminalCreateAgentLaunchFailure> {
     if (!clientMutationId || !worktreeSelector) {
       if (reconcileExisting) {
         throw new Error('runtime_unavailable')
@@ -28608,21 +32076,33 @@ export class OrcaRuntimeService {
     if (!repo) {
       throw new Error('Repository for the selected workspace is no longer available.')
     }
-    const startup = this.buildStartupForAgent(repo, opts.agent, opts.prompt)
+    const startup = this.buildStartupForAgent(
+      repo,
+      opts.agent,
+      opts.prompt,
+      undefined,
+      worktree.path
+    )
     if (repo.connectionId) {
       await this.markRemoteWorkspaceTrustedForAgent(opts.agent, repo.connectionId, worktree.path)
     } else {
       this.markLocalWorkspaceTrustedForAgent(opts.agent, worktree.path)
     }
-    return await this.createTerminal(`id:${worktree.id}`, {
+    const terminal = await this.createTerminal(`id:${worktree.id}`, {
       command: startup.startup.command,
       env: startup.startup.env,
       ...(startup.startup.launchConfig ? { launchConfig: startup.startup.launchConfig } : {}),
-      launchAgent: startup.agent,
+      launchAgent: startup.launchAgent ?? startup.agent,
       startupCommandDelivery: startup.startup.startupCommandDelivery,
       telemetry: startup.startup.telemetry,
       title: opts.title
     })
+    if (startup.followup) {
+      // Stdin-after-start base agents (resolved custom launches included) get the
+      // prompt via the readiness-gated writer; command-folded prompts skip this.
+      this.sendStartupFollowupWhenReady(terminal.handle, startup.followup)
+    }
+    return terminal
   }
 
   // Why: dedupes a worktree.create whose response was lost when a mobile
@@ -28677,9 +32157,16 @@ export class OrcaRuntimeService {
       clientNavigationId?: string
       navigation?: RuntimeNavigationTarget
       clientMutationId?: string
+      agentLaunch?: AgentLaunchInput
+      clientKind?: AuthenticatedClientKind
+      // The paired device the caller authenticated as; scopes the launch
+      // admission principal per device instead of per client kind.
+      deviceId?: string
       signal?: AbortSignal
     } = {}
-  ): Promise<RuntimeMobileSessionCreateTerminalResult> {
+  ): Promise<
+    RuntimeMobileSessionCreateTerminalResult | RuntimeMobileSessionCreateTerminalAgentLaunchFailure
+  > {
     const navigation = opts.navigation ?? 'all'
     const select = opts.select ?? opts.activate !== false
     const runOpts = {
@@ -28687,7 +32174,9 @@ export class OrcaRuntimeService {
       activate: select && navigationTargetsHost(navigation)
     }
     const mutationId = opts.clientMutationId
-    let result: RuntimeMobileSessionCreateTerminalResult
+    let result:
+      | RuntimeMobileSessionCreateTerminalResult
+      | RuntimeMobileSessionCreateTerminalAgentLaunchFailure
     if (!mutationId) {
       result = await this.runCreateMobileSessionTerminal(worktreeSelector, runOpts)
     } else {
@@ -28712,6 +32201,10 @@ export class OrcaRuntimeService {
         }, drop)
       }
       result = await run
+    }
+    // A pre-spawn typed failure created no tab; there is nothing to navigate to.
+    if (!('tab' in result)) {
+      return result
     }
     if (select) {
       const worktreeId =
@@ -28745,25 +32238,132 @@ export class OrcaRuntimeService {
       activate?: boolean
       clientNavigationId?: string
       clientMutationId?: string
+      agentLaunch?: AgentLaunchInput
+      clientKind?: AuthenticatedClientKind
+      deviceId?: string
       signal?: AbortSignal
     } = {}
-  ): Promise<RuntimeMobileSessionCreateTerminalResult> {
-    const pairedCreate = Boolean(opts.clientNavigationId)
+  ): Promise<
+    RuntimeMobileSessionCreateTerminalResult | RuntimeMobileSessionCreateTerminalAgentLaunchFailure
+  > {
+    // The host owns the launch (U3). Resolving only the client-authored command
+    // here is what let a phone's vault resume open a bare login shell and still
+    // report success, because `agentLaunch` carries no `command` at all.
     const graphEpoch = this.captureReadyGraphEpoch()
     const workspace = await this.resolveTerminalWorkspaceLaunchScope(worktreeSelector)
+    // A stale anchor is a bad request: reject it before the resolver admits a launch.
+    const afterDesktopTabId = this.resolveMobileTerminalInsertionAnchor(
+      workspace.id,
+      opts.afterTabId
+    )
+    const startup = await this.resolveMobileTerminalStartup(workspace, opts)
+    if (startup.kind === 'failed') {
+      return { agentLaunch: startup.outcome }
+    }
+    let surface: RuntimeMobileSessionCreateTerminalResult
+    try {
+      surface = await this.spawnMobileSessionTerminalForStartup(
+        workspace,
+        opts,
+        startup.startupCommand,
+        graphEpoch,
+        afterDesktopTabId
+      )
+    } catch (error) {
+      if (startup.admissionToken !== null) {
+        getHostAgentLaunchBoundary().settleAgentLaunch(startup.admissionToken, 'failed')
+      }
+      throw error
+    }
+    return await this.finalizeMobileTerminalLaunch(workspace.id, surface, startup)
+  }
+
+  /** Settle a host-resolved mobile launch once its surface exists: the admission
+   *  token, the notices the client reads back, the private session record resume
+   *  attribution rides, and any post-ready prompt. A plain command resolution
+   *  (no admission) passes straight through. */
+  private async finalizeMobileTerminalLaunch(
+    worktreeId: string,
+    surface: RuntimeMobileSessionCreateTerminalResult,
+    startup: MobileTerminalStartupSettlement
+  ): Promise<RuntimeMobileSessionCreateTerminalResult> {
+    const receipt = startup.receipt
+    if (startup.admissionToken !== null) {
+      getHostAgentLaunchBoundary().settleAgentLaunch(startup.admissionToken, 'registered')
+    }
+    const notices =
+      startup.launchNotices ??
+      (receipt && receipt.notices.length > 0
+        ? { launchToken: receipt.launchToken, notices: receipt.notices }
+        : undefined)
+    if (notices) {
+      await this.commitSuccessfulLaunchNotices(
+        worktreeId,
+        surface.tab.parentTabId,
+        notices,
+        surface.tab.ptyId ?? null
+      )
+    }
+    const handle = this.getMobileSessionTerminalHandle(worktreeId, surface.tab)
+    if (startup.admissionToken !== null && receipt) {
+      // The renderer spawned from a pre-resolved command (no client agentLaunch),
+      // so pty.ts never registers this launch — stage its attribution here.
+      registerHostSessionLaunch({
+        boundary: getHostAgentLaunchBoundary(),
+        store: getHostAgentSessionRecordStore(),
+        launchToken: startup.admissionToken,
+        worktreeId,
+        receipt,
+        paneKey: makePaneKey(surface.tab.parentTabId, surface.tab.leafId),
+        ...(handle ? { terminalId: handle } : {})
+      })
+    }
+    if (startup.kind === 'launched' && startup.postReadyPrompt && handle) {
+      this.deliverTerminalLaunchPrompt(handle, startup.receipt.baseAgent, startup.postReadyPrompt)
+    }
+    return {
+      ...surface,
+      ...(receipt ? { agentLaunch: { status: 'launched' as const, receipt } } : {})
+    }
+  }
+
+  /** Resolves the desktop tab a mobile create inserts after. Runs before launch
+   *  resolution so a stale anchor rejects without admitting anything. */
+  private resolveMobileTerminalInsertionAnchor(
+    worktreeId: string,
+    afterTabId: string | undefined
+  ): string | undefined {
+    this.hydrateHeadlessMobileSessionTabsFromWorkspaceSession(worktreeId)
+    if (!afterTabId) {
+      return undefined
+    }
+    const anchor = this.mobileSessionTabsByWorktree
+      .get(worktreeId)
+      ?.tabs.find((tab) => tab.id === afterTabId)
+    if (!anchor) {
+      throw new Error('after_tab_not_found')
+    }
+    return anchor.type === 'terminal' ? anchor.parentTabId : anchor.id
+  }
+
+  private async spawnMobileSessionTerminalForStartup(
+    workspace: TerminalWorkspaceLaunchScope,
+    opts: {
+      afterTabId?: string
+      targetGroupId?: string
+      cwd?: string
+      viewMode?: 'terminal' | 'chat'
+      activate?: boolean
+      clientNavigationId?: string
+      signal?: AbortSignal
+    },
+    startupCommand: MobileTerminalStartupCommand,
+    graphEpoch: number,
+    afterDesktopTabId: string | undefined
+  ): Promise<RuntimeMobileSessionCreateTerminalResult> {
+    const pairedCreate = Boolean(opts.clientNavigationId)
     const worktreeId = workspace.id
     const cwd = this.resolveWorkspaceTerminalStartupCwd(workspace, opts.cwd)
-    this.hydrateHeadlessMobileSessionTabsFromWorkspaceSession(worktreeId)
-    let afterDesktopTabId: string | undefined
-    if (opts.afterTabId) {
-      const snapshot = this.mobileSessionTabsByWorktree.get(worktreeId)
-      const anchor = snapshot?.tabs.find((tab) => tab.id === opts.afterTabId)
-      if (!anchor) {
-        throw new Error('after_tab_not_found')
-      }
-      afterDesktopTabId = anchor.type === 'terminal' ? anchor.parentTabId : anchor.id
-    }
-    const startupCommand = await this.resolveMobileSessionTerminalCommand(workspace, opts)
     this.assertStableReadyGraph(graphEpoch)
     if (opts.signal?.aborted) {
       throw new Error('client_disconnected')
@@ -28781,6 +32381,7 @@ export class OrcaRuntimeService {
           envToDelete: startupCommand.envToDelete,
           startupCommandDelivery: startupCommand.startupCommandDelivery,
           launchAgent: startupCommand.launchAgent,
+          launchToken: startupCommand.launchToken,
           viewMode: opts.viewMode,
           targetGroupId: opts.targetGroupId,
           launchConfig: startupCommand.launchConfig,
@@ -28812,7 +32413,12 @@ export class OrcaRuntimeService {
 
         const handler = (
           event: Electron.IpcMainEvent,
-          r: { requestId: string; tabId?: string; title?: string; error?: string }
+          r: {
+            requestId: string
+            tabId?: string
+            title?: string
+            error?: string
+          }
         ): void => {
           if (event.sender !== win.webContents || r.requestId !== requestId) {
             return
@@ -28839,6 +32445,7 @@ export class OrcaRuntimeService {
           ...(startupCommand.envToDelete ? { envToDelete: startupCommand.envToDelete } : {}),
           ...(startupCommand.launchConfig ? { launchConfig: startupCommand.launchConfig } : {}),
           ...(startupCommand.launchAgent ? { launchAgent: startupCommand.launchAgent } : {}),
+          ...(startupCommand.launchToken ? { launchToken: startupCommand.launchToken } : {}),
           ...(opts.viewMode ? { viewMode: opts.viewMode } : {}),
           startupCommandDelivery: startupCommand.startupCommandDelivery,
           source: 'runtime-session',
@@ -28904,8 +32511,12 @@ export class OrcaRuntimeService {
             env: startupCommand.env,
             envToDelete: startupCommand.envToDelete,
             startupCommandDelivery: startupCommand.startupCommandDelivery,
-            identity: { tabId: pendingSurface.tab.parentTabId, leafId: pendingSurface.tab.leafId },
+            identity: {
+              tabId: pendingSurface.tab.parentTabId,
+              leafId: pendingSurface.tab.leafId
+            },
             launchAgent: startupCommand.launchAgent,
+            launchToken: startupCommand.launchToken,
             viewMode: opts.viewMode,
             targetGroupId: opts.targetGroupId,
             launchConfig: startupCommand.launchConfig,
@@ -29035,6 +32646,9 @@ export class OrcaRuntimeService {
       startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
       identity?: { tabId: string; leafId: string; sessionId?: string }
       launchAgent?: TuiAgent
+      /** Host-minted launch token; without it the spawn path invents its own and
+       *  the receipt's token matches no live PTY. */
+      launchToken?: string
       viewMode?: 'terminal' | 'chat'
       targetGroupId?: string
       launchConfig?: SleepingAgentLaunchConfig
@@ -29055,6 +32669,7 @@ export class OrcaRuntimeService {
       envToDelete: opts.envToDelete,
       ...(opts.launchConfig ? { launchConfig: opts.launchConfig } : {}),
       ...(opts.launchAgent ? { launchAgent: opts.launchAgent } : {}),
+      ...(opts.launchToken ? { launchToken: opts.launchToken } : {}),
       ...(opts.viewMode ? { viewMode: opts.viewMode } : {}),
       startupCommandDelivery: opts.startupCommandDelivery,
       ...(opts.identity
@@ -29165,7 +32780,11 @@ export class OrcaRuntimeService {
   private waitForMobileTerminalSurface(
     worktreeId: string,
     parentTabId: string,
-    options: { timeoutMs?: number; requireReady?: boolean; signal?: AbortSignal } = {}
+    options: {
+      timeoutMs?: number
+      requireReady?: boolean
+      signal?: AbortSignal
+    } = {}
   ): Promise<RuntimeMobileSessionCreateTerminalResult> {
     const timeoutMs = options.timeoutMs ?? MOBILE_TERMINAL_SURFACE_TIMEOUT_MS
     const existing = this.findMobileTerminalSurface(worktreeId, parentTabId, options)
@@ -30278,6 +33897,7 @@ export class OrcaRuntimeService {
   async prepareClaudeAgentTeamsLeader(args: {
     paneKey: string
     baseEnv?: Record<string, string>
+    childEnv?: Record<string, string>
   }): Promise<{ env: Record<string, string> }> {
     const handle = this.getTerminalHandleForPaneKey(args.paneKey)
     if (!handle) {
@@ -30285,13 +33905,16 @@ export class OrcaRuntimeService {
     }
     return await this.prepareClaudeAgentTeamsLeaderForHandle({
       handle,
-      baseEnv: args.baseEnv
+      baseEnv: args.baseEnv,
+      ...(args.childEnv ? { childEnv: args.childEnv } : {})
     })
   }
 
   async prepareClaudeAgentTeamsLeaderForHandle(args: {
     handle: string
     baseEnv?: Record<string, string>
+    /** Validated custom agent env propagated to teammate panes on resume. */
+    childEnv?: Record<string, string>
   }): Promise<{ env: Record<string, string> }> {
     const baseEnv = {
       ...process.env,
@@ -30303,7 +33926,8 @@ export class OrcaRuntimeService {
       leaderHandle: args.handle,
       baseEnv,
       shimDir,
-      shimBin
+      shimBin,
+      ...(args.childEnv ? { childEnv: args.childEnv } : {})
     })
   }
 
@@ -32333,6 +35957,7 @@ export class OrcaRuntimeService {
         | 'isWsl'
         | 'wslDistro'
         | 'incarnationId'
+        | 'launchToken'
       >
     > = {}
   ): RuntimePtyWorktreeRecord {
@@ -32360,9 +35985,14 @@ export class OrcaRuntimeService {
         tabId: state.tabId ?? null,
         paneKey: state.paneKey ?? null,
         launchConfig: null,
-        launchToken: null,
+        // Why: an adopted provider-surviving terminal carries the token the
+        // provider persisted at spawn; without it crash reconciliation could
+        // never rejoin the launch and would falsely settle it absent.
+        launchToken: state.launchToken ?? null,
         launchIncarnationId: null,
         launchAgent: null,
+        launchRequestedAgent: null,
+        launchNotices: null,
         foregroundAgent: null,
         connected: state.connected ?? true,
         disconnectedAt: state.connected === false ? Date.now() : null,
@@ -32434,6 +36064,11 @@ export class OrcaRuntimeService {
       } else {
         this.wslDistroByPtyId.delete(ptyId)
       }
+    }
+    // Why: adopt the provider-persisted token only when the record has none —
+    // never clobber the token a spawn path already bound to this PTY.
+    if (state.launchToken != null && pty.launchToken === null) {
+      pty.launchToken = state.launchToken
     }
     if (state.tabId !== undefined) {
       pty.tabId = state.tabId
@@ -32515,6 +36150,13 @@ export class OrcaRuntimeService {
       }
     }
     if (!this.ptyController?.listProcesses) {
+      // No controller: local and WSL terminals are purely in-process and died
+      // with main, so a non-live local/WSL pending launch is authoritatively
+      // absent; remotes stay unknown (empty re-listed set). Full-refresh only —
+      // a scoped refresh does not re-list every host.
+      if (targetWorktreeId === null) {
+        this.reconcilePendingAgentLaunches(hostAuthorityFromRelistedConnections(new Set()))
+      }
       return null
     }
     const inventoryGeneration = this.ptyControllerInventorySequence + 1
@@ -32633,12 +36275,28 @@ export class OrcaRuntimeService {
     }
     const allLivePtyIds = new Set(sessions.map((session) => session.id))
     const selectedLivePtyIds = new Set<string>()
+    // SSH relay connections that evidenced a live re-list in this pass, so the
+    // reconcile below can speak authoritatively for their execution hosts.
+    const relistedConnectionIds = new Set<string>(
+      typeof connectionId === 'string' ? [connectionId] : []
+    )
+    const relistedTokenPtyIds = new Map<string, string>()
+    // Connections holding a live session this pass could not attribute to a
+    // worktree. Only the tokenless fallback reads them: on a host that cannot
+    // echo launch tokens, such a session may be the launch being judged.
+    const unattributedRelistConnectionIds = new Set<string | null>()
     for (const session of sessions) {
       // The owning inventory positively observed this PTY again; prior lost-contact doubt is stale.
       this.forgetPtyLivenessVerdict(session.id, livenessObservationAtStart)
       const sessionConnectionId =
         parseAppSshPtyId(session.id)?.connectionId ??
         (typeof connectionId === 'string' ? connectionId : null)
+      if (sessionConnectionId) {
+        relistedConnectionIds.add(sessionConnectionId)
+      }
+      if (session.launchToken) {
+        relistedTokenPtyIds.set(session.launchToken, session.id)
+      }
       const persistedIndexes = getPersistedIndexes(
         sessionConnectionId ? toSshExecutionHostId(sessionConnectionId) : LOCAL_EXECUTION_HOST_ID
       )
@@ -32666,6 +36324,9 @@ export class OrcaRuntimeService {
             persistedWorktree?.id ??
             inferredWorktreeId ??
             findResolvedWorktreeIdForPath(resolvedWorktrees, session.cwd, targetWorktreeId))
+      if (!worktreeId) {
+        unattributedRelistConnectionIds.add(sessionConnectionId)
+      }
       const persistedSurface = persistedIndexes.surfaceByPtyId.get(session.id)
       const restoresExactSurface =
         persistedSurface &&
@@ -32705,7 +36366,8 @@ export class OrcaRuntimeService {
             : {}),
           ...(restoresExactSurface
             ? { tabId: persistedSurface.tabId, paneKey: persistedSurface.paneKey }
-            : {})
+            : {}),
+          ...(session.launchToken ? { launchToken: session.launchToken } : {})
         })
         if (restoresExactSurface && controllerIdentity) {
           this.rememberRestoredOrchestrationAuthority(
@@ -32779,6 +36441,23 @@ export class OrcaRuntimeService {
       }
     }
     this.pruneDisconnectedPtyRecords()
+    if (targetWorktreeId === null) {
+      const relistedAuthority = hostAuthorityFromRelistedConnections(relistedConnectionIds)
+      this.reconcilePendingAgentLaunches(
+        (hostId) => {
+          if (connectionId === undefined) {
+            return relistedAuthority(hostId)
+          }
+          if (connectionId === null) {
+            return hostId === 'local' || hostId.startsWith('wsl:')
+          }
+          return hostId !== 'local' && !hostId.startsWith('wsl:') && relistedAuthority(hostId)
+        },
+        undefined,
+        relistedTokenPtyIds,
+        unattributedRelistConnectionIds
+      )
+    }
     return {
       livePtyIds: targetWorktreeId ? selectedLivePtyIds : allLivePtyIds,
       allLivePtyIds,
@@ -32995,6 +36674,84 @@ export class OrcaRuntimeService {
     return null
   }
 
+  // Terminal agent attribution for RuntimeTerminalSummary: validated launch
+  // attribution (launchAgent) then hook base metadata (foregroundAgent). An
+  // unattributed terminal returns no fields so it is omitted from agent-name
+  // groups rather than guessed from title text (U6 coordinator terminals are not
+  // routed through the launch boundary and rely on the hook fallback).
+  private resolveTerminalAttribution(pty: RuntimePtyWorktreeRecord | undefined): {
+    requestedAgent?: TuiAgent
+    baseAgent?: BuiltInTuiAgent
+  } {
+    if (!pty) {
+      return {}
+    }
+    const settings = this.store?.getSettings() as GlobalSettings | undefined
+    const ownerAgent = pty.launchAgent ?? pty.foregroundAgent
+    const baseAgent = resolveTuiAgentBaseAgent(
+      ownerAgent,
+      settings?.customTuiAgents,
+      settings?.deletedCustomTuiAgents
+    )
+    return {
+      ...(pty.launchAgent ? { requestedAgent: pty.launchAgent } : {}),
+      ...(baseAgent ? { baseAgent } : {})
+    }
+  }
+
+  // Why (§U9 W-T1): the orchestration coordinator resolves a dispatch's agent
+  // identity from the terminal that ACTUALLY receives the work — the same
+  // launch/hook attribution `resolveTerminalAttribution` surfaces (ledger #9,
+  // Option B). It validates reality ("is the agent this terminal runs still
+  // launchable"), never a client-parsed field, and reuses the resolved-vs-hook
+  // precedence already landed for W2. Three cases: a launch-attributed target
+  // carries its true requested agent (may be a custom id) + base; a hook-only
+  // target (base, no requested) is its own requested agent (a built-in id);
+  // an unattributed target returns null so the coordinator skips validation
+  // (the U6 no-op posture — never guess an identity from title text).
+  resolveDispatchAgentIdentityForHandle(handle: string): DispatchAgentIdentity | null {
+    const attribution = this.resolveTerminalAttribution(this.resolvePtyForDispatchHandle(handle))
+    if (attribution.requestedAgent) {
+      return {
+        requestedAgent: attribution.requestedAgent,
+        baseAgent: attribution.baseAgent ?? null
+      }
+    }
+    if (attribution.baseAgent) {
+      return { requestedAgent: attribution.baseAgent, baseAgent: attribution.baseAgent }
+    }
+    return null
+  }
+
+  // Why (§U6 ledger #1, §U9 W-T1): the coordinator's resolve-only dispatch launch
+  // validation runtime half. Classifies whether a dispatch's identity still
+  // resolves to a launchable agent against the LIVE catalog — no PTY, no launch
+  // boundary. Orchestration hard-fails a disabled/deleted agent (no safe-fallback);
+  // the coordinator turns `ok:false` into a structured failDispatch with zero PTY.
+  async validateDispatchAgentLaunch(
+    identity: DispatchAgentIdentity
+  ): Promise<DispatchAgentLaunchValidation> {
+    return validateDispatchIdentityAgainstCatalog(
+      identity,
+      this.store?.getSettings() as GlobalSettings | undefined
+    )
+  }
+
+  // Why: dispatch targets are runtime-issued handles for either a renderer leaf
+  // (resolved via the handle record's ptyId) or a runtime-owned synthetic PTY
+  // (`pty:` prefix, resolved by getLivePtyForHandle). Cover both so attribution
+  // is not silently dropped for a legitimately-attributed leaf target.
+  private resolvePtyForDispatchHandle(handle: string): RuntimePtyWorktreeRecord | undefined {
+    const record = this.handles.get(handle)
+    if (record?.ptyId) {
+      const pty = this.ptysById.get(record.ptyId)
+      if (pty) {
+        return pty
+      }
+    }
+    return this.getLivePtyForHandle(handle)?.pty ?? undefined
+  }
+
   private buildTerminalSummary(
     leaf: RuntimeLeafRecord,
     worktreesById: Map<string, ResolvedWorktree>,
@@ -33035,7 +36792,8 @@ export class OrcaRuntimeService {
       lastOutputAt: leaf.lastOutputAt,
       preview: leaf.preview,
       ...(leaf.lastExitCause ? { exitCause: leaf.lastExitCause } : {}),
-      ...this.terminalExecutionHostField(leaf.ptyId, leaf.worktreeId)
+      ...this.terminalExecutionHostField(leaf.ptyId, leaf.worktreeId),
+      ...this.resolveTerminalAttribution(pty)
     }
   }
 
@@ -33835,6 +37593,9 @@ export class OrcaRuntimeService {
         ...(tab.ptyId ? { ptyId: tab.ptyId } : {}),
         ...(tab.terminalTheme ? { terminalTheme: tab.terminalTheme } : {}),
         ...(launchAgent ? { launchAgent } : {}),
+        // Why: the dismissal RPC is client-driven, so the notice must reach the
+        // client projection or there is nothing to dismiss.
+        ...(tab.launchNotices ? { launchNotices: tab.launchNotices } : {}),
         ...clientAgentStatus,
         ...(turnCompletedAt !== undefined ? { turnCompletedAt } : {}),
         ...(tab.parentLayout ? { parentLayout: tab.parentLayout } : {}),
@@ -34478,7 +38239,7 @@ export class OrcaRuntimeService {
     return {
       taskId: dispatch.task_id,
       dispatchId: dispatch.id,
-      dispatchStatus: dispatch.status,
+      dispatchStatus: dispatch.status === 'forgotten' ? 'failed' : dispatch.status,
       ...(display.taskTitle ? { taskTitle: display.taskTitle } : {}),
       ...(display.displayName ? { displayName: display.displayName } : {}),
       ...(parentTerminalHandle ? { parentTerminalHandle } : {}),
@@ -35014,7 +38775,8 @@ export class OrcaRuntimeService {
       lastOutputAt: pty.lastOutputAt,
       preview: pty.preview,
       ...(pty.lastExitCause ? { exitCause: pty.lastExitCause } : {}),
-      ...this.terminalExecutionHostField(pty.ptyId, pty.worktreeId)
+      ...this.terminalExecutionHostField(pty.ptyId, pty.worktreeId),
+      ...this.resolveTerminalAttribution(pty)
     }
   }
 
@@ -37118,9 +40880,11 @@ export class OrcaRuntimeService {
     return project.teams?.some((team) => team.id === teamId) === true
   }
 
-  private async getLinearViewerForWrite(
-    workspaceId: string
-  ): Promise<{ id: string; displayName?: string | null; avatarUrl?: string | null }> {
+  private async getLinearViewerForWrite(workspaceId: string): Promise<{
+    id: string
+    displayName?: string | null
+    avatarUrl?: string | null
+  }> {
     try {
       return await getLinearViewerForWorkspaceOrThrow(workspaceId)
     } catch (error) {
@@ -39600,7 +43364,13 @@ function parseAnsiControlSequence(
   value: string,
   escapeIndex: number
 ):
-  | { kind: 'csi'; final: string; params: string; firstParam: number | null; endIndex: number }
+  | {
+      kind: 'csi'
+      final: string
+      params: string
+      firstParam: number | null
+      endIndex: number
+    }
   | {
       kind: 'other'
       endIndex: number
@@ -39784,10 +43554,20 @@ function terminalReadLimit(limit: number | undefined, defaultLimit: number): num
 function trimTerminalPreviewToCharacterBudget(
   lines: string[],
   characterBudget: number
-): { tail: string[]; limited: boolean; omittedLineCount: number; slicedFirstLine: boolean } {
+): {
+  tail: string[]
+  limited: boolean
+  omittedLineCount: number
+  slicedFirstLine: boolean
+} {
   let totalCharacters = lines.reduce((sum, line) => sum + line.length, 0)
   if (totalCharacters <= characterBudget) {
-    return { tail: lines, limited: false, omittedLineCount: 0, slicedFirstLine: false }
+    return {
+      tail: lines,
+      limited: false,
+      omittedLineCount: 0,
+      slicedFirstLine: false
+    }
   }
 
   let omittedLineCount = 0
@@ -40224,7 +44004,10 @@ function findTerminalWaitBlockedSignal(
   if (!TERMINAL_WAIT_BLOCKED_SENTINEL_RE.test(normalized)) {
     return null
   }
-  const candidates: { reason: RuntimeTerminalWaitBlockedReason; index: number }[] = []
+  const candidates: {
+    reason: RuntimeTerminalWaitBlockedReason
+    index: number
+  }[] = []
   const updateIndex = normalized.lastIndexOf('update available')
   if (updateIndex !== -1 && normalized.includes('press enter to continue', updateIndex)) {
     candidates.push({ reason: 'codex-update-prompt', index: updateIndex })
@@ -40561,7 +44344,12 @@ function indexPersistedPtySurfaceBindings(
 > {
   const bindingByPtyId = new Map<
     string,
-    { worktreeId: string; tabId: string; paneKey: string; incarnationId: string }
+    {
+      worktreeId: string
+      tabId: string
+      paneKey: string
+      incarnationId: string
+    }
   >()
   const ambiguousPtyIds = new Set<string>()
   for (const [worktreeId, tabs] of Object.entries(session?.tabsByWorktree ?? {})) {
@@ -40782,7 +44570,10 @@ function getLeafWorktreeStatus(
 }
 
 function classifyLatestAgentTitle(
-  ...titles: { title: string | null | undefined; updatedAt: number | null | undefined }[]
+  ...titles: {
+    title: string | null | undefined
+    updatedAt: number | null | undefined
+  }[]
 ): 'agent' | 'management' | 'neutral' {
   return classifyAgentTitle(getLatestAgentCandidateTitle(...titles))
 }
@@ -40892,13 +44683,19 @@ function terminalTitleBlocksExplicitAgentStatus(title: string | null): boolean {
 }
 
 function getLatestAgentCandidateTitle(
-  ...titles: { title: string | null | undefined; updatedAt: number | null | undefined }[]
+  ...titles: {
+    title: string | null | undefined
+    updatedAt: number | null | undefined
+  }[]
 ): string | null {
   return getLatestAgentCandidateTitleInfo(...titles)?.title ?? null
 }
 
 function getLatestAgentCandidateTitleInfo(
-  ...titles: { title: string | null | undefined; updatedAt: number | null | undefined }[]
+  ...titles: {
+    title: string | null | undefined
+    updatedAt: number | null | undefined
+  }[]
 ): { title: string; updatedAt: number } | null {
   let latest: { title: string; updatedAt: number } | null = null
   for (const candidate of titles) {

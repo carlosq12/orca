@@ -153,6 +153,7 @@ import { normalizeBrowserUrl } from '../../../../src/browser/browser-url'
 import { StatusDot } from '../../../../src/components/StatusDot'
 import { ActionSheetModal } from '../../../../src/components/ActionSheetModal'
 import { MobileAgentIcon } from '../../../../src/components/MobileAgentIcon'
+import { useAgentCatalogSnapshot } from '../../../../src/components/use-agent-catalog-snapshot'
 import { TextInputModal } from '../../../../src/components/TextInputModal'
 import { ConfirmModal } from '../../../../src/components/ConfirmModal'
 import { MobileMarkdownReader } from '../../../../src/session/MobileMarkdownReader'
@@ -189,6 +190,8 @@ import {
 } from '../../../../src/session/mobile-terminal-tab-agent'
 import type { MobileNewTabAgentOption } from '../../../../src/session/mobile-new-tab-agent-options'
 import { loadMobileNewTabAgentOptions } from '../../../../src/session/mobile-new-tab-agent-loader'
+import { buildMobileNewTabCreateFields } from '../../../../src/session/mobile-new-tab-create-fields'
+import { readMobileNewTabCreatedTerminal } from '../../../../src/session/mobile-new-tab-create-result'
 import { useMobileSessionImageAttachments } from '../../../../src/session/use-mobile-session-image-attachments'
 import { useMobileAttachmentInputLeaseGate } from '../../../../src/session/use-mobile-attachment-input-lease-gate'
 import { useMobileTerminalPaste } from '../../../../src/session/use-mobile-terminal-paste'
@@ -246,6 +249,8 @@ import {
   readTerminalViewportDims,
   runTerminalViewportFitPass
 } from '../../../../src/session/mobile-terminal-viewport-resubscribe'
+import { AgentLaunchNoticeBanner } from '../../../../src/session/AgentLaunchNoticeBanner'
+import { dropDismissedLaunchNotice } from '../../../../src/session/mobile-launch-notice-dismissal'
 import { activateMobileSessionTab } from '../../../../src/session/mobile-session-tab-activation'
 import { MobileTerminalDiagnostics } from '../../../../src/session/mobile-terminal-diagnostics'
 import { runAcceptedMobileSessionTabsEffects } from '../../../../src/session/mobile-session-tabs-accepted-effects'
@@ -282,6 +287,8 @@ import { QuickCommandsTabButton } from '../../../../src/session/QuickCommandsTab
 import { styles } from '../../../../src/session/mobile-session-styles'
 import type { DiffComment } from '../../../../../src/shared/diff-comment-types'
 import type { TerminalQuickCommand } from '../../../../../src/shared/terminal-quick-command-types'
+import { DiffLineRow } from '../../../../src/session/mobile-session-diff-line-row'
+import type { AgentLaunchNoticeCode } from '../../../../../src/shared/agent-launch-contract'
 import type {
   DiffCommentActions,
   DiffNotesDelivery,
@@ -298,152 +305,11 @@ import type {
   RuntimeRepoSummary,
   SessionTabsResult,
   Terminal,
-  TerminalCreateResult,
   TerminalGestureInputBucket,
   TerminalGestureInputQueue
 } from '../../../../src/session/mobile-session-route-types'
 
 const TERMINAL_KEYBOARD_DISMISS_ACTION_SHEET_FALLBACK_MS = 450
-
-function DiffLineRow({
-  line,
-  title,
-  index,
-  comments,
-  activeCommentLine,
-  commentDraft,
-  commentsBusy,
-  onStartComment,
-  onCancelComment,
-  onDraftChange,
-  onSubmitComment,
-  onDeleteComment
-}: {
-  line: RenderableDiffLine
-  title: string
-  index: number
-  comments: DiffComment[]
-  activeCommentLine: number | null
-  commentDraft: string
-  commentsBusy: boolean
-  onStartComment: (lineNumber: number) => void
-  onCancelComment: () => void
-  onDraftChange: (value: string) => void
-  onSubmitComment: (lineNumber: number) => void
-  onDeleteComment: (commentId: string) => void
-}) {
-  const commentLine = line.newLineNumber
-  const isCommenting = commentLine !== undefined && activeCommentLine === commentLine
-  const canComment = commentLine !== undefined
-  // Why: review notes anchor to the modified side, so show that line number in the single mobile gutter.
-  const gutterLineNumber = line.newLineNumber ?? line.oldLineNumber ?? ''
-  return (
-    <View style={styles.diffLineBlock}>
-      <View
-        style={[
-          styles.diffLine,
-          line.kind === 'add' && styles.diffLineAdded,
-          line.kind === 'delete' && styles.diffLineDeleted
-        ]}
-      >
-        <Text style={styles.diffGutter}>{gutterLineNumber}</Text>
-        <Text
-          selectable
-          style={styles.diffText}
-          accessibilityLabel={`${title} diff line ${index + 1}`}
-        >
-          <Text
-            style={[
-              styles.diffPrefix,
-              line.kind === 'add' && styles.diffPrefixAdded,
-              line.kind === 'delete' && styles.diffPrefixDeleted
-            ]}
-          >
-            {line.kind === 'add' ? '+ ' : line.kind === 'delete' ? '- ' : '  '}
-          </Text>
-          <MobileSyntaxSegments segments={line.segments} />
-        </Text>
-        {canComment ? (
-          <Pressable
-            style={({ pressed }) => [
-              styles.diffCommentAddButton,
-              pressed && styles.diffCommentAddButtonPressed,
-              commentsBusy && styles.diffCommentButtonDisabled
-            ]}
-            disabled={commentsBusy}
-            onPress={() => {
-              if (commentLine !== undefined) {
-                onStartComment(commentLine)
-              }
-            }}
-            accessibilityLabel={`Add note on line ${commentLine}`}
-          >
-            <Plus size={12} color={colors.textSecondary} strokeWidth={2.3} />
-          </Pressable>
-        ) : null}
-      </View>
-      {comments.length > 0 ? (
-        <View style={styles.diffCommentList}>
-          {comments.map((comment) => (
-            <View key={comment.id} style={styles.diffCommentCard}>
-              <View style={styles.diffCommentHeader}>
-                <MessageSquare size={12} color={colors.textMuted} strokeWidth={2.2} />
-                <Text style={styles.diffCommentMeta}>Line {comment.lineNumber}</Text>
-                <Pressable
-                  style={styles.diffCommentDeleteButton}
-                  disabled={commentsBusy}
-                  onPress={() => onDeleteComment(comment.id)}
-                  accessibilityLabel={`Delete note on line ${comment.lineNumber}`}
-                >
-                  <X size={12} color={colors.textMuted} strokeWidth={2.2} />
-                </Pressable>
-              </View>
-              <Text style={styles.diffCommentBody}>{comment.body}</Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
-      {isCommenting ? (
-        <View style={styles.diffCommentComposer}>
-          <TextInput
-            style={[styles.textInput, styles.diffCommentInput]}
-            value={commentDraft}
-            onChangeText={onDraftChange}
-            placeholder="Add review note"
-            placeholderTextColor={colors.textMuted}
-            editable={!commentsBusy}
-            multiline
-            textAlignVertical="top"
-            autoFocus
-          />
-          <View style={styles.diffCommentComposerActions}>
-            <Pressable
-              style={styles.diffCommentSecondaryAction}
-              disabled={commentsBusy}
-              onPress={onCancelComment}
-            >
-              <Text style={styles.diffCommentSecondaryText}>Cancel</Text>
-            </Pressable>
-            <Pressable
-              style={[
-                styles.diffCommentPrimaryAction,
-                (!commentDraft.trim() || commentsBusy) && styles.diffCommentButtonDisabled
-              ]}
-              disabled={!commentDraft.trim() || commentsBusy}
-              onPress={() => {
-                if (commentLine !== undefined) {
-                  onSubmitComment(commentLine)
-                }
-              }}
-            >
-              <Text style={styles.diffCommentPrimaryText}>Save note</Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
-    </View>
-  )
-}
 
 function FileReader({
   doc,
@@ -714,7 +580,6 @@ function FileReader({
 
   return renderSourceText(doc.content)
 }
-
 export default function SessionScreen() {
   const {
     hostId,
@@ -736,6 +601,7 @@ export default function SessionScreen() {
   const insets = useSafeAreaInsets()
   // Why: shared client per host owned by RpcClientProvider (docs/mobile-shared-client-per-host.md).
   const { client, state: connState } = useHostClient(hostId)
+  const agentCatalog = useAgentCatalogSnapshot(hostId)
   const reconnectAttempts = useReconnectAttempt(hostId)
   const lastConnectedAt = useLastConnectedAt(hostId)
   const relayRecovery = useRelayRecoveryStatus(hostId)
@@ -961,6 +827,13 @@ export default function SessionScreen() {
   // Why: sidebar resizes change the terminal frame width without a window-dim change; track it so the refit hook re-fits (see terminal-viewport-refit.ts).
   const [terminalFrameWidth, setTerminalFrameWidth] = useState(0)
   const activeSessionTab = sessionTabs.find((tab) => tab.id === activeSessionTabId) ?? null
+  // Why: launch notices attach to the terminal tab; key off the shown handle so
+  // the banner tracks the visible terminal even while a tap's activate is in flight.
+  const activeTerminalTab =
+    sessionTabs.find(
+      (tab): tab is Extract<MobileSessionTab, { type: 'terminal' }> =>
+        tab.type === 'terminal' && tab.terminal === activeHandle
+    ) ?? null
   const {
     clearPendingLiveInputCommit,
     flushPendingLiveInputBeforeExternalSend,
@@ -1114,6 +987,29 @@ export default function SessionScreen() {
   })
   const { toggleTabChatView, showNativeChat, showNativeChatRef } = nativeChatController
   nativeChatSendError.bannerMountedRef.current = showNativeChat
+
+  const handleDismissLaunchNotice = useCallback(
+    (tab: Extract<MobileSessionTab, { type: 'terminal' }>, code: AgentLaunchNoticeCode) => {
+      const launchNotices = tab.launchNotices
+      if (!client || !launchNotices) {
+        return
+      }
+      const { launchToken } = launchNotices
+      // The host owns notice state; a stale/foreign token fails closed there.
+      void client.sendRequest('session.tabs.dismissLaunchNotice', {
+        worktree: `id:${worktreeId}`,
+        tabId: tab.id,
+        launchToken,
+        code
+      })
+      // Mirror the host removal locally so the banner clears immediately; a
+      // rejected dismissal (stale token) is restored by the next snapshot.
+      setSessionTabs(
+        (prev) => dropDismissedLaunchNotice(prev, launchToken, code) as MobileSessionTab[]
+      )
+    },
+    [client, worktreeId]
+  )
 
   const dictation = useMobileDictation({
     client,
@@ -3662,7 +3558,8 @@ export default function SessionScreen() {
     void (async () => {
       const options = await loadMobileNewTabAgentOptions({
         client,
-        worktreeId
+        worktreeId,
+        catalogSnapshot: agentCatalog
       })
       if (stale) {
         return
@@ -3679,7 +3576,7 @@ export default function SessionScreen() {
     return () => {
       stale = true
     }
-  }, [client, connState, pendingDiffNotesDelivery, showCreateTabDrawer, worktreeId])
+  }, [agentCatalog, client, connState, pendingDiffNotesDelivery, showCreateTabDrawer, worktreeId])
 
   async function handleCreateTerminal(
     agent?: MobileNewTabAgentOption['agent'],
@@ -3706,19 +3603,18 @@ export default function SessionScreen() {
         worktree: `id:${worktreeId}`,
         afterTabId: activeSessionTabId ?? undefined,
         clientMutationId,
-        ...(options?.startupCommand ? { command: options.startupCommand } : {}),
-        ...(options?.startupCommandDelivery
-          ? { startupCommandDelivery: options.startupCommandDelivery }
-          : {}),
-        ...(options?.agentPrompt ? { agentPrompt: options.agentPrompt } : {}),
-        ...(agent ? { agent } : {}),
+        ...buildMobileNewTabCreateFields({
+          agent,
+          agentPrompt: options?.agentPrompt,
+          startupCommand: options?.startupCommand,
+          startupCommandDelivery: options?.startupCommandDelivery
+        }),
         activate: false,
         select: true,
         navigation: 'caller'
       })
       if (response.ok) {
-        const result = (response as RpcSuccess).result as TerminalCreateResult
-        const created = result.tab
+        const created = readMobileNewTabCreatedTerminal((response as RpcSuccess).result)
         // Why: unsubscribe the old terminal so the server restores its desktop dims; otherwise its restore timer is never set.
         const prev = activeHandleRef.current
         if (prev) {
@@ -3812,16 +3708,18 @@ export default function SessionScreen() {
         setCreateError(message)
         if (options?.errorToast) {
           triggerError()
-          showToast(message, 1800)
         }
+        showToast(message, 1800)
       }
-    } catch {
-      const message = options?.errorToast ?? 'Failed to create terminal'
+    } catch (error) {
+      const message =
+        options?.errorToast ??
+        (error instanceof Error ? error.message : 'Failed to create terminal')
       setCreateError(message)
       if (options?.errorToast) {
         triggerError()
-        showToast(message, 1800)
       }
+      showToast(message, 1800)
     } finally {
       creatingTerminalRef.current = false
       setCreating(false)
@@ -4656,61 +4554,81 @@ export default function SessionScreen() {
               <View
                 style={styles.terminalFrame}
                 onLayout={(e) => {
-                  terminalFrameHeightRef.current = e.nativeEvent.layout.height
-                  // Why: notify height imperatively so dock settling re-fits the PTY without rerendering SessionScreen.
+                  // Trigger a refit only when the width actually changes (sidebar
+                  // resize, fold, rotation) — avoids churn on height-only changes.
+                  // The inner pane area owns the fit HEIGHT so a launch-notice
+                  // banner shrinks the terminal viewport instead of overlapping it.
                   const nextWidth = Math.round(e.nativeEvent.layout.width)
-                  const nextHeight = Math.round(e.nativeEvent.layout.height)
                   setTerminalFrameWidth((prev) => (prev === nextWidth ? prev : nextWidth))
-                  notifyTerminalFrameHeight(nextHeight)
                 }}
               >
-                {terminals.map((terminal) => (
-                  <TerminalPaneView
-                    key={terminal.handle}
-                    handle={terminal.handle}
-                    active={terminal.handle === activeHandle}
-                    keyboardLift={terminal.handle === activeHandle ? activeTerminalKeyboardLift : 0}
-                    terminalTheme={terminal.terminalTheme}
-                    textScale={terminalTextScale}
-                    onTextScaleChange={(scale) => {
-                      // Why: pinch-to-zoom reports a new preset; persist it so the size sticks across panes and launches.
-                      setTerminalTextScale(scale)
-                      void saveTerminalTextScale(scale)
-                    }}
-                    onRef={setTerminalWebViewRef}
-                    onWebReady={handleTerminalWebReady}
-                    onSelectionMode={handleSelectionMode}
-                    onSelectionCopy={handleSelectionCopy}
-                    onSelectionEvicted={handleSelectionEvicted}
-                    onModesChanged={handleModesChanged}
-                    onKeyboardAvoidanceMetrics={handleKeyboardAvoidanceMetrics}
-                    onHaptic={handleHaptic}
-                    onTerminalInput={handleTerminalInput}
-                    onTerminalQueryReply={handleTerminalQueryReply}
-                    onTerminalTap={handleTerminalTap}
-                    onFileTap={handleFileTap}
-                    onOpenUrl={handleTerminalOpenUrl}
+                {activeTerminalTab?.launchNotices ? (
+                  <AgentLaunchNoticeBanner
+                    notices={activeTerminalTab.launchNotices.notices}
+                    onDismiss={(code) => handleDismissLaunchNotice(activeTerminalTab, code)}
                   />
-                ))}
-                <MobileNativeChatOverlay
-                  controller={nativeChatController}
-                  onOpenFile={handleNativeChatFileTap}
-                  images={nativeChatImages}
-                  onMicPress={handleDictationToggle}
-                  micActive={dictation.isRecording}
-                  dictationMode={dictationMode}
-                  onMicPressIn={handleDictationPressIn}
-                  onMicPressOut={handleDictationPressOut}
-                  inputLockReason={nativeChatInputLockReason}
-                  sendErrorMessage={nativeChatSendError.message}
-                  onClearSendError={nativeChatSendError.clear}
-                  keyboardInset={keyboardLift}
-                />
-                {toastMessage && (
-                  <Animated.View pointerEvents="none" style={[styles.toast, toastAnimatedStyle]}>
-                    <Text style={styles.toastText}>{toastMessage}</Text>
-                  </Animated.View>
-                )}
+                ) : null}
+                <View
+                  style={styles.terminalPaneArea}
+                  onLayout={(e) => {
+                    const nextHeight = Math.round(e.nativeEvent.layout.height)
+                    terminalFrameHeightRef.current = nextHeight
+                    // Why: notify height imperatively so dock settling re-fits the
+                    // PTY without rerendering SessionScreen for layout callbacks.
+                    notifyTerminalFrameHeight(nextHeight)
+                  }}
+                >
+                  {terminals.map((terminal) => (
+                    <TerminalPaneView
+                      key={terminal.handle}
+                      handle={terminal.handle}
+                      active={terminal.handle === activeHandle}
+                      keyboardLift={
+                        terminal.handle === activeHandle ? activeTerminalKeyboardLift : 0
+                      }
+                      terminalTheme={terminal.terminalTheme}
+                      textScale={terminalTextScale}
+                      onTextScaleChange={(scale) => {
+                        // Why: pinch-to-zoom in the WebView reports a new preset; persist
+                        // it so the size sticks across panes and app launches.
+                        setTerminalTextScale(scale)
+                        void saveTerminalTextScale(scale)
+                      }}
+                      onRef={setTerminalWebViewRef}
+                      onWebReady={handleTerminalWebReady}
+                      onSelectionMode={handleSelectionMode}
+                      onSelectionCopy={handleSelectionCopy}
+                      onSelectionEvicted={handleSelectionEvicted}
+                      onModesChanged={handleModesChanged}
+                      onKeyboardAvoidanceMetrics={handleKeyboardAvoidanceMetrics}
+                      onHaptic={handleHaptic}
+                      onTerminalInput={handleTerminalInput}
+                      onTerminalQueryReply={handleTerminalQueryReply}
+                      onTerminalTap={handleTerminalTap}
+                      onFileTap={handleFileTap}
+                      onOpenUrl={handleTerminalOpenUrl}
+                    />
+                  ))}
+                  <MobileNativeChatOverlay
+                    controller={nativeChatController}
+                    onOpenFile={handleNativeChatFileTap}
+                    images={nativeChatImages}
+                    onMicPress={handleDictationToggle}
+                    micActive={dictation.isRecording}
+                    dictationMode={dictationMode}
+                    onMicPressIn={handleDictationPressIn}
+                    onMicPressOut={handleDictationPressOut}
+                    inputLockReason={nativeChatInputLockReason}
+                    sendErrorMessage={nativeChatSendError.message}
+                    onClearSendError={nativeChatSendError.clear}
+                    keyboardInset={keyboardLift}
+                  />
+                  {toastMessage && (
+                    <Animated.View pointerEvents="none" style={[styles.toast, toastAnimatedStyle]}>
+                      <Text style={styles.toastText}>{toastMessage}</Text>
+                    </Animated.View>
+                  )}
+                </View>
               </View>
             )}
 

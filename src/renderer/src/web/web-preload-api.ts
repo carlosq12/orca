@@ -19,6 +19,12 @@ import type {
   AiVaultPrepareSessionResumeArgs,
   AiVaultPrepareSessionResumeResult
 } from '../../../shared/ai-vault-resume-preparation'
+import type {
+  AgentLaunchSpawnRequest,
+  AgentLaunchVaultResumeCopyResult,
+  AgentLaunchVaultResumeDetailsResult,
+  AgentLaunchVaultResumeEntry
+} from '../../../shared/agent-launch-spawn-request'
 import { buildNativeChatUnsubscribe } from '../../../shared/native-chat-stream-unsubscribe'
 import type {
   ComputerUsePermissionSetupResult,
@@ -44,6 +50,7 @@ import type {
   WorkspaceSessionState
 } from '../../../shared/workspace-session-state-types'
 import type {
+  CreateWorktreeResult,
   ForceDeleteWorktreeBranchResult,
   RemoveWorktreeResult
 } from '../../../shared/worktree/create-types'
@@ -86,6 +93,11 @@ import {
 } from '../../../shared/execution-host'
 import { toRuntimeWorktreeSelector } from '../runtime/runtime-worktree-selector'
 import { callAbortableRuntimeEnvironment } from '../runtime/abortable-runtime-environment-call'
+import type {
+  WorktreeRetryAgentLaunchResult,
+  ForgetUnknownAgentLaunchResult
+} from '../../../shared/agent-launch-worktree-recovery'
+import type { PendingAgentLaunchSummary } from '../../../shared/agent-launch-pending-summary'
 import { normalizeDisabledTuiAgents } from '../../../shared/tui-agent-selection'
 import {
   normalizeTuiAgentArgsRecord,
@@ -135,6 +147,8 @@ import { parseWebPairingInput } from './web-pairing'
 import { copyClipboardTextViaExecCommand } from './web-clipboard-copy-fallback'
 import { WebRuntimeClient } from './web-runtime-client'
 import { isWebRuntimeUnauthorizedError } from './web-runtime-client-error'
+import { createWebAgentCatalogSync } from './web-agent-catalog-sync'
+import { subscribeAgentCatalogRevision } from '@/runtime/agent-catalog-revision-event'
 import { RuntimeRpcCallQueuePool } from '../../../shared/runtime-rpc-call-queue'
 import {
   assertClipboardTextWriteWithinLimitWithYield,
@@ -156,6 +170,11 @@ import {
   type FeatureInteractionState
 } from '../../../shared/feature-interactions'
 import { normalizeContextualTourIds, type ContextualTourId } from '../../../shared/contextual-tours'
+import { AGENT_LAUNCH_IDENTITY_RUNTIME_CAPABILITY } from '../../../shared/protocol-version'
+import {
+  resolveRemoteWorktreeCreateLaunchParams,
+  type RemoteWorktreeCreateLaunchParams
+} from './worktree-create-launch-compat'
 import { translate } from '@/i18n/i18n'
 import { translateHostAccessLinkError } from '@/lib/remote-pairing-copy'
 import { getDefaultCreateProjectParent } from '@/components/sidebar/create-project-defaults'
@@ -518,11 +537,26 @@ export const GITLAB_WEB_RPC_METHODS = {
 
 const WEB_KEYBINDING_PLATFORMS: readonly KeybindingPlatform[] = ['darwin', 'linux', 'win32']
 const webKeybindingListeners = new Set<(snapshot: KeybindingFileSnapshot) => void>()
+const webSettingsListeners = new Set<(updates: Partial<GlobalSettings>) => void>()
+
+function notifyWebSettingsListeners(updates: Partial<GlobalSettings>): void {
+  for (const listener of Array.from(webSettingsListeners)) {
+    listener(updates)
+  }
+}
+
+const webAgentCatalogSync = createWebAgentCatalogSync({
+  call: (method, params) => callRuntimeEnvelope(method, params, 15_000),
+  isPaired: () => requireActiveEnvironmentOrNull() !== null,
+  // The revision key is what `useLocalAgentCatalog` watches to refetch.
+  onRevisionApplied: (revision) => notifyWebSettingsListeners({ agentCatalogRevision: revision })
+})
 
 export function installWebPreloadApi(): void {
   activeEnvironment = readStoredWebRuntimeEnvironment()
   const webWindow = window as unknown as { __ORCA_WEB_CLIENT__?: boolean }
   webWindow.__ORCA_WEB_CLIENT__ = true
+  subscribeAgentCatalogRevision((revision) => webAgentCatalogSync.announceRevision(revision))
   window.electron = createFallbackProxy(['electron']) as Window['electron']
   window.api = withFallback(createWebPreloadApi(), []) as PreloadApi
 }
@@ -772,7 +806,27 @@ function createWebPreloadApi(): Partial<PreloadApi> {
       },
       updatePRBotAuthorOverride: (args) => updateRuntimePRBotAuthorOverride(args),
       listFonts: () => Promise.resolve([]),
-      onChanged: () => noopUnsubscribe
+      onChanged: (callback) => {
+        webSettingsListeners.add(callback)
+        return () => {
+          webSettingsListeners.delete(callback)
+        }
+      },
+      // Why: agent catalog/reference AUTHORING is desktop-only, but the read is not:
+      // getLocal re-projects the host's synced catalog so custom agents stay
+      // selectable here. The authoring endpoints keep rejecting like the other
+      // desktop-only IPC surfaces stubbed in this file.
+      agentCatalog: {
+        getLocal: () => webAgentCatalogSync.getLocal(),
+        mutate: () => Promise.reject(new Error('not_available_on_paired_web')),
+        getLocalDraft: () => Promise.reject(new Error('not_available_on_paired_web')),
+        referenceSummary: () => Promise.reject(new Error('not_available_on_paired_web')),
+        baseDisableImpact: () => Promise.reject(new Error('not_available_on_paired_web'))
+      },
+      agentReferences: {
+        getLocal: () => Promise.reject(new Error('not_available_on_paired_web')),
+        mutate: () => Promise.reject(new Error('not_available_on_paired_web'))
+      }
     } satisfies Partial<WebSettingsApi> as unknown as WebSettingsApi,
     agentAwake: {
       getStatus: async () => {
@@ -1650,14 +1704,36 @@ function createAiVaultApi(): NonNullable<Partial<PreloadApi>['aiVault']> {
     listSubagentSessions: () => Promise.resolve({ sessions: [], issues: [] }),
     // Why: full first-prompt re-parse is local-FS only; web/runtime falls back to preview text.
     getFirstUserPrompt: () => Promise.resolve({ prompt: null }),
-    // Why: session deletion is local-only and has no runtime RPC; a web
-    // client's sessions are runtime-hosted, so report the same non-local
-    // rejection the UI already gates on rather than pretend to delete.
+    // Session deletion is local-only; runtime-hosted web sessions are rejected.
     deleteSession: (args: AiVaultDeleteSessionArgs) =>
       Promise.resolve({
         outcome: 'rejected',
         agent: args.agent,
         reason: 'non-local-host' as const
+      }),
+    // Why: the browser client echoes only the entry's identity — never its
+    // filePath (trusted desktop IPC only). The paired server re-validates against
+    // its own scan and re-derives the transcript path before assembling.
+    resumeCommand: (entry: AgentLaunchVaultResumeEntry, targetPlatform?: NodeJS.Platform) =>
+      callRuntimeResult<AgentLaunchVaultResumeCopyResult>('aiVault.resumeCommand', {
+        entry: {
+          executionHostId: entry.executionHostId,
+          agent: entry.agent,
+          sessionId: entry.sessionId,
+          ...(entry.resumeLocator ? { resumeLocator: entry.resumeLocator } : {})
+        },
+        // Additive: a host that predates this ignores it and keeps quoting for
+        // its own platform, which is the pre-change behavior.
+        ...(targetPlatform ? { targetPlatform } : {})
+      }),
+    resumeDetails: (entry: AgentLaunchVaultResumeEntry) =>
+      callRuntimeResult<AgentLaunchVaultResumeDetailsResult>('aiVault.resumeDetails', {
+        entry: {
+          executionHostId: entry.executionHostId,
+          agent: entry.agent,
+          sessionId: entry.sessionId,
+          ...(entry.resumeLocator ? { resumeLocator: entry.resumeLocator } : {})
+        }
       }),
     onWindowFocused: () => noopUnsubscribe
   }
@@ -1826,7 +1902,11 @@ function createWorktreesApi(): NonNullable<Partial<PreloadApi>['worktrees']> {
     listAll: () => listAllRuntimeWorktrees(),
     create: async (args) => {
       invalidateRuntimeWorktreeCaches()
-      const owned = await callRuntimeResultWithOwner<{ worktree: Worktree }>('worktree.create', {
+      const launchParams = await resolveWebWorktreeCreateLaunchParams(args.agentLaunch)
+      // Legacy fallback carries the id in startupAgent; an empty client command
+      // must not ride along or the old host spawns a bare shell instead.
+      const dropEmptyStartupCommand = 'startupAgent' in launchParams && args.startup?.command === ''
+      const owned = await callRuntimeResultWithOwner<CreateWorktreeResult>('worktree.create', {
         repo: args.repoId,
         name: args.name,
         // Absent means user-typed, which is what the host must assume — so send it only when true.
@@ -1852,7 +1932,7 @@ function createWorktreesApi(): NonNullable<Partial<PreloadApi>['worktrees']> {
         pendingFirstAgentMessageRename: args.pendingFirstAgentMessageRename,
         ...(args.startup
           ? {
-              startupCommand: args.startup.command,
+              ...(dropEmptyStartupCommand ? {} : { startupCommand: args.startup.command }),
               ...(args.startup.env ? { startupEnv: args.startup.env } : {}),
               ...(args.startup.launchConfig
                 ? { startupLaunchConfig: args.startup.launchConfig }
@@ -1866,8 +1946,12 @@ function createWorktreesApi(): NonNullable<Partial<PreloadApi>['worktrees']> {
         parentWorkspace: args.parentWorkspace,
         workspaceStatus: args.workspaceStatus,
         manualOrder: args.manualOrder,
-        automationProvenanceRequest: args.automationProvenanceRequest
+        automationProvenanceRequest: args.automationProvenanceRequest,
+        ...launchParams
       })
+      if (!('worktree' in owned.result)) {
+        return owned.result
+      }
       return {
         ...owned.result,
         worktree: withRuntimeWorktreeOwner(owned.result.worktree, owned.hostId)
@@ -1955,7 +2039,56 @@ function createWorktreesApi(): NonNullable<Partial<PreloadApi>['worktrees']> {
     persistSortOrder: async ({ orderedIds }) => {
       await callRuntimeResult('worktree.persistSortOrder', { orderedIds })
     },
-    // Why: the capture lives in desktop main memory, unexposed over pairing; the dialog falls back to the persisted excerpt.
+    retryAgentLaunch: async ({ worktreeId, expectedFailureId, clientMutationId, action }) =>
+      callRuntimeResult<WorktreeRetryAgentLaunchResult>('worktree.retryAgentLaunch', {
+        worktree: toRuntimeWorktreeSelector(worktreeId),
+        expectedFailureId,
+        clientMutationId,
+        action
+      }),
+    forgetAgentLaunch: async ({ worktreeId, expectedOperationId, clientMutationId }) =>
+      callRuntimeResult<ForgetUnknownAgentLaunchResult>('worktree.forgetAgentLaunch', {
+        worktree: toRuntimeWorktreeSelector(worktreeId),
+        expectedOperationId,
+        clientMutationId
+      }),
+    // Why: the revoked-principal forget is a local-desktop-owner-only override with
+    // no runtime RPC (plan :498 "no remote caller gets this override"). A paired web
+    // client rejects clean rather than routing it.
+    forgetRevokedRemoteAgentLaunch: () =>
+      Promise.reject(
+        new Error('Forgetting a revoked device’s launch is unavailable in paired web clients.')
+      ),
+    retryBackgroundAgentLaunch: async ({
+      attemptId,
+      expectedFailureId,
+      clientMutationId,
+      action
+    }) =>
+      callRuntimeResult<WorktreeRetryAgentLaunchResult>('worktree.retryBackgroundAgentLaunch', {
+        attemptId,
+        expectedFailureId,
+        clientMutationId,
+        action
+      }),
+    forgetBackgroundAgentLaunch: async ({ attemptId, expectedOperationId, clientMutationId }) =>
+      callRuntimeResult<ForgetUnknownAgentLaunchResult>('worktree.forgetBackgroundAgentLaunch', {
+        attemptId,
+        expectedOperationId,
+        clientMutationId
+      }),
+    pendingAgentLaunchSummary: async () =>
+      callRuntimeResult<PendingAgentLaunchSummary>('worktree.pendingAgentLaunchSummary', {}),
+    unknownAgentLaunchSiblingCount: async ({ worktreeId }) =>
+      callRuntimeResult<{ count: number }>('worktree.unknownAgentLaunchSiblingCount', {
+        worktree: toRuntimeWorktreeSelector(worktreeId)
+      }),
+    forgetUnknownAgentLaunchSiblings: async ({ worktreeId }) =>
+      callRuntimeResult<{ forgottenCount: number }>('worktree.forgetUnknownAgentLaunchSiblings', {
+        worktree: toRuntimeWorktreeSelector(worktreeId)
+      }),
+    // Why: the capture lives in desktop main memory and is not exposed over
+    // pairing; the dialog falls back to the persisted excerpt on web clients.
     getBranchRenameFailureOutput: async () => null,
     onChanged: () => noopUnsubscribe,
     onGitStatusMetadataChanged: () => noopUnsubscribe,
@@ -3331,6 +3464,9 @@ function createPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
     spawn: () => Promise.reject(new Error('Local PTYs are unavailable in the web client.')),
     write: () => {},
     writeAccepted: () => Promise.resolve(false),
+    // Web panes dismiss via the session.tabs.dismissLaunchNotice runtime RPC;
+    // this local-IPC stub is never the real path, so it fails closed.
+    dismissLaunchNotice: () => Promise.resolve({ ok: false, changed: false }),
     resize: () => {},
     claimViewport: () => {},
     reportGeometry: () => {},
@@ -3715,6 +3851,23 @@ async function getRemoteRuntimeStatus(): Promise<RuntimeStatus> {
   return callRuntimeResult<RuntimeStatus>('status.get', undefined, 15_000)
 }
 
+async function remoteHostSupportsAgentLaunchIdentity(): Promise<boolean> {
+  try {
+    const status = await getRemoteRuntimeStatus()
+    return status.capabilities?.includes(AGENT_LAUNCH_IDENTITY_RUNTIME_CAPABILITY) === true
+  } catch {
+    // CLI/mobile parity: an unreachable probe reads as unsupported and degrades
+    // to the legacy id path every host still accepts for built-ins.
+    return false
+  }
+}
+
+function resolveWebWorktreeCreateLaunchParams(
+  agentLaunch: AgentLaunchSpawnRequest | undefined
+): Promise<RemoteWorktreeCreateLaunchParams> {
+  return resolveRemoteWorktreeCreateLaunchParams(agentLaunch, remoteHostSupportsAgentLaunchIdentity)
+}
+
 function getClientForEnvironment(environment: StoredWebRuntimeEnvironment): WebRuntimeClient {
   if (manuallyDisconnectedEnvironmentIds.has(environment.id)) {
     throw new Error('runtime_manually_disconnected')
@@ -3893,7 +4046,9 @@ async function getRuntimeBackedStoredSettings(): Promise<GlobalSettings> {
   try {
     const result = await callRuntimeResult<{ settings: Partial<GlobalSettings> }>(
       'settings.get',
-      undefined,
+      // Why: the catalog is up to 512 KiB and comes from settings.agentCatalog.get;
+      // an old host ignores this param and its piggybacked copy is discarded here.
+      { includeAgentCatalog: false },
       15_000
     )
     const runtimeSettings: Partial<GlobalSettings> = {}

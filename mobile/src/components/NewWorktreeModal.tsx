@@ -34,15 +34,20 @@ import { isMobileTuiAgentEnabled } from '../tasks/mobile-tui-agents'
 import type { PersistedTrustedOrcaHooks } from '../../../src/shared/orca-yaml-hook-types'
 import type { Repo as SharedRepo } from '../../../src/shared/repo-types'
 import type { TuiAgent } from '../../../src/shared/tui-agent'
+import { hostAgentCatalogReadOnlyNotice } from '../tasks/mobile-agent-catalog-projection'
+import { buildInteractiveLaunchParams } from './interactive-worktree-launch-params'
 import type { SshConnectionState } from '../../../src/shared/ssh-types'
 import { getProjectIdentityKey } from '../../../src/shared/project-host-setup-projection'
 import {
+  buildNewWorktreePickerOptions,
+  hostDefaultMatchesNewWorktreePreview,
   NEW_WORKTREE_AGENT_OPTIONS as AGENT_OPTIONS,
-  NEW_WORKTREE_BLANK_AGENT as BLANK_TERMINAL,
   pickPreferredNewWorktreeAgent,
   resolveNewWorktreeAgentSelection,
   type NewWorktreeAgentOption as AgentOption
 } from './new-worktree-agent-selection'
+import { resolveNewWorktreeAgentIdentitySupport } from './new-worktree-agent-identity-support'
+import { useAgentCatalogSnapshot } from './use-agent-catalog-snapshot'
 import { getCachedRepos, setCachedRepos } from '../cache/repo-cache'
 import { useLastVisitedWorktreeRepoId } from '../worktree/use-last-visited-worktree-repo'
 import {
@@ -53,7 +58,6 @@ import {
 import { createBlankWorkspace } from '../tasks/blank-workspace-create'
 import { createWorkspaceFromComposerSource } from '../tasks/source-workspace-create'
 import { useNewWorktreeRuntimeCapabilities } from '../tasks/worktree-create-capability'
-import { normalizeWorkspaceAgent } from '../tasks/workspace-agent-selection'
 import {
   filterAvailableTaskProviders,
   normalizeVisibleTaskProviders,
@@ -236,6 +240,7 @@ function NewWorktreeModalContent({
     () => getComposerRepoWorktreeBranches(existingWorktrees ?? [], selectedRepo?.id ?? null),
     [existingWorktrees, selectedRepo]
   )
+  const agentCatalog = useAgentCatalogSnapshot(hostId)
 
   const composer = useMobileComposerSource({
     client,
@@ -266,7 +271,8 @@ function NewWorktreeModalContent({
     selectedAgent: selectedAgentState,
     agentOverridden: agentOverriddenState,
     runtimeSettings,
-    detectedAgentIds
+    detectedAgentIds,
+    catalogSnapshot: agentCatalog
   })
   // Why: agent preference repair is pure render dataflow; doing it here
   // avoids a stale selected-agent commit while preserving user overrides.
@@ -365,7 +371,8 @@ function NewWorktreeModalContent({
       // on the probes (a first-open preflight.check can take seconds) widens the
       // window where an already-trusted setup hook spuriously re-prompts on create.
       const [settingsRes, uiRes] = await Promise.allSettled([
-        client.sendRequest('settings.get'),
+        // The catalog arrives via useAgentCatalogSnapshot, so opt this read out of the piggyback.
+        client.sendRequest('settings.get', { includeAgentCatalog: false }),
         client.sendRequest('ui.get')
       ])
       if (stale) {
@@ -589,7 +596,9 @@ function NewWorktreeModalContent({
       }
       let latestRuntimeSettings = runtimeSettings
       try {
-        const settingsResponse = await client.sendRequest('settings.get')
+        const settingsResponse = await client.sendRequest('settings.get', {
+          includeAgentCatalog: false
+        })
         if (settingsResponse.ok) {
           const result = (settingsResponse as RpcSuccess).result as { settings: RuntimeSettings }
           latestRuntimeSettings = result.settings
@@ -598,15 +607,41 @@ function NewWorktreeModalContent({
       } catch {
         // Best-effort refresh; the runtime validates the same setting before spawning.
       }
+      const hasIdentityCapability = await resolveNewWorktreeAgentIdentitySupport({
+        client,
+        selectedAgent,
+        catalogSnapshot: agentCatalog
+      })
       if (
         selectedAgent.id !== '__blank__' &&
         !isMobileTuiAgentEnabled(selectedAgent.id, latestRuntimeSettings?.disabledTuiAgents)
       ) {
-        setSelectedAgent(pickPreferredNewWorktreeAgent(latestRuntimeSettings, detectedAgentIds))
+        setSelectedAgent(
+          pickPreferredNewWorktreeAgent(latestRuntimeSettings, detectedAgentIds, agentCatalog)
+        )
         setAgentOverridden(false)
         setError('Selected agent is disabled. Choose an enabled agent before creating.')
         return
       }
+
+      // Capable hosts own launch resolution: send the agent identity only and let the
+      // host derive the command + env. Incapable hosts keep the base startupAgent path.
+      const launchParams = hasIdentityCapability
+        ? buildInteractiveLaunchParams({
+            selectedAgentId: selectedAgent.id,
+            hasIdentityCapability: true,
+            // Defer only when the host's default resolves to the previewed agent;
+            // target detection narrows the preview but not the host's default.
+            deferToHostDefault:
+              !selectedAgentResolution.agentOverridden &&
+              hostDefaultMatchesNewWorktreePreview(
+                latestRuntimeSettings,
+                detectedAgentIds,
+                agentCatalog
+              ),
+            legacyCommand: undefined
+          })
+        : undefined
 
       // Why: blank name field — match desktop behavior by computing the
       // next available marine-creature name at submit time and passing it
@@ -662,7 +697,10 @@ function NewWorktreeModalContent({
             selection: createSelection,
             targetRepoId: selectedRepo.id,
             setupDecision,
-            agent: { choice: normalizeWorkspaceAgent(selectedAgent.id) ?? 'blank' },
+            agent: {
+              choice: selectedAgent.id === '__blank__' ? 'blank' : selectedAgent.id,
+              launchParams
+            },
             workspaceName: trimmedName || undefined,
             note: trimmedNote,
             nameIsAutoManaged: composer.isNameAutoManaged,
@@ -676,6 +714,7 @@ function NewWorktreeModalContent({
             // is needed — desktop's seeded composer needs one (useComposerState `nameWasGenerated`).
             nameWasGenerated: !trimmedName,
             createdWithAgentId,
+            launchParams,
             comment: trimmedNote,
             setupDecision,
             supportsIdempotentCutoverRetry: getWorktreeCreateCutoverSupport()
@@ -700,20 +739,11 @@ function NewWorktreeModalContent({
     !creating &&
     !sshGate.requiresConnection &&
     (!needsSetupChoice || setupDecisionChoice != null)
-  const visibleAgentOptions =
-    detectedAgentIds === null
-      ? AGENT_OPTIONS.filter(
-          (agent) =>
-            agent.id !== '__blank__' &&
-            isMobileTuiAgentEnabled(agent.id, runtimeSettings?.disabledTuiAgents)
-        )
-      : AGENT_OPTIONS.filter(
-          (agent) =>
-            agent.id !== '__blank__' &&
-            detectedAgentIds.has(agent.id) &&
-            isMobileTuiAgentEnabled(agent.id, runtimeSettings?.disabledTuiAgents)
-        )
-  const pickerAgentOptions = [...visibleAgentOptions, BLANK_TERMINAL]
+  const pickerAgentOptions = buildNewWorktreePickerOptions({
+    snapshot: agentCatalog,
+    detectedAgentIds,
+    disabledTuiAgents: runtimeSettings?.disabledTuiAgents
+  })
   const projectPickerItems = useMemo(() => buildNewWorkspaceProjectOptions(repos), [repos])
   const selectedProjectId = selectedRepo ? getProjectIdentityKey(selectedRepo) : null
   const selectedProject =
@@ -1062,6 +1092,7 @@ function NewWorktreeModalContent({
       <PickerListDrawer
         visible={visible && drawerView === 'agent'}
         title="Agent"
+        subtitle={hostAgentCatalogReadOnlyNotice(agentCatalog)}
         items={pickerAgentOptions}
         selectedId={selectedAgent.id}
         onSelect={(agent) => {

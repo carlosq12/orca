@@ -314,6 +314,8 @@ import { AutomationService } from './automations/service'
 import { createHeadlessAutomationOutputSnapshotBuffer } from './automations/headless-dispatch'
 import { buildHeadlessAutomationWorktreeCreateArgs } from './automations/headless-workspace-create'
 import { AgentAwakeService } from './agent-awake-service'
+import { initHostAgentLaunchOperationStorePersistence } from './agent-launch/agent-launch-operation-store-persistence'
+import { initHostAgentSessionRecordStorePersistence } from './agent-launch/agent-session-record-store-persistence'
 import { normalizeComputerAwakeMode } from '../shared/computer-awake-mode'
 import { registerSystemResumeBroadcast } from './system-resume-broadcast'
 import { settleTeardownWithinDeadline } from './quit-teardown-deadline'
@@ -2339,6 +2341,9 @@ void app.whenReady().then(async () => {
   }
   wslHookRelayManager.setManagedHookSettingsResolver(() => store?.getSettings() ?? null)
   logStartupMilestone('store-loaded')
+  // Rehydrate launch ledgers before any IPC or runtime launch surface can use them.
+  initHostAgentLaunchOperationStorePersistence(app.getPath('userData'))
+  initHostAgentSessionRecordStorePersistence(app.getPath('userData'))
   // Why: apply initial fallback WSL distro from store settings for global git/CLI calls.
   setDefaultWslDistroOverride(store.getSettings().terminalWindowsWslDistro ?? null)
   store.onSettingsChanged((updates, settings) => {
@@ -2687,6 +2692,7 @@ void app.whenReady().then(async () => {
       )
   }
   const runtimeService = new OrcaRuntimeService(store, stats, {
+    agentCatalogStore: store ?? undefined,
     agentSessionClaimSigner: loadAgentSessionClaimSigner(
       getProfileUserDataPath(),
       getProfileUserDataPath()
@@ -2742,6 +2748,13 @@ void app.whenReady().then(async () => {
   automations = new AutomationService(store, {
     claudeUsage,
     codexUsage,
+    classifyAgentLaunch: (automation, run, target) =>
+      runtimeService.classifyAgentLaunchForAutomation(
+        automation.agentId,
+        target.repo,
+        run.id,
+        target.cwd
+      ),
     // Why: desktop clients mirror remote-host automations, but only a server process should execute remote_host_service-owned schedules.
     allowRemoteHostScheduling: isServeMode,
     headlessDispatcher: isServeMode
@@ -2762,18 +2775,20 @@ void app.whenReady().then(async () => {
                 repo: target.repo
               })
             })
-            terminalHandle = created.startupTerminal?.handle ?? ''
-            terminalSessionId = created.startupTerminal?.tabId ?? null
-            terminalPaneKey = created.startupTerminal?.paneKey ?? null
-            terminalPtyId = created.startupTerminal?.ptyId ?? null
             workspaceId = created.worktree.id
             workspaceDisplayName = created.worktree.displayName ?? null
-            if (!terminalHandle) {
-              throw new Error(
-                created.warning ||
-                  'Automation workspace was created, but no agent terminal started.'
-              )
-            }
+            // Launch AFTER create (renderer-dispatch parity): the launch resolver
+            // needs the authoritative worktree path for custom-agent variables,
+            // which does not exist yet on the create-time legacy startup arm.
+            const terminal = await runtimeService.launchAgentTerminal(`id:${workspaceId}`, {
+              agent: automation.agentId,
+              prompt: automation.prompt,
+              title: run.title
+            })
+            terminalHandle = terminal.handle
+            terminalSessionId = terminal.tabId ?? null
+            terminalPaneKey = terminal.paneKey ?? null
+            terminalPtyId = terminal.ptyId ?? null
           } else {
             if (!automation.workspaceId) {
               throw new Error('The target workspace is no longer available.')

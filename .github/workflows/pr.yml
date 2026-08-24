@@ -733,6 +733,98 @@ jobs:
     with:
       test_files: ${{ needs.e2e-paths.outputs.test_files }}
 
+  # Why: §U10 requires the pure custom-agent resolver/tokenizer/startup/runtime
+  # suites to pass on every supported desktop OS (macOS/Linux/Windows) so
+  # platform-dependent behavior — shell quoting on PowerShell/cmd, ~ and WSL/SSH
+  # path translation, drive-letter mapping — is proven cross-OS, not just on
+  # Linux. The SSH throwaway-container e2e is a SEPARATE Ubuntu-only job because
+  # macOS/Windows GitHub runners cannot host a Linux Docker container.
+  # Why snake_case: verify derives each gate's env var from the job name by
+  # uppercasing it, and env vars cannot contain `-`. A kebab name also makes
+  # `needs.<job>.result` parse as subtraction instead of a property access.
+  custom_agent_platform:
+    name: Custom agent platform (${{ matrix.os }})
+    strategy:
+      # Run every OS to completion so a platform-specific failure is not masked
+      # by a fail-fast cancel on another leg.
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-2022
+          - macos-15
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      # Why: these suites are pure TypeScript — their resolver/spawn/runtime
+      # import closure references neither node-pty, better-sqlite3, nor electron
+      # — so skip postinstall native builds. That keeps the cross-OS matrix fast
+      # and free of Windows/macOS native-build flakiness while still exercising
+      # the platform-dependent resolution/quoting logic.
+      - name: Install dependencies (no native postinstall)
+        run: pnpm install --no-frozen-lockfile --prefer-frozen-lockfile=false --ignore-scripts
+
+      - name: Custom agent platform suites (resolver, tokenizer, startup, runtime)
+        run: pnpm test:custom-agent-platform
+
+  # Why required rather than folded into the advisory `e2e` job: this is the only
+  # lane that observes a real remote custom-agent launch (argv+env read from
+  # /proc inside a throwaway Docker SSH container). The path-filtered `e2e` job
+  # skips whenever a PR changes launch code without touching tests/e2e/**, and
+  # the release workflow only runs full E2E after publication — so remote launch
+  # would otherwise reach users unverified. Ubuntu-only: macOS/Windows runners
+  # cannot host a Linux Docker container.
+  ssh_custom_agent_e2e:
+    name: e2e ssh custom agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Why explicit: headless Electron still needs an X display, and the e2e
+      # workflow's equivalent lane installs it rather than trusting the image.
+      - name: Install xvfb
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+
+      # Why no SKIP_BUILD: this lane owns its build (no shared e2e artifact in
+      # PR checks), and globalSetup adds the SSH relay bundle because the runner
+      # script exports ORCA_E2E_SSH_DOCKER=1. Docker is preinstalled on
+      # ubuntu-latest.
+      - name: Run SSH custom-agent e2e
+        env:
+          ORCA_E2E_FORWARD_APP_LOGS: '1'
+        run: xvfb-run --auto-servernum pnpm run test:e2e:ssh-custom-agent
+
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces-pr-ssh-custom-agent
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
   verify:
     if: always()
     needs:
@@ -747,17 +839,21 @@ jobs:
       - managed_hook_node18
       - package
       - package_windows
+      - custom_agent_platform
+      - ssh_custom_agent_e2e
     runs-on: ubuntu-latest
 
     steps:
-      # Why: e2e is deliberately absent from needs. The suite is currently red on
-      # main (every scheduled run), so gating merges on it would block any PR that
-      # touches tests/e2e/** — including the ones fixing the suite. Until it is
-      # green the job runs and reports for E2E-path PRs without blocking. To flip
-      # it on: add `e2e` to needs, add E2E to the env below, and require
-      # `"$E2E" = success || skipped` after the loop — skipped is the normal
-      # result for a path-filtered job and must keep passing, so it has to be
-      # checked outside the loop or it would excuse the jobs above.
+      # Why: the path-filtered e2e job is deliberately absent from needs. That
+      # suite is currently red on main (every scheduled run), so gating merges on
+      # it would block any PR that touches tests/e2e/** — including the ones
+      # fixing the suite. Until it is green the job runs and reports for E2E-path
+      # PRs without blocking. To flip it on: add `e2e` to needs, add E2E to the
+      # env below, and require `"$E2E" = success || skipped` after the loop —
+      # skipped is the normal result for a path-filtered job and must keep
+      # passing, so it has to be checked outside the loop or it would excuse the
+      # jobs above. ssh_custom_agent_e2e is a different case: it is unfiltered,
+      # so `skipped` is never a legitimate result and it belongs in the loop.
       - name: Require successful checks
         env:
           CODE_PATHS: ${{ needs.code_paths.result }}
@@ -772,6 +868,8 @@ jobs:
           MANAGED_HOOK_NODE18: ${{ needs.managed_hook_node18.result }}
           PACKAGE: ${{ needs.package.result }}
           PACKAGE_WINDOWS: ${{ needs.package_windows.result }}
+          CUSTOM_AGENT_PLATFORM: ${{ needs.custom_agent_platform.result }}
+          SSH_CUSTOM_AGENT_E2E: ${{ needs.ssh_custom_agent_e2e.result }}
         run: |
           if [ "$CODE_PATHS" != "success" ]; then
             exit 1
@@ -809,7 +907,9 @@ jobs:
             "$TEST" \
             "$MANAGED_HOOK_NODE18" \
             "$PACKAGE" \
-            "$PACKAGE_WINDOWS"; do
+            "$PACKAGE_WINDOWS" \
+            "$CUSTOM_AGENT_PLATFORM" \
+            "$SSH_CUSTOM_AGENT_E2E"; do
             if [ "$result" != "success" ]; then
               exit 1
             fi
