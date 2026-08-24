@@ -22,6 +22,7 @@ import SidebarWorkspaceFilterSection from './SidebarWorkspaceFilterSection'
 import { getSidebarHostVisibilityLabel, shouldShowHostScopeControls } from './sidebar-host-options'
 import { useSidebarHostScopeOptions } from './use-sidebar-host-scope-options'
 import { SidebarHostScopeMenuSection } from './SidebarHostScopeMenuSection'
+import { SidebarAgentScopeMenuSection } from './SidebarAgentScopeMenuSection'
 import { PROJECT_ORDER_OPTIONS, SORT_OPTIONS } from './sidebar-workspace-option-items'
 import { WorktreeCardDisplayMenuSection } from './WorktreeCardDisplayMenuSection'
 import { translate } from '@/i18n/i18n'
@@ -48,6 +49,7 @@ const SidebarWorkspaceOptionsMenu = React.memo(function SidebarWorkspaceOptionsM
   const setWorkspaceHostScope = useAppStore((s) => s.setWorkspaceHostScope)
   const visibleWorkspaceHostIds = useAppStore((s) => s.visibleWorkspaceHostIds)
   const setVisibleWorkspaceHostIds = useAppStore((s) => s.setVisibleWorkspaceHostIds)
+  const filterAgentIds = useAppStore((s) => s.filterAgentIds)
   const sortBy = useAppStore((s) => s.sortBy)
   const setSortBy = useAppStore((s) => s.setSortBy)
   const groupBy = useAppStore((s) => s.groupBy)
@@ -81,6 +83,7 @@ const SidebarWorkspaceOptionsMenu = React.memo(function SidebarWorkspaceOptionsM
   const hasRepoFilter = selectedCount > 0
   const hasSleepingFilter = showSleepingWorkspaces !== DEFAULT_SHOW_SLEEPING_WORKSPACES
   const hasHostVisibilityFilter = visibleWorkspaceHostIds !== null
+  const hasAgentFilter = filterAgentIds != null
   // Why gated on the parent row: the exemption only narrows the list during the
   // "Hide sleeping" sweep, which is also the only time its row is rendered.
   const hasSleepingExemptionFilter = isSleepingSweepExemptionNarrowingList(
@@ -96,7 +99,8 @@ const SidebarWorkspaceOptionsMenu = React.memo(function SidebarWorkspaceOptionsM
     hideWorkspacesFromOtherDevices ||
     hasSleepingExemptionFilter ||
     hasRepoFilter ||
-    hasHostVisibilityFilter
+    hasHostVisibilityFilter ||
+    hasAgentFilter
   const activeFilterCount =
     (hasSleepingFilter ? 1 : 0) +
     (hideDefaultBranchWorkspace ? 1 : 0) +
@@ -106,6 +110,7 @@ const SidebarWorkspaceOptionsMenu = React.memo(function SidebarWorkspaceOptionsM
     (hideWorkspacesFromOtherDevices ? 1 : 0) +
     (hasSleepingExemptionFilter ? 1 : 0) +
     (hasHostVisibilityFilter ? 1 : 0) +
+    (hasAgentFilter ? 1 : 0) +
     selectedCount
   const activeFilterLabel = `${activeFilterCount} ${activeFilterCount === 1 ? 'filter' : 'filters'}`
   const sortLabel = SORT_OPTIONS.find((opt) => opt.id === sortBy)?.label ?? 'Sort'
@@ -173,27 +178,28 @@ const SidebarWorkspaceOptionsMenu = React.memo(function SidebarWorkspaceOptionsM
       >
         {/* Why: host + project filters share one section and the same single-row
             shell as Sort by (label left, value right) so the menu stays flat. */}
-        {(showHostScopeControls || repos.length > 1) && (
-          <>
-            <DropdownMenuLabel>
-              {translate('auto.components.sidebar.SidebarWorkspaceOptionsMenu.showSection', 'Show')}
-            </DropdownMenuLabel>
-            {showHostScopeControls && (
-              <SidebarHostScopeMenuSection
-                hostVisibilityLabel={hostVisibilityLabel}
-                hostOptions={hostOptions}
-                preserveWorkspaceBoardOpen={preserveWorkspaceBoardOpen}
-                setWorkspaceHostScope={setWorkspaceHostScope}
-                visibleWorkspaceHostIds={visibleWorkspaceHostIds}
-                setVisibleWorkspaceHostIds={setVisibleWorkspaceHostIds}
-              />
-            )}
+        <>
+          <DropdownMenuLabel>
+            {translate('auto.components.sidebar.SidebarWorkspaceOptionsMenu.showSection', 'Show')}
+          </DropdownMenuLabel>
+          {showHostScopeControls && (
+            <SidebarHostScopeMenuSection
+              hostVisibilityLabel={hostVisibilityLabel}
+              hostOptions={hostOptions}
+              preserveWorkspaceBoardOpen={preserveWorkspaceBoardOpen}
+              setWorkspaceHostScope={setWorkspaceHostScope}
+              visibleWorkspaceHostIds={visibleWorkspaceHostIds}
+              setVisibleWorkspaceHostIds={setVisibleWorkspaceHostIds}
+            />
+          )}
+          <SidebarAgentScopeMenuSection preserveWorkspaceBoardOpen={preserveWorkspaceBoardOpen} />
+          {repos.length > 1 && (
             <SidebarRepositoryFilterSection
               preserveWorkspaceBoardOpen={preserveWorkspaceBoardOpen}
             />
-            <DropdownMenuSeparator />
-          </>
-        )}
+          )}
+          <DropdownMenuSeparator />
+        </>
 
         <DropdownMenuLabel>
           {translate('auto.components.sidebar.SidebarWorkspaceOptionsMenu.dc0bb670bc', 'Group by')}

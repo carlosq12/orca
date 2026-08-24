@@ -55,6 +55,10 @@ import {
 } from '@/components/sidebar/visible-worktrees'
 import { isDefaultBranchWorkspace } from '@/components/sidebar/default-branch-workspace'
 import {
+  collectAgentTypesByWorktree,
+  worktreeMatchesAgentFilter
+} from '@/components/sidebar/workspace-agent-filter-evidence'
+import {
   EMPTY_PAIRED_DEVICE_IDS_BY_ENVIRONMENT,
   getPairedDeviceIdsByEnvironment,
   isWorkspaceFromOtherDevice
@@ -809,6 +813,7 @@ function WorktreeJumpPaletteContent({
   const hideWorkspacesFromOtherDevices = useAppStore((s) => s.hideWorkspacesFromOtherDevices)
   const showSleepingWorkspaces = useAppStore((s) => s.showSleepingWorkspaces)
   const alwaysShowDefaultBranchWorkspace = useAppStore((s) => s.alwaysShowDefaultBranchWorkspace)
+  const filterAgentIds = useAppStore((s) => s.filterAgentIds)
   const lastVisitedAtByWorktreeId = useAppStore((s) => s.lastVisitedAtByWorktreeId)
   const workspacePortScan = useAppStore((s) => s.workspacePortScan?.result ?? null)
   const openNewBrowserTabInActiveWorkspace = useAppStore(
@@ -981,69 +986,82 @@ function WorktreeJumpPaletteContent({
   )
 
   // Why: empty-query mirrors sidebar filters so Search opens on the same quiet list; typed search widens to global non-archived scope.
-  const emptyQueryVisibleWorktrees = useMemo(
-    () =>
-      allWorktrees.filter((worktree) => {
-        if (worktree.isArchived) {
-          return false
-        }
-        // Why: filtering here (not after search) keeps the whole pipeline —
-        // smart-sort, search, tab indexing — working on the narrowed set.
-        if (filterPredicate && !filterPredicate.matchesWorktree(worktree)) {
-          return false
-        }
-        if (hideDefaultBranchWorkspace && isDefaultBranchWorkspace(worktree)) {
-          return false
-        }
-        if (hideAutomationGeneratedWorkspaces && isAutomationGeneratedWorkspace(worktree)) {
-          return false
-        }
-        if (hideCliCreatedWorkspaces && isCliCreatedWorkspace(worktree)) {
-          return false
-        }
-        if (hideDetachedHeadWorkspaces && isDetachedHeadWorkspace(worktree)) {
-          return false
-        }
-        if (
-          hideWorkspacesFromOtherDevices &&
-          isWorkspaceFromOtherDevice(worktree, pairedDeviceIdsByEnvironment)
-        ) {
-          return false
-        }
-        if (
-          !showSleepingWorkspaces &&
-          // Why the exemption here too: Cmd+J re-implements the sidebar's
-          // filter pass, so the shared predicate is what keeps them in step.
-          !isSleepingSweepExemptWorkspace(worktree, alwaysShowDefaultBranchWorkspace) &&
-          isInactiveWorkspace(
-            worktree.id,
-            tabsByWorktree,
-            ptyIdsByTabId,
-            browserTabsByWorktree,
-            worktreeIdsWithLiveAgent
-          )
-        ) {
-          return false
-        }
-        return true
-      }),
-    [
-      allWorktrees,
-      alwaysShowDefaultBranchWorkspace,
-      browserTabsByWorktree,
-      filterPredicate,
-      hideAutomationGeneratedWorkspaces,
-      hideCliCreatedWorkspaces,
-      hideDefaultBranchWorkspace,
-      hideDetachedHeadWorkspaces,
-      hideWorkspacesFromOtherDevices,
-      pairedDeviceIdsByEnvironment,
-      ptyIdsByTabId,
-      showSleepingWorkspaces,
-      tabsByWorktree,
-      worktreeIdsWithLiveAgent
-    ]
-  )
+  const emptyQueryVisibleWorktrees = useMemo(() => {
+    const agentTypesByWorktree = filterAgentIds
+      ? collectAgentTypesByWorktree({
+          agentStatusByPaneKey,
+          retainedAgentsByPaneKey,
+          sleepingAgentSessionsByPaneKey,
+          tabsByWorktree
+        })
+      : null
+    return allWorktrees.filter((worktree) => {
+      if (worktree.isArchived) {
+        return false
+      }
+      // Why: filtering here (not after search) keeps the whole pipeline —
+      // smart-sort, search, tab indexing — working on the narrowed set.
+      if (filterPredicate && !filterPredicate.matchesWorktree(worktree)) {
+        return false
+      }
+      if (hideDefaultBranchWorkspace && isDefaultBranchWorkspace(worktree)) {
+        return false
+      }
+      if (hideAutomationGeneratedWorkspaces && isAutomationGeneratedWorkspace(worktree)) {
+        return false
+      }
+      if (hideCliCreatedWorkspaces && isCliCreatedWorkspace(worktree)) {
+        return false
+      }
+      if (hideDetachedHeadWorkspaces && isDetachedHeadWorkspace(worktree)) {
+        return false
+      }
+      if (
+        hideWorkspacesFromOtherDevices &&
+        isWorkspaceFromOtherDevice(worktree, pairedDeviceIdsByEnvironment)
+      ) {
+        return false
+      }
+      if (
+        !showSleepingWorkspaces &&
+        // Why the exemption here too: Cmd+J re-implements the sidebar's
+        // filter pass, so the shared predicate is what keeps them in step.
+        !isSleepingSweepExemptWorkspace(worktree, alwaysShowDefaultBranchWorkspace) &&
+        isInactiveWorkspace(
+          worktree.id,
+          tabsByWorktree,
+          ptyIdsByTabId,
+          browserTabsByWorktree,
+          worktreeIdsWithLiveAgent
+        )
+      ) {
+        return false
+      }
+      return worktreeMatchesAgentFilter(worktree, filterAgentIds, {
+        tabsByWorktree,
+        agentTypesByWorktree
+      })
+    })
+  }, [
+    agentStatusByPaneKey,
+    allWorktrees,
+    alwaysShowDefaultBranchWorkspace,
+    browserTabsByWorktree,
+    filterAgentIds,
+    filterPredicate,
+    hideAutomationGeneratedWorkspaces,
+    hideCliCreatedWorkspaces,
+    hideDefaultBranchWorkspace,
+    hideDetachedHeadWorkspaces,
+    hideWorkspacesFromOtherDevices,
+    pairedDeviceIdsByEnvironment,
+    ptyIdsByTabId,
+    retainedAgentsByPaneKey,
+    showSleepingWorkspaces,
+    sleepingAgentSessionsByPaneKey,
+    tabsByWorktree,
+    worktreeIdsWithLiveAgent
+  ])
 
   // Why: empty-query rows order by focus-recency (quiet/SSH worktrees stay visible) and exclude the current worktree, kept only in visibleWorktreesForState. See docs/cmd-j-empty-query-ordering.md.
   const { visibleWorktreesForState, switchableWorktreesForRows } = useMemo(

@@ -90,6 +90,11 @@ import {
 } from '../../../../shared/browser-page-zoom'
 import { persistedUIValuesEqual } from '../../../../shared/persisted-ui-equality'
 import {
+  normalizeFilterAgentIds,
+  resolvePersistedFilterAgentIds,
+  type FilterAgentIds
+} from '../../../../shared/workspace-agent-filter'
+import {
   normalizeExecutionHostOrder,
   normalizeExecutionHostScope,
   normalizeVisibleExecutionHostIds,
@@ -910,6 +915,8 @@ export type UISlice = {
   setHideWorkspacesFromOtherDevices: (v: boolean) => void
   alwaysShowDefaultBranchWorkspace: boolean
   setAlwaysShowDefaultBranchWorkspace: (v: boolean) => void
+  filterAgentIds: FilterAgentIds
+  setFilterAgentIds: (ids: FilterAgentIds) => void
   showDotfilesByWorktree: Record<string, boolean>
   setShowDotfilesForWorktree: (worktreeId: string, showDotfiles: boolean) => void
   toggleShowDotfilesForWorktree: (worktreeId: string) => void
@@ -2130,6 +2137,12 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
   setHideWorkspacesFromOtherDevices: (v) => set({ hideWorkspacesFromOtherDevices: v }),
   alwaysShowDefaultBranchWorkspace: true,
   setAlwaysShowDefaultBranchWorkspace: (v) => set({ alwaysShowDefaultBranchWorkspace: v }),
+  filterAgentIds: null,
+  setFilterAgentIds: (ids) => {
+    const filterAgentIds = normalizeFilterAgentIds(ids)
+    set({ filterAgentIds })
+    window.api.ui.set({ filterAgentIds }).catch(console.error)
+  },
 
   showDotfilesByWorktree: {},
   setShowDotfilesForWorktree: (worktreeId, showDotfiles) =>
@@ -2541,6 +2554,7 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
         // Why !== false: profiles written before #8873 have no key, and they are
         // precisely the ones showing the bug, so absence must mean "exempt".
         alwaysShowDefaultBranchWorkspace: ui.alwaysShowDefaultBranchWorkspace !== false,
+        filterAgentIds: resolvePersistedFilterAgentIds(ui),
         showDotfilesByWorktree: sanitizeShowDotfilesByWorktree(ui.showDotfilesByWorktree),
         // Why: startup hydrates UI before repo catalogs, so defer repo-filter validation to the all-host refresh.
         filterRepoIds:
