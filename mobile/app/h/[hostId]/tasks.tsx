@@ -52,6 +52,8 @@ import { MobileSearchField } from '../../../src/components/MobileSearchField'
 import { MobileSyntaxSegments } from '../../../src/components/MobileSyntaxSegments'
 import { PickerModal, type PickerOption } from '../../../src/components/PickerModal'
 import { TaskProviderLogo } from '../../../src/components/TaskProviderLogo'
+import { JiraConnectPrompt } from '../../../src/components/JiraConnectPrompt'
+import { JiraDetailMeta } from '../../../src/components/JiraDetailMeta'
 import {
   buildGitHubPrFileDiffPreview,
   type GitHubPrFileDiffLine
@@ -132,10 +134,11 @@ import {
 } from '../../../src/tasks/mobile-work-items'
 import {
   filterAvailableTaskProviders,
+  isTaskProvider,
   normalizeVisibleTaskProviders,
   resolveVisibleTaskProvider,
   type TaskProvider
-} from '../../../src/tasks/mobile-task-providers'
+} from '../../../../src/shared/task-providers'
 import { hasSettledHostRepoList } from '../../../src/tasks/host-repo-list'
 import { useHostRepoList } from '../../../src/tasks/use-host-repo-list'
 import { isHostedTaskRepo, reconcileRepoSelection } from '../../../src/tasks/hosted-repo-selection'
@@ -143,6 +146,61 @@ import {
   extractLinearIssueReadItems,
   type LinearMobileIssue
 } from '../../../src/tasks/linear-mobile-issue-read'
+import {
+  fetchJiraIssueDetail,
+  fetchJiraTaskIssues
+} from '../../../src/tasks/mobile-jira-task-source'
+import {
+  extractJiraConnection,
+  jiraSiteLabel,
+  readJiraConnection,
+  type MobileJiraConnection
+} from '../../../src/tasks/jira-mobile-connection'
+import {
+  JIRA_FILTER_LABELS,
+  normalizeJiraFilter
+} from '../../../src/tasks/mobile-jira-issue-filters'
+import {
+  formatGitHubPRDelta,
+  getGitHubMergeLabel,
+  getGitHubReviewerRows,
+  getGitHubReviewSummary
+} from '../../../src/tasks/mobile-github-work-item-labels'
+import { getLinearPriorityLabel } from '../../../src/tasks/mobile-linear-issue-priority'
+import {
+  compareLinearIssues,
+  groupLinearIssues,
+  type LinearIssueSection
+} from '../../../src/tasks/mobile-linear-issue-grouping'
+import {
+  DEFAULT_LINEAR_DISPLAY_PROPERTIES,
+  GITHUB_KIND_OPTIONS,
+  GITLAB_FILTER_OPTIONS,
+  GITLAB_VIEW_OPTIONS,
+  ISSUE_PRESETS,
+  JIRA_FILTER_OPTIONS,
+  LINEAR_DISPLAY_OPTIONS,
+  LINEAR_FILTER_OPTIONS,
+  LINEAR_GROUP_OPTIONS,
+  LINEAR_ORDER_OPTIONS,
+  LINEAR_VIEW_OPTIONS,
+  PROVIDER_EMPTY_LABELS,
+  PROVIDER_LABELS,
+  PROVIDER_OPTIONS,
+  PR_PRESETS,
+  SORT_OPTIONS,
+  type GitHubPreset,
+  type GitHubTaskKind,
+  type GitLabFilter,
+  type GitLabView,
+  type LinearDisplayProperty,
+  type LinearFilter,
+  type LinearGroupBy,
+  type LinearOrderBy,
+  type LinearViewMode,
+  type TaskSort
+} from '../../../src/tasks/mobile-task-view-options'
+import type { JiraIssue, JiraIssueFilter } from '../../../../src/shared/jira-types'
 import { MOBILE_TUI_AGENT_AUTO_PICK_ORDER } from '../../../src/tasks/mobile-tui-agents'
 import { resolveComposerBranchSelection } from '../../../src/tasks/mobile-composer-branch-selection'
 import {
@@ -215,12 +273,6 @@ type GitHubPRReviewSummary = {
 }
 type GitHubPRMergeableState = 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
 
-type GitHubPRReviewerRow = {
-  login: string
-  name?: string | null
-  avatarUrl?: string | null
-  stateLabel: string
-}
 type GitHubRepoSources = {
   issues: GitHubOwnerRepo | null
   prs: GitHubOwnerRepo | null
@@ -411,18 +463,17 @@ type DetailPayload =
       project?: LinearProject
       children: LinearIssueChild[]
     }
+  | {
+      provider: 'jira'
+      description: string
+      comments: DetailComment[]
+      labels: string[]
+      assignee?: string
+      projectName: string
+      issueTypeName: string
+      priorityName?: string
+    }
 
-type GitHubTaskKind = 'issues' | 'prs'
-type GitHubMode = GitHubTaskKind | 'project'
-type GitHubPreset = 'issues' | 'my-issues' | 'prs' | 'my-prs' | 'review'
-type GitLabView = 'project' | 'todos'
-type GitLabFilter = 'opened' | 'merged' | 'closed' | 'all'
-type LinearFilter = 'assigned' | 'created' | 'all' | 'completed'
-type LinearViewMode = 'list' | 'board'
-type LinearGroupBy = 'none' | 'status' | 'assignee' | 'priority' | 'team'
-type LinearOrderBy = 'priority' | 'updated' | 'identifier'
-type LinearDisplayProperty = 'state' | 'priority' | 'assignee' | 'team' | 'labels' | 'updated'
-type TaskSort = 'updated' | 'repository'
 type DetailCommentGroup =
   | { kind: 'standalone'; comment: DetailComment }
   | { kind: 'thread'; threadId: string; root: DetailComment; replies: DetailComment[] }
@@ -433,6 +484,8 @@ type TaskResumeState = {
   githubProjectHiddenFieldIdsByView?: Record<string, string[]>
   linearPreset?: LinearFilter
   linearQuery?: string
+  jiraPreset?: JiraIssueFilter
+  jiraQuery?: string
 }
 type RuntimeTaskSettings = {
   defaultTuiAgent?: TuiAgent | 'blank' | null
@@ -596,6 +649,15 @@ type TaskItem =
       updatedAt: string
       source: LinearIssue
     }
+  | {
+      key: string
+      provider: 'jira'
+      title: string
+      subtitle: string
+      status: string
+      updatedAt: string
+      source: JiraIssue
+    }
 
 type ActionableTaskItem = Exclude<TaskItem, { provider: 'gitlabTodo' }>
 type HostedReviewMergeMethod = 'merge' | 'squash' | 'rebase'
@@ -686,67 +748,12 @@ type TaskListEntry =
   | { type: 'section'; key: string; label: string; color: string }
   | { type: 'item'; key: string; item: TaskItem }
 
-const PROVIDER_OPTIONS: PickerOption<TaskProvider>[] = [
-  {
-    value: 'github',
-    label: 'GitHub',
-    subtitle: 'Issues and pull requests',
-    renderIcon: (selected) => (
-      <TaskProviderLogo
-        provider="github"
-        size={16}
-        color={selected ? colors.textPrimary : colors.textSecondary}
-      />
-    )
-  },
-  {
-    value: 'gitlab',
-    label: 'GitLab',
-    subtitle: 'Issues and merge requests',
-    renderIcon: (selected) => (
-      <TaskProviderLogo
-        provider="gitlab"
-        size={16}
-        color={selected ? colors.textPrimary : colors.textSecondary}
-      />
-    )
-  },
-  {
-    value: 'linear',
-    label: 'Linear',
-    subtitle: 'Assigned and team issues',
-    renderIcon: (selected) => (
-      <TaskProviderLogo
-        provider="linear"
-        size={16}
-        color={selected ? colors.textPrimary : colors.textSecondary}
-      />
-    )
-  }
-]
-
-const GITLAB_FILTER_OPTIONS: PickerOption<GitLabFilter>[] = [
-  { value: 'opened', label: 'Open', subtitle: 'Open issues and merge requests' },
-  { value: 'merged', label: 'Merged', subtitle: 'Merged merge requests' },
-  { value: 'closed', label: 'Closed', subtitle: 'Closed issues and merge requests' },
-  { value: 'all', label: 'All', subtitle: 'Any GitLab state' }
-]
-
-const LINEAR_FILTER_OPTIONS: PickerOption<LinearFilter>[] = [
-  { value: 'all', label: 'All', subtitle: 'Open issues across connected workspaces' },
-  { value: 'assigned', label: 'My Issues', subtitle: 'Issues assigned to you' },
-  { value: 'created', label: 'Created', subtitle: 'Issues created by you' },
-  { value: 'completed', label: 'Completed', subtitle: 'Recently completed issues' }
-]
-
-const LINEAR_VIEW_OPTIONS: PickerOption<LinearViewMode>[] = [
-  { value: 'list', label: 'List', subtitle: 'Compact issue rows' },
-  { value: 'board', label: 'Board', subtitle: 'Grouped columns' }
-]
-
 function taskWorkspaceFallback(item: ActionableTaskItem): string {
   if (item.provider === 'github' || item.provider === 'gitlab') {
     return `${item.source.type}-${item.source.number}`
+  }
+  if (item.provider === 'jira') {
+    return item.source.key.toLowerCase()
   }
   return item.source.identifier.toLowerCase()
 }
@@ -769,74 +776,10 @@ const COMMENT_REACTION_EMOJI: Record<
   eyes: 'eyes'
 }
 
-const LINEAR_GROUP_OPTIONS: PickerOption<LinearGroupBy>[] = [
-  { value: 'none', label: 'No grouping' },
-  { value: 'status', label: 'Status' },
-  { value: 'assignee', label: 'Assignee' },
-  { value: 'priority', label: 'Priority' },
-  { value: 'team', label: 'Team' }
-]
-
-const LINEAR_ORDER_OPTIONS: PickerOption<LinearOrderBy>[] = [
-  { value: 'priority', label: 'Priority' },
-  { value: 'updated', label: 'Updated' },
-  { value: 'identifier', label: 'Identifier' }
-]
-
-const LINEAR_DISPLAY_OPTIONS: PickerOption<LinearDisplayProperty>[] = [
-  { value: 'state', label: 'Status' },
-  { value: 'priority', label: 'Priority' },
-  { value: 'assignee', label: 'Assignee' },
-  { value: 'team', label: 'Team' },
-  { value: 'labels', label: 'Labels' },
-  { value: 'updated', label: 'Updated' }
-]
-
-const DEFAULT_LINEAR_DISPLAY_PROPERTIES: LinearDisplayProperty[] = [
-  'state',
-  'priority',
-  'assignee',
-  'team',
-  'labels',
-  'updated'
-]
-
-const GITHUB_KIND_OPTIONS: PickerOption<GitHubMode>[] = [
-  { value: 'issues', label: 'Issues', subtitle: 'GitHub issues' },
-  { value: 'prs', label: 'PRs', subtitle: 'GitHub pull requests' },
-  { value: 'project', label: 'Projects', subtitle: 'GitHub Projects views' }
-]
-
-const ISSUE_PRESETS: PickerOption<GitHubPreset>[] = [
-  { value: 'issues', label: 'Open', subtitle: 'Open GitHub issues' },
-  { value: 'my-issues', label: 'Assigned to me', subtitle: 'Open issues assigned to you' }
-]
-
-const PR_PRESETS: PickerOption<GitHubPreset>[] = [
-  { value: 'prs', label: 'Open', subtitle: 'Open pull requests' },
-  { value: 'my-prs', label: 'Mine', subtitle: 'Pull requests authored by you' },
-  { value: 'review', label: 'Needs review', subtitle: 'Review requests assigned to you' }
-]
-
-const GITLAB_VIEW_OPTIONS: PickerOption<GitLabView>[] = [
-  { value: 'project', label: 'Project MRs', subtitle: 'Merge requests and issues by repository' },
-  { value: 'todos', label: 'My Todos', subtitle: 'Pending GitLab todos' }
-]
-
-const SORT_OPTIONS: PickerOption<TaskSort>[] = [
-  { value: 'updated', label: 'Updated', subtitle: 'Newest activity first' },
-  {
-    value: 'repository',
-    label: 'Repository',
-    subtitle: 'Group by repository, then newest activity'
-  }
-]
-
 type ProjectSortOverride = { fieldId: string; direction: GitHubProjectSortDirection }
 type ProjectListEntry =
   | { type: 'group'; group: ProjectGroup; collapsed: boolean }
   | { type: 'row'; row: GitHubProjectRow }
-type LinearIssueSection = { key: string; label: string; color: string; issues: LinearIssue[] }
 type LinearListEntry =
   | { type: 'section'; section: LinearIssueSection }
   | { type: 'issue'; issue: LinearIssue }
@@ -904,10 +847,6 @@ function getTaskPresetQuery(preset: GitHubPreset): string {
     default:
       return 'is:issue is:open'
   }
-}
-
-function isTaskProvider(value: unknown): value is TaskProvider {
-  return value === 'github' || value === 'gitlab' || value === 'linear'
 }
 
 function normalizeGitHubPreset(value: unknown): GitHubPreset {
@@ -1137,105 +1076,19 @@ function createLinearTask(issue: LinearIssue): TaskItem {
   }
 }
 
-const LINEAR_PRIORITY_LABELS: Record<number, string> = {
-  0: 'None',
-  1: 'Urgent',
-  2: 'High',
-  3: 'Medium',
-  4: 'Low'
-}
-
-function getLinearPriorityLabel(priority: number): string {
-  return LINEAR_PRIORITY_LABELS[priority] ?? `P${priority}`
-}
-
-function getLinearPriorityRank(priority: number): number {
-  return priority === 0 ? 5 : priority
-}
-
-function formatGitHubReviewState(state: string | null | undefined): string {
-  switch (state) {
-    case 'APPROVED':
-      return 'Approved'
-    case 'CHANGES_REQUESTED':
-      return 'Changes requested'
-    case 'COMMENTED':
-      return 'Commented'
-    case 'DISMISSED':
-      return 'Dismissed'
-    case 'PENDING':
-      return 'Pending'
-    default:
-      return 'Reviewed'
+function createJiraTask(issue: JiraIssue): TaskItem {
+  const project = issue.project.name.trim() || issue.project.key
+  return {
+    // Keys are site-qualified because the 'all' selection fans out across sites
+    // and two sites can hand back the same issue id.
+    key: `jira:${issue.siteId ?? 'site'}:${issue.id}`,
+    provider: 'jira',
+    title: issue.title,
+    subtitle: `${issue.key} · ${project}`,
+    status: issue.status.name,
+    updatedAt: issue.updatedAt,
+    source: issue
   }
-}
-
-function getGitHubReviewerRows(item: {
-  reviewRequests?: GitHubAssignableUser[]
-  latestReviews?: GitHubPRReviewSummary[]
-}): GitHubPRReviewerRow[] {
-  const byLogin = new Map<string, GitHubPRReviewerRow>()
-  for (const user of item.reviewRequests ?? []) {
-    const login = user.login.trim()
-    if (!login) {
-      continue
-    }
-    byLogin.set(login.toLowerCase(), {
-      login,
-      name: user.name,
-      avatarUrl: user.avatarUrl,
-      stateLabel: 'Requested'
-    })
-  }
-  for (const review of item.latestReviews ?? []) {
-    const login = review.login.trim()
-    const key = login.toLowerCase()
-    if (!login || byLogin.has(key)) {
-      continue
-    }
-    byLogin.set(key, {
-      login,
-      name: null,
-      avatarUrl: review.avatarUrl,
-      stateLabel: formatGitHubReviewState(review.state)
-    })
-  }
-  return Array.from(byLogin.values())
-}
-
-function getGitHubReviewSummary(item: {
-  reviewDecision?: string | null
-  reviewRequests?: GitHubAssignableUser[]
-  latestReviews?: GitHubPRReviewSummary[]
-}): string {
-  if (item.reviewDecision === 'APPROVED') {
-    return 'Approved'
-  }
-  if (item.reviewDecision === 'CHANGES_REQUESTED') {
-    return 'Changes requested'
-  }
-  const rows = getGitHubReviewerRows(item)
-  if (rows.length === 0) {
-    return 'No reviewers'
-  }
-  if (rows.length === 1) {
-    return `${rows[0]!.login} - ${rows[0]!.stateLabel}`
-  }
-  return `${rows[0]!.login} +${rows.length - 1}`
-}
-
-function formatGitHubPRDelta(item: GitHubWorkItem): string | null {
-  const parts: string[] = []
-  if (typeof item.additions === 'number') {
-    parts.push(`+${item.additions}`)
-  }
-  if (typeof item.deletions === 'number') {
-    parts.push(`-${item.deletions}`)
-  }
-  if (typeof item.changedFiles === 'number') {
-    parts.push(`${item.changedFiles} ${item.changedFiles === 1 ? 'file' : 'files'}`)
-  }
-  return parts.length > 0 ? parts.join(' ') : null
 }
 
 function hostedBranchSummary(item: TaskItem): { head: string; base: string } | null {
@@ -1252,31 +1105,6 @@ function hostedBranchSummary(item: TaskItem): { head: string; base: string } | n
     }
   }
   return null
-}
-
-function getGitHubMergeLabel(item: GitHubWorkItem): string {
-  if (item.mergeable === undefined && item.mergeStateStatus === undefined) {
-    return 'Merge'
-  }
-  if (item.state === 'merged') {
-    return 'Merged'
-  }
-  if (item.state === 'closed') {
-    return 'Closed'
-  }
-  if (item.mergeable === 'CONFLICTING') {
-    return 'Conflicts'
-  }
-  if (item.mergeStateStatus === 'BEHIND') {
-    return 'Behind'
-  }
-  if (item.mergeStateStatus === 'BLOCKED') {
-    return 'Blocked'
-  }
-  if (item.mergeable === 'MERGEABLE' || item.mergeStateStatus === 'CLEAN') {
-    return 'Able to merge'
-  }
-  return 'Unknown'
 }
 
 function getHostedReviewMergeMethodLabel(method: HostedReviewMergeMethod): string {
@@ -1423,73 +1251,6 @@ function hasGitHubIssueSourceChoice(sources: GitHubRepoSources | undefined): boo
 
 function issueSourceSlug(source: GitHubOwnerRepo | null | undefined): string {
   return source ? `${source.owner}/${source.repo}` : 'Unknown'
-}
-
-function compareLinearIssues(a: LinearIssue, b: LinearIssue, orderBy: LinearOrderBy): number {
-  if (orderBy === 'updated') {
-    return taskTime(b.updatedAt) - taskTime(a.updatedAt)
-  }
-  if (orderBy === 'identifier') {
-    return a.identifier.localeCompare(b.identifier, undefined, { numeric: true })
-  }
-  const priorityDelta = getLinearPriorityRank(a.priority) - getLinearPriorityRank(b.priority)
-  return priorityDelta || taskTime(b.updatedAt) - taskTime(a.updatedAt)
-}
-
-function getLinearIssueGroup(
-  issue: LinearIssue,
-  groupBy: LinearGroupBy
-): {
-  key: string
-  label: string
-  color: string
-} {
-  if (groupBy === 'status') {
-    return { key: `status:${issue.state.name}`, label: issue.state.name, color: issue.state.color }
-  }
-  if (groupBy === 'assignee') {
-    return {
-      key: `assignee:${issue.assignee?.id ?? issue.assignee?.displayName ?? 'unassigned'}`,
-      label: issue.assignee?.displayName ?? 'Unassigned',
-      color: colors.accentBlue
-    }
-  }
-  if (groupBy === 'priority') {
-    return {
-      key: `priority:${issue.priority}`,
-      label: getLinearPriorityLabel(issue.priority),
-      color: issue.priority === 1 ? colors.statusRed : colors.accentBlue
-    }
-  }
-  if (groupBy === 'team') {
-    return { key: `team:${issue.team.id}`, label: issue.team.name, color: issue.state.color }
-  }
-  return { key: 'all', label: 'Issues', color: colors.accentBlue }
-}
-
-function groupLinearIssues(
-  issues: LinearIssue[],
-  groupBy: LinearGroupBy,
-  orderBy: LinearOrderBy
-): LinearIssueSection[] {
-  const sorted = [...issues].sort((a, b) => compareLinearIssues(a, b, orderBy))
-  if (groupBy === 'none') {
-    return [{ key: 'all', label: 'Issues', color: colors.accentBlue, issues: sorted }]
-  }
-  const sections = new Map<
-    string,
-    { key: string; label: string; color: string; issues: LinearIssue[] }
-  >()
-  for (const issue of sorted) {
-    const group = getLinearIssueGroup(issue, groupBy)
-    const section = sections.get(group.key)
-    if (section) {
-      section.issues.push(issue)
-    } else {
-      sections.set(group.key, { ...group, issues: [issue] })
-    }
-  }
-  return [...sections.values()]
 }
 
 function linearIssueSecondaryParts(
@@ -1720,6 +1481,12 @@ function optimisticProjectFieldValue(
   return { kind: 'text', fieldId: field.id, text: value.kind === 'text' ? value.text : '' }
 }
 
+function detailPayloadBody(payload: DetailPayload): string {
+  return payload.provider === 'linear' || payload.provider === 'jira'
+    ? payload.description
+    : payload.body
+}
+
 function taskKindLabel(item: TaskItem): string {
   if (item.provider === 'github') {
     return item.source.type === 'pr' ? 'Pull request' : 'Issue'
@@ -1730,6 +1497,9 @@ function taskKindLabel(item: TaskItem): string {
   if (item.provider === 'gitlabTodo') {
     return `${gitLabTodoTargetLabel(item.source)} todo`
   }
+  if (item.provider === 'jira') {
+    return item.source.issueType.name || 'Jira issue'
+  }
   return 'Linear ticket'
 }
 
@@ -1739,6 +1509,9 @@ function taskExternalOpenLabel(item: TaskItem): string {
   }
   if (item.provider === 'gitlab' || item.provider === 'gitlabTodo') {
     return 'Open in GitLab'
+  }
+  if (item.provider === 'jira') {
+    return 'Open in Jira'
   }
   return 'Open in Linear'
 }
@@ -2045,6 +1818,15 @@ function taskRepositoryMeta(
       color: repoColor(item.source.projectPath)
     }
   }
+  if (item.provider === 'jira') {
+    // Jira has no per-issue color, so derive a stable one from the project the
+    // way GitLab todos do from their project path.
+    return {
+      key: item.source.project.id,
+      label: item.source.project.name || item.source.project.key,
+      color: repoColor(item.source.project.key)
+    }
+  }
   return {
     key: item.source.team.id,
     label: item.source.team.name,
@@ -2097,6 +1879,15 @@ export default function MobileTasksScreen() {
     normalizeVisibleTaskProviders(undefined)
   )
   const [linearConnected, setLinearConnected] = useState(false)
+  const [jiraConnection, setJiraConnection] = useState<MobileJiraConnection>({
+    connected: false,
+    sites: [],
+    selection: null,
+    credentialError: null
+  })
+  const [jiraFilter, setJiraFilter] = useState<JiraIssueFilter>('assigned')
+  const [showJiraFilterPicker, setShowJiraFilterPicker] = useState(false)
+  const [showJiraSitePicker, setShowJiraSitePicker] = useState(false)
   const [githubMode, setGithubMode] = useState<'items' | 'project'>('items')
   const [githubKind, setGithubKind] = useState<GitHubTaskKind>('issues')
   const [githubPreset, setGithubPreset] = useState<GitHubPreset>('issues')
@@ -2949,13 +2740,19 @@ export default function MobileTasksScreen() {
       }
       setTasksSupportState({ kind: 'supported', client })
       setError('')
-      const [settingsResponse, uiResponse, preflightResponse, linearStatusResponse] =
-        await Promise.all([
-          client.sendRequest('settings.get'),
-          client.sendRequest('ui.get'),
-          client.sendRequest('preflight.check'),
-          client.sendRequest('linear.status')
-        ])
+      const [
+        settingsResponse,
+        uiResponse,
+        preflightResponse,
+        linearStatusResponse,
+        jiraStatusResponse
+      ] = await Promise.all([
+        client.sendRequest('settings.get'),
+        client.sendRequest('ui.get'),
+        client.sendRequest('preflight.check'),
+        client.sendRequest('linear.status'),
+        client.sendRequest('jira.status')
+      ])
       if (stale) {
         return
       }
@@ -2986,6 +2783,11 @@ export default function MobileTasksScreen() {
       const linearStatus = isSuccess(linearStatusResponse)
         ? (linearStatusResponse.result as LinearStatusResponse)
         : null
+      // A host without the Jira RPCs answers with an error; extractJiraConnection
+      // maps that to disconnected so Jira still lists as a connectable source.
+      const jiraStatus = extractJiraConnection(
+        isSuccess(jiraStatusResponse) ? jiraStatusResponse.result : null
+      )
       const preferredProviders = normalizeVisibleTaskProviders(settings.visibleTaskProviders)
       const linearIsConnected = linearStatus?.connected === true
       const availableProviders = filterAvailableTaskProviders(preferredProviders, {
@@ -2997,6 +2799,7 @@ export default function MobileTasksScreen() {
           ? [...availableProviders, 'linear' as const]
           : availableProviders
       setLinearConnected(linearIsConnected)
+      setJiraConnection(jiraStatus)
       if (!linearIsConnected) {
         setLinearWorkspaces([])
         setLinearTeams([])
@@ -3021,10 +2824,18 @@ export default function MobileTasksScreen() {
           : getTaskPresetQuery(preset)
       const nextLinearFilter = normalizeLinearFilter(resume.linearPreset)
       const nextLinearQuery = resume.linearQuery ?? ''
+      const nextJiraFilter = normalizeJiraFilter(resume.jiraPreset)
+      const nextJiraQuery = resume.jiraQuery ?? ''
       defaultRepoSelectionRef.current = settings.defaultRepoSelection ?? null
       defaultLinearTeamSelectionRef.current = settings.defaultLinearTeamSelection ?? null
       const nextQuery =
-        nextProvider === 'github' ? githubQuery : nextProvider === 'linear' ? nextLinearQuery : ''
+        nextProvider === 'github'
+          ? githubQuery
+          : nextProvider === 'linear'
+            ? nextLinearQuery
+            : nextProvider === 'jira'
+              ? nextJiraQuery
+              : ''
       const nextAppliedQuery =
         nextProvider === 'github'
           ? scopeGitHubTaskSearch(githubQuery, githubKindFromQuery(githubQuery, preset))
@@ -3037,6 +2848,7 @@ export default function MobileTasksScreen() {
       setGithubPreset(preset)
       setGithubKind(githubKindFromQuery(githubQuery, preset))
       setLinearFilter(nextLinearFilter)
+      setJiraFilter(nextJiraFilter)
       setGithubProjectSettings(settings.githubProjects ?? EMPTY_GITHUB_PROJECT_SETTINGS)
       setQuery(nextQuery)
       setAppliedQuery(nextAppliedQuery)
@@ -3083,6 +2895,16 @@ export default function MobileTasksScreen() {
       return next.size === current.size ? current : next
     })
   }, [repoList.state.status, repos])
+
+  // Why: Jira is connected from desktop, so nothing on the phone tells us it
+  // happened. The status cached at hydration has to be re-read or connecting while
+  // this screen is open leaves it stuck on the connect prompt.
+  const refreshJiraConnection = useCallback(async (): Promise<void> => {
+    if (!client || connState !== 'connected' || !tasksSupported) {
+      return
+    }
+    setJiraConnection(await readJiraConnection(client))
+  }, [client, connState, tasksSupported])
 
   const loadLinearContext = useCallback(async (): Promise<void> => {
     if (!client || connState !== 'connected' || !tasksSupported) {
@@ -3279,6 +3101,23 @@ export default function MobileTasksScreen() {
           setItems([])
           return
         }
+        // Jira, like Linear, is not repo-scoped, so it returns before the repo list
+        // is needed at all.
+        if (provider === 'jira') {
+          if (!jiraConnection.connected) {
+            setItems([])
+            return
+          }
+          const issues = await fetchJiraTaskIssues(requestClient, {
+            jql: appliedQuery,
+            filter: jiraFilter,
+            siteId: jiraConnection.selection
+          })
+          if (isCurrent()) {
+            setItems(issues.map(createJiraTask))
+          }
+          return
+        }
         // Why: Linear issues do not need the repo list, only the composer does, so
         // start the fetch either way but never make Linear wait on it.
         const repoListRequest = repoListEnsureLoaded()
@@ -3457,6 +3296,8 @@ export default function MobileTasksScreen() {
       gitlabFilter,
       gitlabView,
       githubMode,
+      jiraConnection,
+      jiraFilter,
       linearConnected,
       linearFilter,
       linearOrderBy,
@@ -3958,6 +3799,16 @@ export default function MobileTasksScreen() {
   }, [appliedQuery, linearFilter, persistTaskResumeState, provider, taskUiReady])
 
   useEffect(() => {
+    if (!taskUiReady || provider !== 'jira') {
+      return
+    }
+    persistTaskResumeState({
+      jiraPreset: jiraFilter,
+      jiraQuery: appliedQuery.trim()
+    })
+  }, [appliedQuery, jiraFilter, persistTaskResumeState, provider, taskUiReady])
+
+  useEffect(() => {
     if (connState !== 'connected' || !taskStateHydrated) {
       return
     }
@@ -3972,6 +3823,17 @@ export default function MobileTasksScreen() {
       setError(err instanceof Error ? err.message : 'Failed to load Linear context')
     })
   }, [linearConnected, loadLinearContext, provider, taskStateHydrated])
+
+  // Re-check on every switch to the Jira tab so a desktop-side connect is picked
+  // up without restarting the app.
+  useEffect(() => {
+    if (!taskStateHydrated || provider !== 'jira') {
+      return
+    }
+    void refreshJiraConnection().catch((err) => {
+      setError(err instanceof Error ? err.message : 'Failed to read Jira status')
+    })
+  }, [provider, refreshJiraConnection, taskStateHydrated])
 
   useEffect(() => {
     if (!taskUiReady || provider !== 'github' || githubMode !== 'project') {
@@ -4134,9 +3996,7 @@ export default function MobileTasksScreen() {
       setItemBodyDraft('')
       return
     }
-    setItemBodyDraft(
-      detailPayload.provider === 'linear' ? detailPayload.description : detailPayload.body
-    )
+    setItemBodyDraft(detailPayloadBody(detailPayload))
   }, [detailPayload])
 
   useEffect(() => {
@@ -4375,6 +4235,31 @@ export default function MobileTasksScreen() {
                   }
                 : candidate
             )
+          )
+        }
+        return
+      }
+
+      if (actionItem.provider === 'jira') {
+        const { issue, comments } = await fetchJiraIssueDetail(client, {
+          key: actionItem.source.key,
+          siteId: actionItem.source.siteId
+        })
+        if (!stale) {
+          setDetailPayload({
+            provider: 'jira',
+            description: issue.description ?? '',
+            comments,
+            labels: issue.labels ?? [],
+            assignee: issue.assignee?.displayName,
+            projectName: issue.project.name || issue.project.key,
+            issueTypeName: issue.issueType.name,
+            priorityName: issue.priority?.name
+          })
+          setActionItem((current) =>
+            current?.provider === 'jira' && current.source.key === issue.key
+              ? (createJiraTask(issue) as Extract<TaskItem, { provider: 'jira' }>)
+              : current
           )
         }
         return
@@ -8333,8 +8218,13 @@ export default function MobileTasksScreen() {
     provider === 'github' || provider === 'gitlab'
       ? ((selectedCreateTarget as RepoSummary | null)?.displayName ?? 'Select target')
       : ((selectedCreateTarget as LinearTeam | null)?.name ?? 'Select target')
-  const providerLabel =
-    provider === 'github' ? 'GitHub' : provider === 'gitlab' ? 'GitLab' : 'Linear'
+  const providerLabel = PROVIDER_LABELS[provider]
+  const jiraFilterLabel = JIRA_FILTER_LABELS[jiraFilter]
+  const jiraSelectedSite =
+    jiraConnection.selection && jiraConnection.selection !== 'all'
+      ? (jiraConnection.sites.find((site) => site.id === jiraConnection.selection) ?? null)
+      : null
+  const jiraSiteChipLabel = jiraSelectedSite ? jiraSiteLabel(jiraSelectedSite) : 'All sites'
   const showHeaderCreateTask =
     provider === 'linear' || (provider === 'github' && githubMode === 'items')
   const providerOptions = useMemo(
@@ -8506,6 +8396,17 @@ export default function MobileTasksScreen() {
         linearWorkspaces.find((workspace) => workspace.id === selectedLinearWorkspaceId)
           ?.displayName ??
         'Workspace')
+  const jiraSiteOptions = useMemo<PickerOption<string>[]>(
+    () => [
+      { value: 'all', label: 'All sites' },
+      ...jiraConnection.sites.map((site) => ({
+        value: site.id,
+        label: jiraSiteLabel(site),
+        subtitle: site.siteUrl
+      }))
+    ],
+    [jiraConnection.sites]
+  )
   const linearWorkspaceOptions = useMemo<PickerOption<string>[]>(
     () => [
       { value: 'all', label: 'All workspaces' },
@@ -8683,11 +8584,7 @@ export default function MobileTasksScreen() {
       ? 'Connect to a host to load tasks'
       : query
         ? 'No matching tasks'
-        : provider === 'github'
-          ? 'No GitHub tasks'
-          : provider === 'gitlab'
-            ? 'No GitLab tasks'
-            : 'No Linear tasks'
+        : PROVIDER_EMPTY_LABELS[provider]
   const isGithubProjectSearch = provider === 'github' && githubMode === 'project'
 
   return (
@@ -8707,6 +8604,11 @@ export default function MobileTasksScreen() {
             onPress={() => {
               if (!taskUiReady) {
                 return
+              }
+              if (provider === 'jira') {
+                // Picks up a desktop-side connect; loadTasks re-runs once the
+                // connection state changes.
+                void refreshJiraConnection().catch(() => {})
               }
               if (provider === 'github' && githubMode === 'project') {
                 refreshGitHubProject()
@@ -8958,6 +8860,46 @@ export default function MobileTasksScreen() {
             </>
           )}
 
+          {provider === 'jira' && jiraConnection.connected && (
+            <>
+              {jiraConnection.sites.length > 1 ? (
+                <Pressable
+                  style={styles.segmentButton}
+                  disabled={!taskUiReady}
+                  onPress={() => {
+                    if (!taskUiReady) {
+                      return
+                    }
+                    setShowJiraSitePicker(true)
+                  }}
+                >
+                  <Text style={styles.segmentSecondaryText}>{jiraSiteChipLabel}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                style={styles.segmentButton}
+                disabled={!taskUiReady || appliedQuery.trim().length > 0}
+                onPress={() => {
+                  if (!taskUiReady) {
+                    return
+                  }
+                  setShowJiraFilterPicker(true)
+                }}
+              >
+                {/* A typed JQL query replaces the preset entirely, so dim the chip
+                    instead of implying both are applied. */}
+                <Text
+                  style={[
+                    styles.segmentSecondaryText,
+                    appliedQuery.trim().length > 0 ? styles.segmentDisabledText : null
+                  ]}
+                >
+                  {jiraFilterLabel}
+                </Text>
+              </Pressable>
+            </>
+          )}
+
           {provider === 'linear' && linearConnected && (
             <>
               {linearWorkspaces.length > 1 ? (
@@ -9067,7 +9009,7 @@ export default function MobileTasksScreen() {
         </ScrollView>
 
         {provider === 'gitlab' && gitlabView === 'todos' ? null : provider === 'linear' &&
-          !linearConnected ? null : (
+          !linearConnected ? null : provider === 'jira' && !jiraConnection.connected ? null : (
           <View style={styles.searchBar}>
             <MobileSearchField
               value={isGithubProjectSearch ? githubProjectSearch : query}
@@ -9075,7 +9017,10 @@ export default function MobileTasksScreen() {
               placeholder={
                 isGithubProjectSearch
                   ? 'Search project view...'
-                  : `Search ${providerLabel} tasks...`
+                  : provider === 'jira'
+                    ? // Matches desktop: the Jira box takes raw JQL, not free text.
+                      'Jira JQL, e.g. project = ABC AND statusCategory != Done'
+                    : `Search ${providerLabel} tasks...`
               }
               // Why: GitHub items seed the field with a preset query, so a bare
               // value.length check would always show clear. Project mode shows clear
@@ -9231,6 +9176,16 @@ export default function MobileTasksScreen() {
             <ActivityIndicator size="small" color={colors.textSecondary} />
           </View>
         )
+      ) : provider === 'jira' && !jiraConnection.connected ? (
+        <JiraConnectPrompt
+          credentialError={jiraConnection.credentialError}
+          disabled={!taskUiReady}
+          onCheckAgain={() => {
+            void refreshJiraConnection().catch((err) => {
+              setError(err instanceof Error ? err.message : 'Failed to read Jira status')
+            })
+          }}
+        />
       ) : provider === 'linear' && !linearConnected ? (
         <View style={styles.centered}>
           <TaskProviderLogo provider="linear" size={32} color={colors.textSecondary} />
@@ -9834,6 +9789,11 @@ export default function MobileTasksScreen() {
             setLinearFilter(normalizeLinearFilter(resume.linearPreset))
             setQuery(nextQuery)
             setAppliedQuery(nextQuery.trim())
+          } else if (next === 'jira') {
+            const nextQuery = resume.jiraQuery ?? ''
+            setJiraFilter(normalizeJiraFilter(resume.jiraPreset))
+            setQuery(nextQuery)
+            setAppliedQuery(nextQuery.trim())
           } else {
             setQuery('')
             setAppliedQuery('')
@@ -10432,6 +10392,39 @@ export default function MobileTasksScreen() {
           persistTaskResumeState({ linearPreset: filter, linearQuery: '' })
         }}
         onClose={() => setShowLinearFilterPicker(false)}
+      />
+
+      <PickerModal
+        visible={taskUiReady && showJiraFilterPicker}
+        title="Jira Filter"
+        options={JIRA_FILTER_OPTIONS}
+        selected={jiraFilter}
+        onSelect={(filter) => {
+          setJiraFilter(filter)
+          setQuery('')
+          setAppliedQuery('')
+          persistTaskResumeState({ jiraPreset: filter, jiraQuery: '' })
+        }}
+        onClose={() => setShowJiraFilterPicker(false)}
+      />
+
+      <PickerModal
+        visible={taskUiReady && showJiraSitePicker}
+        title="Jira Site"
+        options={jiraSiteOptions}
+        selected={jiraConnection.selection ?? ''}
+        onSelect={(siteId) => {
+          setJiraConnection((current) => ({ ...current, selection: siteId }))
+          setItems([])
+          if (client && siteId !== 'all') {
+            // 'all' is a client-side fan-out; only a concrete site is persisted
+            // host-side, so selectSite would reject it.
+            void client.sendRequest('jira.selectSite', { siteId }).catch((err) => {
+              console.warn('[mobile tasks] failed to select jira site', err)
+            })
+          }
+        }}
+        onClose={() => setShowJiraSitePicker(false)}
       />
 
       <PickerModal
@@ -12745,6 +12738,13 @@ export default function MobileTasksScreen() {
                         <Text style={styles.detailMetaValue}>{detailPayload.project.name}</Text>
                       </View>
                     ) : null}
+                    {detailPayload.provider === 'jira' ? (
+                      <JiraDetailMeta
+                        assignee={detailPayload.assignee}
+                        priorityName={detailPayload.priorityName}
+                        projectName={detailPayload.projectName}
+                      />
+                    ) : null}
                     {(detailPayload.provider === 'github' || detailPayload.provider === 'gitlab') &&
                     detailPayload.assignees.length > 0 ? (
                       <View style={styles.detailMetaItem}>
@@ -12825,11 +12825,7 @@ export default function MobileTasksScreen() {
                       </>
                     ) : (
                       <MobileMarkdown
-                        content={
-                          detailPayload.provider === 'linear'
-                            ? detailPayload.description
-                            : detailPayload.body
-                        }
+                        content={detailPayloadBody(detailPayload)}
                         fallback="No description."
                       />
                     )}
@@ -13842,6 +13838,9 @@ const styles = StyleSheet.create({
   segmentSecondaryText: {
     fontSize: 12,
     color: colors.textSecondary
+  },
+  segmentDisabledText: {
+    color: colors.textMuted
   },
   searchBar: {
     paddingHorizontal: spacing.md,
