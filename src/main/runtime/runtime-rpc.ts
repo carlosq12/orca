@@ -19,6 +19,8 @@ import { fingerprintAuthenticatedPairingCredential } from './rpc/orchestration-m
 import type { RpcMessageContext, RpcTransport } from './rpc/transport'
 import { UnixSocketTransport } from './rpc/unix-socket-transport'
 import { WebSocketTransport } from './rpc/ws-transport'
+import { IrohTransport } from './rpc/iroh-transport'
+import type { IrohTransportOptions } from './rpc/iroh-transport'
 import { readWsFallbackPort, writeWsFallbackPort } from './rpc/ws-fallback-port-store'
 import type { WebSocket } from 'ws'
 import { DeviceRegistry, type DeviceEntry, type DeviceScope } from './device-registry'
@@ -29,8 +31,12 @@ import {
   type AuthenticatedMobileSocket,
   type MobileSocketTransportMetadata
 } from './rpc/mobile-socket-wiring'
-import type { PairingRelay } from '../../shared/mobile-relay-pairing-offer'
-import type { MobilePairingConnectionMode } from '../../shared/mobile-pairing-connection-mode'
+import type { PairingIroh, PairingRelay } from '../../shared/mobile-relay-pairing-offer'
+import {
+  isMobilePairingRelayDisabled,
+  parseMobilePairingConnectionMode,
+  type MobilePairingConnectionMode
+} from '../../shared/mobile-pairing-connection-mode'
 import type { RuntimePairingReach } from '../../shared/runtime-pairing-reach'
 import {
   mobileRelayMintFailureFromUnknown,
@@ -74,6 +80,8 @@ type OrcaRuntimeRpcServerOptions = {
   // Only `orca serve` (explicit remote opt-in) and E2E set this; the desktop app widens lazily on pairing.
   exposeNetworkByDefault?: boolean
   webClientRoot?: string
+  // Why: tests inject a fake bind so CI never loads the native module or opens UDP.
+  irohBindEndpoint?: IrohTransportOptions['bindEndpoint']
   // Why: test-only overrides for the two constants below; production must not pass these (defaults set by §3.1).
   keepaliveIntervalMs?: number
   longPollCap?: number
@@ -83,6 +91,7 @@ type OrcaRuntimeRpcServerOptions = {
 
 export type PairingOfferUnavailableReason =
   | 'websocket_unavailable'
+  | 'iroh_unavailable'
   | 'device_registry_unavailable'
   | 'e2ee_key_unavailable'
   | 'invalid_advertised_endpoint'
@@ -489,6 +498,7 @@ export class OrcaRuntimeRpcServer {
   private readonly preferPinnedWsPort: boolean
   private readonly exposeNetworkByDefault: boolean
   private readonly webClientRoot: string | undefined
+  private readonly irohBindEndpoint: IrohTransportOptions['bindEndpoint']
   // Why: STA-2370 — the host the WS listener is currently bound to, so pairing can widen loopback→all-interfaces once.
   private wsBoundHost: string | null = null
   // Why: STA-2370 — in-flight widen so concurrent pairing requests share a single rebind.
@@ -510,6 +520,7 @@ export class OrcaRuntimeRpcServer {
   private transports: RuntimeTransportMetadata[] = []
   private metadataOwnershipWatch: RuntimeMetadataOwnershipWatch | null = null
   private mobileSocketWiring: MobileSocketWiring | null = null
+  private irohTransport: IrohTransport | null = null
   // Why: detaches the current WebSocketTransport from the session wiring so a pairing rebind can swap
   // transports under the SAME wiring (see ensureMobileSocketWiring) instead of orphaning relay sockets.
   private detachWebSocketWiring: (() => void) | null = null
@@ -547,6 +558,7 @@ export class OrcaRuntimeRpcServer {
     preferPinnedWsPort = false,
     exposeNetworkByDefault = false,
     webClientRoot,
+    irohBindEndpoint,
     keepaliveIntervalMs = KEEPALIVE_INTERVAL_MS,
     longPollCap = LONG_POLL_CAP,
     metadataOwnershipPollMs = RUNTIME_METADATA_OWNERSHIP_POLL_MS
@@ -561,12 +573,17 @@ export class OrcaRuntimeRpcServer {
     this.preferPinnedWsPort = preferPinnedWsPort
     this.exposeNetworkByDefault = exposeNetworkByDefault
     this.webClientRoot = webClientRoot
+    this.irohBindEndpoint = irohBindEndpoint
     this.keepaliveIntervalMs = keepaliveIntervalMs
     this.longPollCap = longPollCap
     this.metadataOwnershipPollMs = metadataOwnershipPollMs
     // Why: derived, not configurable — the reservation must hold for whatever cap a caller picks.
     this.askLongPollCap = Math.max(1, Math.floor(longPollCap * ASK_LONG_POLL_SHARE))
     this.relayRevokeOutbox = new RelayRevokeOutbox(userDataPath)
+  }
+
+  getIrohEndpointId(): string | null {
+    return this.irohTransport?.endpointId ?? null
   }
 
   getDeviceRegistry(): DeviceRegistry | null {
@@ -595,9 +612,10 @@ export class OrcaRuntimeRpcServer {
 
   setMobileRelayBinding(deviceId: string, binding: RelayDeviceBinding): boolean {
     const current = this.deviceRegistry?.getDevice(deviceId)
+    const pairingMode = this.deviceRegistry?.getMobilePairingConnectionMode(deviceId)
     if (
       current?.scope !== 'mobile' ||
-      this.deviceRegistry?.getMobilePairingConnectionMode(deviceId) === 'local-only'
+      (pairingMode != null && isMobilePairingRelayDisabled(pairingMode))
     ) {
       return false
     }
@@ -666,6 +684,10 @@ export class OrcaRuntimeRpcServer {
     name?: string
     rotate?: boolean
     scope?: DeviceScope
+    // Why: only iroh-mode mobile offers may carry the iroh dial target — a
+    // local-only QR advertising it would grant off-LAN reachability via the
+    // public relay, breaking the "same network only" promise.
+    includeIroh?: boolean
     // Why: STA-2370 — recorded on the grant so a "This computer only" client reconnecting cannot make the
     // next launch bind every interface. Defaults to network reach, which is what every other caller means.
     reach?: RuntimePairingReach
@@ -681,12 +703,31 @@ export class OrcaRuntimeRpcServer {
     if (this.pairingInitializationFailure) {
       return this.pairingInitializationFailure
     }
-    const rawEndpoint = this.getWebSocketEndpoint()
-    if (!rawEndpoint) {
+    const iroh = args.includeIroh ? this.getIrohPairingTarget() : null
+    if (args.includeIroh && !iroh) {
       return pairingUnavailable(
-        'websocket_unavailable',
-        'WebSocket pairing is unavailable. Inspect preceding runtime errors and choose an unused --port if the listener failed.'
+        'iroh_unavailable',
+        'Iroh pairing is unavailable. Restart Orca or inspect the Iroh transport logs.'
       )
+    }
+    const rawEndpoint = this.getWebSocketEndpoint()
+    let endpoint: string
+    if (!rawEndpoint) {
+      if (!iroh) {
+        return pairingUnavailable(
+          'websocket_unavailable',
+          'WebSocket pairing is unavailable. Inspect preceding runtime errors and choose an unused --port if the listener failed.'
+        )
+      }
+      endpoint = `iroh://${iroh.endpointId}`
+    } else if (iroh && !args.address) {
+      endpoint = `iroh://${iroh.endpointId}`
+    } else {
+      const advertised = resolveAdvertisedPairingEndpoint(rawEndpoint, args.address)
+      if (!advertised.ok) {
+        return pairingUnavailable(advertised.reason, advertised.guidance)
+      }
+      endpoint = advertised.endpoint
     }
     if (!this.deviceRegistry) {
       return pairingUnavailable('device_registry_unavailable', DEVICE_REGISTRY_UNAVAILABLE_GUIDANCE)
@@ -696,11 +737,6 @@ export class OrcaRuntimeRpcServer {
       return pairingUnavailable('e2ee_key_unavailable', E2EE_KEY_UNAVAILABLE_GUIDANCE)
     }
 
-    const advertised = resolveAdvertisedPairingEndpoint(rawEndpoint, args.address)
-    if (!advertised.ok) {
-      return pairingUnavailable(advertised.reason, advertised.guidance)
-    }
-    const endpoint = advertised.endpoint
     const deviceName = args.name ?? `CLI ${new Date().toLocaleDateString()}`
     const scope = args.scope ?? 'runtime'
     let device: DeviceEntry
@@ -719,7 +755,8 @@ export class OrcaRuntimeRpcServer {
       deviceToken: device.token,
       publicKeyB64,
       pairedDeviceId: device.deviceId,
-      scope
+      scope,
+      ...(iroh ? { iroh } : {})
     })
     return {
       available: true,
@@ -731,25 +768,49 @@ export class OrcaRuntimeRpcServer {
     }
   }
 
+  private getIrohPairingTarget(): PairingIroh | null {
+    const endpointId = this.irohTransport?.endpointId
+    if (!endpointId) {
+      return null
+    }
+    const hints = this.irohTransport?.endpointDialHints() ?? null
+    return {
+      endpointId,
+      ...(hints?.relayUrl ? { relayUrl: hints.relayUrl } : {}),
+      ...(hints && hints.directAddresses.length > 0
+        ? { directAddresses: hints.directAddresses }
+        : {})
+    }
+  }
+
+  private shouldStartIrohTransport(): boolean {
+    // Why: iroh is on by default; ORCA_DISABLE_IROH=1 is the emergency kill switch.
+    // An injected test bind always starts (vitest sets the kill switch globally
+    // so unfaked servers never open real UDP or touch the public relay).
+    return this.irohBindEndpoint !== undefined || process.env.ORCA_DISABLE_IROH !== '1'
+  }
+
   async createMobilePairingOffer(args: {
     address?: string | null
     connectionMode?: MobilePairingConnectionMode
     name?: string
     rotate?: boolean
   }): Promise<MobilePairingOffer> {
-    // Why: STA-2370 — creating a mobile pairing offer is the user's explicit opt-in to LAN reach, so
-    // widen the loopback listener before advertising its LAN endpoint in the QR. If the widen fails the
-    // listener stays on loopback, so report unavailable rather than advertise a dead LAN endpoint.
-    try {
-      await this.ensureNetworkExposure()
-    } catch (error) {
-      console.error(
-        '[runtime] Network exposure failed while creating a mobile pairing offer:',
-        error
-      )
-      return pairingUnavailable('network_exposure_failed', NETWORK_EXPOSURE_FAILED_GUIDANCE)
+    if (args.connectionMode !== 'iroh') {
+      // Why: pairing opts into LAN reach; widen before advertising the WS endpoint.
+      try {
+        await this.ensureNetworkExposure()
+      } catch (error) {
+        console.error(
+          '[runtime] Network exposure failed while creating a mobile pairing offer:',
+          error
+        )
+        return pairingUnavailable('network_exposure_failed', NETWORK_EXPOSURE_FAILED_GUIDANCE)
+      }
     }
-    if (args.connectionMode === 'local-only') {
+    // Why: modes that never mint Relay credentials skip the mint queue; the
+    // generation bump supersedes an in-flight Anywhere request the user left.
+    if (args.connectionMode === 'local-only' || args.connectionMode === 'iroh') {
       this.mobilePairingOfferGeneration += 1
       return this.createMobilePairingOfferSerial(args, this.mobilePairingOfferGeneration)
     }
@@ -799,8 +860,9 @@ export class OrcaRuntimeRpcServer {
     },
     generation: number
   ): Promise<MobilePairingOffer> {
-    // Why: the renderer is outside the trust boundary, so only an explicit local-only value may suppress Relay provisioning.
-    const connectionMode = args.connectionMode === 'local-only' ? 'local-only' : 'automatic'
+    // Why: the renderer is outside the trust boundary — only known modes pass
+    // through; anything else (including a stale renderer's value) is Anywhere.
+    const connectionMode = parseMobilePairingConnectionMode(args.connectionMode)
     const pending = this.deviceRegistry?.getPendingDevice('mobile')
     // Why: connection policy is part of the credential, so rotate on any policy switch — an old-policy QR must not pair under the new one.
     const switchingPendingMode =
@@ -820,7 +882,8 @@ export class OrcaRuntimeRpcServer {
     const direct = this.createPairingOffer({
       ...args,
       rotate: args.rotate || switchingPendingMode,
-      scope: 'mobile'
+      scope: 'mobile',
+      includeIroh: connectionMode === 'iroh'
     })
     if (!direct.available) {
       return direct
@@ -840,6 +903,11 @@ export class OrcaRuntimeRpcServer {
         this.discardPendingMobilePairingDevice(direct.deviceId)
       }
       return pairingUnavailable('device_registry_unavailable', DEVICE_REGISTRY_UNAVAILABLE_GUIDANCE)
+    }
+    // Why: iroh mode is LAN + iroh.endpointId with no Relay block (the endpoint
+    // itself is the phone's off-LAN path).
+    if (connectionMode === 'iroh') {
+      return { ...direct, connectionMode: 'iroh' }
     }
     // Why: explicit LAN path never needs Relay; mint the direct-only offer as selected.
     if (connectionMode === 'local-only') {
@@ -1198,9 +1266,30 @@ export class OrcaRuntimeRpcServer {
           activeTransports.push(transport)
           transportsMeta.push({ kind: 'websocket', endpoint })
         } catch (error) {
-          // Why: WebSocket transport is supplementary; on failure (e.g. port in use) continue with Unix socket only.
+          // Why: WebSocket transport is supplementary; on failure (e.g. port in use)
+          // continue with Unix socket (and, below, iroh — it needs no ws listener).
           console.error('[runtime] Failed to start WebSocket transport:', error)
-          this.mobileSocketWiring = null
+        }
+
+        // Why: iroh is independent of the WS listener; each transport fails alone.
+        if (this.mobileSocketWiring && this.shouldStartIrohTransport()) {
+          let irohTransport: IrohTransport | null = null
+          try {
+            irohTransport = new IrohTransport({
+              userDataPath: this.userDataPath,
+              ...(this.irohBindEndpoint ? { bindEndpoint: this.irohBindEndpoint } : {})
+            })
+            await irohTransport.start()
+            this.mobileSocketWiring.attachTransport(irohTransport)
+            this.irohTransport = irohTransport
+            // Why: include in activeTransports so stop() closes the endpoint; not advertised as CLI bootstrap.
+            activeTransports.push(irohTransport)
+          } catch (irohError) {
+            console.error('[runtime] Failed to start iroh transport:', irohError)
+            this.irohTransport = null
+            // Why: a throw after start() leaves a bound endpoint + accept loop behind.
+            await irohTransport?.stop().catch(() => {})
+          }
         }
       }
     }

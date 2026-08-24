@@ -146,6 +146,8 @@ export type ConnectOptions = {
   onStateChange?: (state: ConnectionState) => void
   // Fires for every lifecycle event so the UI can show where 'Connecting…' is stuck (e.g. broken Tailscale route).
   onLog?: ConnectionLogSink
+  // Why: iroh (and tests) inject a duck-typed socket; activity probe stays shared.
+  createSocket?: (endpoint: string) => WebSocket
 }
 
 export function connect(
@@ -161,6 +163,7 @@ export function connect(
       : (optionsOrLegacy ?? {})
   const onStateChange = options.onStateChange
   const onLog = options.onLog
+  const createSocket = options.createSocket
   let logCounter = 0
   function emitLog(level: ConnectionLogLevel, message: string, detail?: string) {
     if (!onLog) {
@@ -323,7 +326,8 @@ export function connect(
       redactSocketEndpoint(endpoint)
     )
 
-    ws = new WebSocket(endpoint)
+    // Why: default WS for LAN/relay; iroh injects MobileIrohFramedSocket (same probe path).
+    ws = createSocket ? createSocket(endpoint) : new WebSocket(endpoint)
     const openingWs = ws
     let openingWsAuthenticated = false
     let openingWsLastInboundAt: number | null = null
@@ -399,9 +403,7 @@ export function connect(
     }
 
     async function handleSocketMessage(rawData: unknown) {
-      const receivedAt = Date.now()
-      lastInboundAt = receivedAt
-      openingWsLastInboundAt = receivedAt
+      lastInboundAt = openingWsLastInboundAt = Date.now()
       const raw = typeof rawData === 'string' ? rawData : null
 
       // Why: e2ee_ready is plaintext (precedes encrypted auth); e2ee_authenticated/e2ee_error are encrypted.

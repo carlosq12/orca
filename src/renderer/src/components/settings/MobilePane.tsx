@@ -34,6 +34,9 @@ export function MobilePane(): React.JSX.Element {
   const [qrSize, setQrSize] = useState<number | null>(null)
   const [pairingUrl, setPairingUrl] = useState<string | null>(null)
   const [qrError, setQrError] = useState(false)
+  // Why: the QR caption must describe the offer on screen, not the current
+  // selection — an iroh QR carries no ws:// address to advertise.
+  const [qrEncodesIroh, setQrEncodesIroh] = useState(false)
   const [relayMintFailure, setRelayMintFailure] = useState<MobileRelayMintFailure | null>(null)
   const [endpoint, setEndpoint] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -85,6 +88,7 @@ export function MobilePane(): React.JSX.Element {
     setQrSize(null)
     setPairingUrl(null)
     setQrError(false)
+    setQrEncodesIroh(false)
     setRelayMintFailure(null)
     setEndpoint(null)
     // Why: a superseded in-flight generate no longer clears loading in its
@@ -202,6 +206,7 @@ export function MobilePane(): React.JSX.Element {
             setQrSize(result.qrSize)
             setPairingUrl(result.pairingUrl)
             setQrError(result.qrDataUrl === null)
+            setQrEncodesIroh(result.connectionMode === 'iroh')
             setRelayMintFailure(null)
             setEndpoint(result.endpoint)
             setDeviceCountAtQr(getPairedMobileDevicesSnapshot().length)
@@ -215,6 +220,7 @@ export function MobilePane(): React.JSX.Element {
           setQrSize(null)
           setPairingUrl(null)
           setQrError(false)
+          setQrEncodesIroh(false)
           setEndpoint(null)
           if (result.reason === 'relay_mint_failed' && result.relayFailure) {
             setRelayMintFailure(result.relayFailure)
@@ -439,7 +445,9 @@ export function MobilePane(): React.JSX.Element {
         qrSize={qrSize}
         qrError={qrError}
         pairingUrl={pairingUrl}
-        endpoint={endpoint}
+        // Why: iroh pairings dial by key — showing the legacy ws:// LAN URL reads
+        // as "this QR is bound to that address", which it is not.
+        endpoint={qrEncodesIroh ? null : endpoint}
         qrEnlarged={qrEnlarged}
         codeCopied={codeCopied}
         onQrEnlargedChange={setQrEnlarged}

@@ -48,6 +48,27 @@ describe('mobile endpoint supervisor', () => {
     supervisor.stop()
   })
 
+  it('does not spin when no relay credential is eligible', async () => {
+    const logical = new FakeLogicalClient('disconnected', 'lan')
+    const openRelay = vi.fn(() => new FakeRelaySession('connected'))
+    const setTimer = vi.fn(setTimeout)
+    const deps = dependencies({
+      openRelay,
+      setTimer,
+      readBundle: vi.fn(async () => ({
+        ...bundle,
+        current: { ...bundle.current, expiresAt: Date.now() - 1 }
+      }))
+    })
+    const supervisor = new MobileEndpointSupervisor(logical, host, deps)
+
+    await supervisor.start()
+    supervisor.stop()
+
+    expect(openRelay).not.toHaveBeenCalled()
+    expect(setTimer).toHaveBeenCalledTimes(1)
+  })
+
   it('fails over when the direct retry loop publishes reconnecting', async () => {
     const logical = new FakeLogicalClient('connecting', 'lan')
     const deps = dependencies()
