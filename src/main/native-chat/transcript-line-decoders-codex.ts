@@ -11,6 +11,7 @@ import {
   parseJsonObject,
   timestampMs
 } from '../ai-vault/session-scanner-values'
+import { mergeCodexImagePaths, parseLeadingCodexImagePaths } from './codex-image-path-parser'
 import { claudeContentBlocks, toolResultOutput } from './transcript-record-blocks'
 import { CODEX_EVENT_TURN_ABORTED } from './transcript-turn-markers'
 
@@ -128,7 +129,13 @@ function codexEventMessage(
   if (payload.type === 'user_message') {
     const text = extractString(payload.message)
     return text
-      ? { id, role: 'user', blocks: [{ type: 'text', text }], timestamp, source: 'transcript' }
+      ? {
+          id,
+          role: 'user',
+          blocks: codexUserMessageBlocks(text, codexLocalImagePaths(payload.local_images)),
+          timestamp,
+          source: 'transcript'
+        }
       : null
   }
   if (payload.type === 'agent_message') {
@@ -138,6 +145,29 @@ function codexEventMessage(
       : null
   }
   return null
+}
+
+function codexUserMessageBlocks(
+  text: string,
+  localImagePaths: readonly string[] = []
+): NativeChatBlock[] {
+  const { imagePaths: parsedImagePaths, query } = parseLeadingCodexImagePaths(text)
+  const imagePaths = mergeCodexImagePaths(localImagePaths, parsedImagePaths)
+  if (imagePaths.length === 0) {
+    return [{ type: 'text', text }]
+  }
+  const trimmedQuery = query.trim()
+  return [
+    ...imagePaths.map((path) => ({ type: 'image-ref' as const, path })),
+    ...(trimmedQuery ? [{ type: 'text' as const, text: trimmedQuery }] : [])
+  ]
+}
+
+function codexLocalImagePaths(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  return value.filter((path): path is string => typeof path === 'string' && path.length > 0)
 }
 
 function codexCompletedTurnItem(

@@ -104,10 +104,19 @@ describe('normalizeImageTranscriptMessages', () => {
     expect(normalizedNativeChatUserMessageText(message)).toBe('look here')
   })
 
-  it('recognizes only sole-text image-source user turns', () => {
+  it('recognizes image-source-only user turns', () => {
     const source = userText('source', '[Image: source: /tmp/a.png]')
     expect(isImageSourceUserTurn(source)).toBe(true)
     expect(isImageSourceUserTurn({ ...source, role: 'assistant' })).toBe(false)
+    expect(
+      isImageSourceUserTurn({
+        ...source,
+        blocks: [
+          { type: 'text', text: '[Image: source: /tmp/a.png]' },
+          { type: 'text', text: '[Image: source: /tmp/b.png]' }
+        ]
+      })
+    ).toBe(true)
     expect(
       isImageSourceUserTurn({
         ...source,
@@ -169,6 +178,50 @@ describe('normalizeImageTranscriptMessages', () => {
     expect(out.map((message) => message.blocks)).toEqual([
       [{ type: 'image-ref', path: '/tmp/a.png' }],
       [{ type: 'image-ref', path: '/tmp/b.png' }]
+    ])
+  })
+
+  it('merges the current Claude prompt-first schema with multiple image sources', () => {
+    const messages = normalizeImageTranscriptMessages([
+      userText('prompt', '[Image #4] [Image #5]'),
+      {
+        ...userText('sources', '[Image: source: /tmp/first.png]'),
+        blocks: [
+          { type: 'text', text: '[Image: source: /tmp/first.png]' },
+          { type: 'text', text: '[Image: source: /tmp/second.png]' }
+        ]
+      }
+    ])
+
+    expect(messages).toEqual([
+      {
+        ...userText('prompt', '[Image #4] [Image #5]'),
+        blocks: [
+          { type: 'image-ref', path: '/tmp/first.png' },
+          { type: 'image-ref', path: '/tmp/second.png' }
+        ]
+      }
+    ])
+  })
+
+  it('does not pair a marker that follows an existing image-ref with another source turn', () => {
+    const messages = normalizeImageTranscriptMessages([
+      {
+        ...userText('codex', '[Image #1] describe this'),
+        blocks: [
+          { type: 'image-ref', path: '/tmp/codex.png' },
+          { type: 'text', text: '[Image #1] describe this' }
+        ]
+      },
+      userText('claude-source', '[Image: source: /tmp/claude.png]')
+    ])
+
+    expect(messages.map((message) => message.blocks)).toEqual([
+      [
+        { type: 'image-ref', path: '/tmp/codex.png' },
+        { type: 'text', text: 'describe this' }
+      ],
+      [{ type: 'image-ref', path: '/tmp/claude.png' }]
     ])
   })
 
