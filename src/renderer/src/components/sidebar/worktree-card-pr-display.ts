@@ -1,5 +1,5 @@
 import type { HostedReviewInfo } from '../../../../shared/hosted-review'
-import type { PRInfo } from '../../../../shared/github/pull-request-types'
+import type { CheckPresentationStatus, PRInfo } from '../../../../shared/github/pull-request-types'
 import type { Worktree } from '../../../../shared/worktree/types'
 
 type LinkedReviewMetadataProvider = Exclude<HostedReviewInfo['provider'], 'unsupported'>
@@ -36,7 +36,8 @@ export type WorktreeCardPrDisplay =
       title: string
       state?: HostedReviewInfo['state']
       url?: string
-      status?: HostedReviewInfo['status']
+      status?: CheckPresentationStatus
+      checkPresentationStatus?: CheckPresentationStatus
     }
 
 type WorktreeCardPrDisplayOptions = {

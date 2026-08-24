@@ -109,7 +109,10 @@ import { translate } from '@/i18n/i18n'
 import { useActiveWorktree } from '@/store/selectors'
 import { useAppStore } from '@/store'
 import { sortChecksBySeverity } from '../../../../shared/pr-check-severity-order'
-import { summarizeProviderChecks } from '../../../../shared/provider-check-summary'
+import {
+  getProviderCheckFailureCount,
+  summarizeProviderChecks
+} from '../../../../shared/provider-check-summary'
 import { createCheckRunDetailsRequestId } from '@/components/editor/check-run-details-tab'
 
 export const PullRequestIcon = GitPullRequest
@@ -360,7 +363,8 @@ export function PRTriageStrip({
   // `{status: completed, conclusion: null}` check used to spin here as "1 pending" forever while
   // the pill two panes away called it unresolved.
   const summary = summarizeProviderChecks(checks)
-  const failingCount = summary.failed
+  const failingCount = getProviderCheckFailureCount(summary)
+  const cancelledCount = summary.cancelled ?? 0
   const pendingCount = summary.pending
 
   if (resolvedReview?.mergeable === 'CONFLICTING') {
@@ -411,6 +415,32 @@ export function PRTriageStrip({
             )}
             {translate('auto.components.right.sidebar.checks.panel.content.b45db92d0e', 'Fix')}
           </Button>
+        </div>
+      </div>
+    )
+  }
+
+  if (cancelledCount > 0) {
+    return (
+      <div className="border-b border-border px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <CircleX className="size-3.5 shrink-0 text-muted-foreground/60" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[11px] font-medium text-foreground">
+              {cancelledCount}{' '}
+              {translate(
+                'auto.components.right.sidebar.checks.panel.content.cancelledCheck',
+                'cancelled check'
+              )}
+              {cancelledCount === 1 ? '' : 's'}
+            </div>
+            <div className="truncate text-[10px] text-muted-foreground">
+              {translate(
+                'auto.components.right.sidebar.checks.panel.content.cancelledCheckHint',
+                'Cancelled checks remain non-passing until they are rerun.'
+              )}
+            </div>
+          </div>
         </div>
       </div>
     )
@@ -1052,12 +1082,10 @@ export function ChecksList({
   // Why: every header count comes from the same classifier the checks pill uses — counting only
   // `success` made a 2-success/3-skipped PR say "2 passing" next to "5/5 passed", and treating a
   // null conclusion as pending kept a completed-but-unresolved check spinning forever.
-  const {
-    passed: passingCount,
-    failed: failingCount,
-    pending: pendingCount,
-    neutral: neutralCount
-  } = summarizeProviderChecks(checks)
+  const summary = summarizeProviderChecks(checks)
+  const { passed: passingCount, pending: pendingCount, neutral: neutralCount } = summary
+  const failingCount = getProviderCheckFailureCount(summary)
+  const cancelledCount = summary.cancelled ?? 0
 
   useEffect(() => {
     const validKeys = new Set(rows.map((row) => row.key))
@@ -1348,6 +1376,16 @@ export function ChecksList({
               {translate(
                 'auto.components.right.sidebar.checks.panel.content.5e52f4ef7f',
                 'failing'
+              )}
+            </span>
+          )}
+          {cancelledCount > 0 && (
+            <span className="flex items-center gap-1">
+              <CircleX className="size-3 text-muted-foreground/60" />
+              {cancelledCount}{' '}
+              {translate(
+                'auto.components.right.sidebar.checks.panel.content.checksCancelledChip',
+                'cancelled'
               )}
             </span>
           )}
