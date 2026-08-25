@@ -6118,6 +6118,11 @@
           "projectOnly": "Added in this project only.",
           "useGlobalFor": "Use global for {{value0}}",
           "useGlobal": "Use global"
+        },
+        "project-group-menu-label": {
+          "4a08fb55f2": "Move to group",
+          "16bc925de6": "Move to group: {{value0}}",
+          "local": "Local"
         }
       },
       "shared": {
