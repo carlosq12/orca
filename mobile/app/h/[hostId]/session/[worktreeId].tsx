@@ -80,6 +80,10 @@ import {
   createBulkCloseSheetActions,
   createCloseWithBulkActions
 } from '../../../../src/session/mobile-bulk-close-sheet-actions'
+import {
+  pickNextTabAfterClose,
+  rememberRecentTabId
+} from '../../../../../src/shared/session-tab-close-successor'
 import { useMobilePrBranchContext } from '../../../../src/session/use-mobile-pr-branch-context'
 import { isFloatingWorkspaceWorktreeId } from '../../../../src/session/floating-workspace'
 import { SessionDockColumn } from '../../../../src/session/SessionDockColumn'
@@ -817,6 +821,8 @@ export default function SessionScreen() {
   const [coveredStreamRevision, setCoveredStreamRevision] = useState(0)
   const [activeSessionTabId, setActiveSessionTabId] = useState<string | null>(null)
   const activeSessionTabIdRef = useRef<string | null>(null)
+  // Why: phone tab switches are caller-only and do not update host recentTabIds.
+  const recentSessionTabIdsRef = useRef<string[]>([])
   // Auto-scroll the tab strip so the desktop-synced active tab is revealed without a manual scroll.
   const tabStripRef = useRef<ScrollView>(null)
   const tabStripOffsetRef = useRef(0)
@@ -1741,7 +1747,26 @@ export default function SessionScreen() {
         applicationRevision
       }
 
-      const snapshotActive = nextTabs.find((tab) => tab.isActive) ?? nextTabs[0] ?? null
+      const presentIds = new Set(nextTabs.map((tab) => tab.id))
+      recentSessionTabIdsRef.current = recentSessionTabIdsRef.current.filter((id) =>
+        presentIds.has(id)
+      )
+      const previousActiveId = activeSessionTabIdRef.current
+      const previousStillPresent =
+        previousActiveId !== null && presentIds.has(previousActiveId)
+      const snapshotActive =
+        nextTabs.find((tab) => tab.isActive) ??
+        (result.activeTabId
+          ? nextTabs.find((tab) => tab.id === result.activeTabId)
+          : undefined) ??
+        (previousStillPresent
+          ? nextTabs.find((tab) => tab.id === previousActiveId)
+          : pickNextTabAfterClose(
+              nextTabs,
+              previousActiveId ?? '',
+              recentSessionTabIdsRef.current
+            )) ??
+        null
       const pendingActiveSessionTabId = pendingActiveSessionTabIdRef.current
       const followsHost = result.navigationIntent === 'follow'
       const pendingActiveTerminalHandle = followsHost
@@ -1792,6 +1817,12 @@ export default function SessionScreen() {
           const nextActiveTabId = getActiveTabIdForHandle(nextTabs, pendingActiveTerminalHandle)
           activeSessionTabIdRef.current = nextActiveTabId
           setActiveSessionTabId(nextActiveTabId)
+          if (nextActiveTabId) {
+            recentSessionTabIdsRef.current = rememberRecentTabId(
+              recentSessionTabIdsRef.current,
+              nextActiveTabId
+            )
+          }
           activeSessionTabTypeRef.current = 'terminal'
           // Why: every other active-handle branch assigns the ref alongside the
           // state. Leaving it stale here makes `covered` resolve against the wrong
@@ -1811,6 +1842,12 @@ export default function SessionScreen() {
       activeSessionTabTypeRef.current = active?.type ?? null
       activeSessionTabIdRef.current = active?.id ?? null
       setActiveSessionTabId(active?.id ?? null)
+      if (active?.id) {
+        recentSessionTabIdsRef.current = rememberRecentTabId(
+          recentSessionTabIdsRef.current,
+          active.id
+        )
+      }
       if (active?.type === 'terminal') {
         if (typeof active.terminal !== 'string') {
           const previous = activeHandleRef.current
@@ -2821,6 +2858,10 @@ export default function SessionScreen() {
 
   const switchSessionTab = useCallback(
     (tab: MobileSessionTab) => {
+      recentSessionTabIdsRef.current = rememberRecentTabId(
+        recentSessionTabIdsRef.current,
+        tab.id
+      )
       if (tab.type === 'terminal') {
         if (typeof tab.terminal === 'string') {
           switchTab(tab.terminal)
@@ -4073,10 +4114,13 @@ export default function SessionScreen() {
         setSessionTabs(remainingTabs)
         // Why: tombstone the closed tab and rely on the snapshot, not a blind refetch that often re-added the not-yet-closed tab.
         closedTabTombstonesRef.current.set(tab.id, Date.now() + 10_000)
+        recentSessionTabIdsRef.current = recentSessionTabIdsRef.current.filter(
+          (id) => id !== tab.id
+        )
         // Why: bulk close re-activates the anchor before awaiting each close;
         // the render-synced ref sees that switch while this closure would not,
         // so comparing against the ref keeps the anchor from being nulled out.
-        if (activeSessionTabIdRef.current === tab.id || remainingTabs.length === 0) {
+        if (remainingTabs.length === 0) {
           activeSessionTabTypeRef.current = null
           // Why: an explicit close is not a transient gap; drop the sticky pick so the snapshot picks the next tab.
           selectedSessionTabIdRef.current = null
@@ -4084,6 +4128,21 @@ export default function SessionScreen() {
           setActiveSessionTabId(null)
           activeHandleRef.current = null
           setActiveHandle(null)
+        } else if (activeSessionTabIdRef.current === tab.id) {
+          const nextTab = pickNextTabAfterClose(
+            remainingTabs,
+            tab.id,
+            recentSessionTabIdsRef.current
+          )
+          if (nextTab) {
+            switchSessionTab(nextTab)
+          } else {
+            activeSessionTabTypeRef.current = null
+            activeSessionTabIdRef.current = null
+            setActiveSessionTabId(null)
+            activeHandleRef.current = null
+            setActiveHandle(null)
+          }
         }
       }
     } catch {
