@@ -53,7 +53,8 @@ describe('orchestration RPC methods', () => {
       const result = (await call('orchestration.send', {
         from: 'term_coord',
         to: `run:${activeRunId}`,
-        subject: 'hello'
+        subject: 'hello',
+        allowSelf: true
       })) as { message: { id: string; from_handle: string; run_id: string } }
 
       expect(result.message.id).toMatch(/^msg_/)
@@ -82,7 +83,8 @@ describe('orchestration RPC methods', () => {
       const result = (await call('orchestration.send', {
         from: 'term_reminted',
         to: 'term_coord',
-        subject: 'late completion'
+        subject: 'late completion',
+        allowSelf: true
       })) as { message: { to_handle: string } }
 
       expect(result.message.to_handle).toBe(`run:${activeRunId}`)
@@ -187,7 +189,11 @@ describe('orchestration RPC methods', () => {
       const task = db.createTask({ spec: 'work' })
       const dispatch = db.createDispatchContext(task.id, 'term_worker', 'tab_worker:leaf_worker')
       vi.spyOn(runtime, 'getTerminalPaneKey').mockImplementation((handle) =>
-        handle === 'term_worker' ? 'tab_worker:leaf_worker' : null
+        handle === 'term_worker'
+          ? 'tab_worker:leaf_worker'
+          : handle === 'term_coord'
+            ? coordinatorPaneKey
+            : null
       )
       vi.spyOn(runtime, 'deliverPendingMessagesForHandle').mockImplementation(() => {})
 
@@ -322,6 +328,7 @@ describe('orchestration RPC methods', () => {
       await call('orchestration.send', {
         from: 'term_coord',
         to: 'term_coord',
+        allowSelf: true,
         subject: 'Done',
         type: 'worker_done',
         payload: JSON.stringify({

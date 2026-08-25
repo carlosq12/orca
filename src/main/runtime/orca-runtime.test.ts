@@ -43222,7 +43222,10 @@ describe('OrcaRuntimeService', () => {
       dispatchId: 'ctx-missing-run',
       dispatchStatus: 'dispatched',
       taskTitle: 'modern task without proven Run',
-      displayName: 'modern task without proven Run'
+      displayName: 'modern task without proven Run',
+      parentStatus: 'READY',
+      inputPolicy: 'DIRECT_ALLOWED',
+      rebindStatus: 'NOT_REQUIRED'
     })
     expect(getActiveCoordinatorRun).not.toHaveBeenCalled()
   })
@@ -43478,8 +43481,47 @@ describe('OrcaRuntimeService', () => {
         parentTerminalHandle: handles.creator,
         parentPaneKey: paneKey('creator'),
         coordinatorHandle: handles.coordinator,
-        orchestrationRunId: runA.id
+        orchestrationRunId: runA.id,
+        parentIdentity: handles.creator,
+        parentRuntimeEpoch: runA.consumer_generation,
+        parentStatus: 'READY',
+        inputPolicy: 'PARENT_ONLY',
+        rebindStatus: 'NOT_REQUIRED'
       })
+
+      const getLiveTerminalPaneKey = vi.spyOn(runtime, 'getLiveTerminalPaneKey')
+      getLiveTerminalPaneKey.mockImplementation((handle) =>
+        handle === handles.creator ? null : paneKey('coordinator')
+      )
+      expect(
+        runtime.syncWindowGraph(1, graph()).agentOrchestrationByPaneKey?.[paneKey('worker')]
+      ).toMatchObject({
+        parentIdentity: handles.creator,
+        parentRuntimeEpoch: runA.consumer_generation,
+        parentStatus: 'FROZEN',
+        inputPolicy: 'FROZEN',
+        rebindStatus: 'APPROVAL_REQUIRED'
+      })
+      expect(() => runtime.assertOrchestrationMutationAllowed(handles.worker)).toThrowError(
+        expect.objectContaining({
+          code: 'parent_lost_frozen',
+          data: expect.objectContaining({ effectsApplied: false })
+        })
+      )
+      const checkpoint = db.createParentLossCheckpoint({
+        dispatchId: workerDispatch.id,
+        oldParent: handles.creator,
+        checkpoint: '{"head":"abc123"}'
+      })
+      expect(
+        runtime.syncWindowGraph(1, graph()).agentOrchestrationByPaneKey?.[paneKey('worker')]
+      ).toMatchObject({
+        parentStatus: 'CHECKPOINTED',
+        inputPolicy: 'FROZEN',
+        rebindStatus: 'CHECKPOINTED',
+        checkpointId: checkpoint.id
+      })
+      getLiveTerminalPaneKey.mockRestore()
 
       const oldCreatorPaneKey = paneKey('creator')
       terminalByName.creator.tabId = 'tab-creator-reminted'
@@ -43531,7 +43573,11 @@ describe('OrcaRuntimeService', () => {
         dispatchStatus: 'dispatched',
         taskTitle: 'coordinator-created work',
         displayName: 'coordinator-created work',
-        orchestrationRunId: runA.id
+        orchestrationRunId: runA.id,
+        parentRuntimeEpoch: 2,
+        parentStatus: 'READY',
+        inputPolicy: 'DIRECT_ALLOWED',
+        rebindStatus: 'NOT_REQUIRED'
       })
     } finally {
       db.close()
@@ -43783,7 +43829,10 @@ describe('OrcaRuntimeService', () => {
     expect(result.agentOrchestrationByPaneKey?.[workerPaneKey]).toEqual({
       taskId: 'task-done',
       dispatchId: 'ctx-done',
-      dispatchStatus: 'completed'
+      dispatchStatus: 'completed',
+      parentStatus: 'READY',
+      inputPolicy: 'DIRECT_ALLOWED',
+      rebindStatus: 'NOT_REQUIRED'
     })
   })
 
@@ -43836,7 +43885,10 @@ describe('OrcaRuntimeService', () => {
       expect(result.agentOrchestrationByPaneKey?.[workerPaneKey]).toEqual({
         taskId: 'task-settled',
         dispatchId: 'ctx-settled',
-        dispatchStatus
+        dispatchStatus,
+        parentStatus: 'READY',
+        inputPolicy: 'DIRECT_ALLOWED',
+        rebindStatus: 'NOT_REQUIRED'
       })
       expect(getActiveCoordinatorRun).not.toHaveBeenCalled()
     }

@@ -41,6 +41,7 @@ import {
   ORCHESTRATION_FEDERATION_CONTROL_MAIL_PROTOCOL_VERSION,
   ORCHESTRATION_FEDERATION_LIFECYCLE_SETTLEMENT_PROTOCOL_VERSION
 } from '../../../../shared/protocol-version'
+import { verifyCrossPlaneAck } from '../../../../shared/orchestration-ack-contract'
 
 const TASK_STATUSES: TaskStatus[] = [
   'pending',
@@ -147,6 +148,7 @@ const SendParams = z
     senderPaneKey: OptionalString,
     run: OptionalString,
     waitForLifecycleSettlement: OptionalBoolean,
+    allowSelf: OptionalBoolean,
     devMode: OptionalBoolean
   })
   .superRefine((params, ctx) => {
@@ -287,6 +289,36 @@ const AskParams = z
       })
     }
   })
+
+const ParentCheckpointParams = z.object({
+  dispatch: requiredString('Missing --dispatch'),
+  oldParent: requiredString('Missing --old-parent'),
+  checkpoint: requiredString('Missing --checkpoint'),
+  from: requiredString('Missing --from')
+})
+
+const ParentRebindParams = z.object({
+  checkpoint: requiredString('Missing --checkpoint'),
+  newParent: requiredString('Missing --new-parent'),
+  newParentPaneKey: requiredString('Missing --new-parent-pane-key'),
+  approvedBy: requiredString('Missing --approved-by'),
+  approvalId: requiredString('Missing --approval-id'),
+  leaseMs: OptionalFiniteNumber
+})
+
+const CrossPlaneVerifyParams = z.object({
+  messageId: requiredString('Missing --message-id'),
+  ackMessageId: OptionalString,
+  completionReceiptId: OptionalString,
+  correlationId: requiredString('Missing --correlation-id'),
+  senderEpoch: requiredString('Missing --sender-epoch'),
+  receiverEpoch: requiredString('Missing --receiver-epoch'),
+  dispatchId: OptionalString,
+  orcaIdentity: requiredString('Missing --orca-identity'),
+  externalPlane: requiredString('Missing --external-plane'),
+  externalIdentity: requiredString('Missing --external-identity'),
+  linkEvidenceId: requiredString('Missing --link-evidence-id')
+})
 
 const ResetParams = z
   .object({
@@ -440,6 +472,131 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
   ...ORCHESTRATION_WORKER_METHODS,
   ...ORCHESTRATION_FEDERATION_METHODS,
   defineMethod({
+    name: 'orchestration.parentCheckpoint',
+    params: ParentCheckpointParams,
+    handler: (params, { runtime }) => {
+      const context = runtime.getAgentStatusOrchestrationContextForTerminal(params.from)
+      if (
+        !context ||
+        context.dispatchId !== params.dispatch ||
+        context.parentIdentity !== params.oldParent ||
+        context.inputPolicy !== 'FROZEN'
+      ) {
+        throw new OrchestrationError(
+          'parent_loss_not_observed',
+          'Checkpoint requires the exact frozen Dispatch and observed parent identity.',
+          { effectsApplied: false, dispatchId: params.dispatch }
+        )
+      }
+      const checkpoint = runtime.getOrchestrationDb().createParentLossCheckpoint({
+        dispatchId: params.dispatch,
+        oldParent: params.oldParent,
+        checkpoint: params.checkpoint
+      })
+      return { checkpoint }
+    }
+  }),
+  defineMethod({
+    name: 'orchestration.parentRebind',
+    params: ParentRebindParams,
+    handler: (params, { runtime }) => {
+      if (runtime.getLiveTerminalPaneKey(params.newParent) !== params.newParentPaneKey) {
+        throw new OrchestrationError(
+          'rebind_parent_not_live',
+          'The approved new parent must resolve to the exact live local pane identity.',
+          { effectsApplied: false, newParent: params.newParent }
+        )
+      }
+      const result = runtime.getOrchestrationDb().approveParentLossRebind({
+        checkpointId: params.checkpoint,
+        newParent: params.newParent,
+        newParentPaneKey: params.newParentPaneKey,
+        approvedBy: params.approvedBy,
+        approvalId: params.approvalId,
+        leaseMs: params.leaseMs ?? 60_000
+      })
+      return {
+        oldParent: result.checkpoint.old_parent,
+        newParent: result.checkpoint.new_parent,
+        checkpointHash: result.checkpoint.checkpoint_hash,
+        approvedBy: result.checkpoint.approved_by,
+        approvalId: result.checkpoint.approval_id,
+        leaseExpiresAt: result.checkpoint.lease_expires_at,
+        coordinatorEpoch: result.checkpoint.coordinator_epoch,
+        oldDispatchId: result.checkpoint.old_dispatch_id,
+        newDispatchId: result.newDispatchId,
+        rebindReceiptId: result.checkpoint.rebind_receipt_id,
+        correlationId: result.checkpoint.correlation_id
+      }
+    }
+  }),
+  defineMethod({
+    name: 'orchestration.crossPlaneVerify',
+    params: CrossPlaneVerifyParams,
+    handler: (params, { runtime }) => {
+      const db = runtime.getOrchestrationDb()
+      const message = db.getMessageById(params.messageId)
+      if (!message) {
+        throw new OrchestrationError('message_not_found', 'Original message was not found.', {
+          effectsApplied: false,
+          messageId: params.messageId
+        })
+      }
+      const ack = params.ackMessageId ? db.getMessageById(params.ackMessageId) : undefined
+      const completion = params.completionReceiptId
+        ? db.getMessageById(params.completionReceiptId)
+        : undefined
+      const threadId = message.thread_id ?? message.id
+      const ackReadBack = ack !== undefined && ack.thread_id === threadId
+      const completionReadBack = completion !== undefined && completion.thread_id === threadId
+      const parseEvidencePayload = (payload: string | null | undefined) => {
+        try {
+          const value: unknown = payload ? JSON.parse(payload) : undefined
+          return value && typeof value === 'object' && !Array.isArray(value)
+            ? (value as Record<string, unknown>)
+            : {}
+        } catch {
+          return {}
+        }
+      }
+      const ackPayload = parseEvidencePayload(ack?.payload)
+      const completionPayload = parseEvidencePayload(completion?.payload)
+      const originalPayload = parseEvidencePayload(message.payload)
+      const dispatch = params.dispatchId ? db.getDispatchContextById(params.dispatchId) : undefined
+      return verifyCrossPlaneAck({
+        messageId: message.id,
+        sequence: message.sequence,
+        threadId,
+        correlationId:
+          originalPayload.correlationId === params.correlationId ? params.correlationId : '',
+        senderEpoch: originalPayload.senderEpoch === params.senderEpoch ? params.senderEpoch : '',
+        receiverEpoch: params.receiverEpoch,
+        ackMessageId: ack?.id,
+        ackSequence: ack?.sequence,
+        ackReadBack,
+        ackCorrelationId:
+          typeof ackPayload.correlationId === 'string' ? ackPayload.correlationId : undefined,
+        ackSenderEpoch:
+          typeof ackPayload.senderEpoch === 'string' ? ackPayload.senderEpoch : undefined,
+        ackReceiverEpoch:
+          typeof ackPayload.receiverEpoch === 'string' ? ackPayload.receiverEpoch : undefined,
+        completionReceiptId: completionReadBack ? completion?.id : undefined,
+        nativeCompletionQueryBack: completionReadBack && dispatch?.status === 'completed',
+        nativeCompletionCorrelationId:
+          typeof completionPayload.correlationId === 'string'
+            ? completionPayload.correlationId
+            : undefined,
+        identityLink: {
+          orcaIdentity: params.orcaIdentity,
+          externalPlane: params.externalPlane,
+          externalIdentity: params.externalIdentity,
+          linkedBy: 'neutral_coordinator',
+          evidenceId: params.linkEvidenceId
+        }
+      })
+    }
+  }),
+  defineMethod({
     name: 'orchestration.send',
     params: SendParams,
     handler: async (
@@ -456,6 +613,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
     ) => {
       const db = runtime.getOrchestrationDb()
       const from = params.from ?? 'unknown'
+      runtime.assertOrchestrationMutationAllowed(params.from)
       const attestedCaller =
         orchestrationCompatibilityCallerAuthority?.terminalHandle === from
           ? orchestrationCompatibilityCallerAuthority
@@ -617,11 +775,48 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
           sendWarnings.push(recipient.warning)
         }
       }
+      const senderRecipient = resolveBareOrchestrationRecipient({
+        runtime,
+        db,
+        handle: from,
+        senderRunId: routing.run?.id,
+        explicitRunId: params.run
+      })
+      const logicalSelf =
+        to === from ||
+        (senderRecipient.ok &&
+          (senderRecipient.to === to || senderRecipient.to === params.to) &&
+          (senderRecipient.runId ?? '') === (messageRunId ?? ''))
+      if (logicalSelf && !params.allowSelf) {
+        throw new OrchestrationError(
+          'invalid_argument',
+          'Sender and recipient resolve to the same mailbox. Pass --allow-self only for an intentional self-message.'
+        )
+      }
       const withSendWarnings = <T extends object>(
         receipt: T
       ): T & {
         warnings?: SendRecipientWarning[]
-      } => (sendWarnings.length > 0 ? { ...receipt, warnings: sendWarnings } : receipt)
+        audit?: {
+          kind: 'intentional_self_message'
+          from: string
+          to: string
+          runId: string | null
+        }
+      } => ({
+        ...receipt,
+        ...(sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
+        ...(logicalSelf
+          ? {
+              audit: {
+                kind: 'intentional_self_message' as const,
+                from,
+                to,
+                runId: messageRunId ?? null
+              }
+            }
+          : {})
+      })
 
       if (!isGroupAddress(to)) {
         const federatedDispatchId = to.startsWith('dispatch:')
@@ -833,15 +1028,15 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
           resolution: { ok: true; to: string; runId?: string; warning?: SendRecipientWarning }
         } => recipient.resolution.ok
       )
-      const senderRecipient = resolveBareOrchestrationRecipient({
+      const groupSenderRecipient = resolveBareOrchestrationRecipient({
         runtime,
         db,
         handle: from,
         senderRunId: routing.run?.id,
         legacyAdoptedMailboxOwner
       })
-      const senderMailboxKey = senderRecipient.ok
-        ? `${senderRecipient.runId ?? ''}\u0000${senderRecipient.to}`
+      const senderMailboxKey = groupSenderRecipient.ok
+        ? `${groupSenderRecipient.runId ?? ''}\u0000${groupSenderRecipient.to}`
         : undefined
       const seenMailboxes = new Set<string>()
       const uniqueRecipients = deliverableRecipients.filter(({ resolution }) => {
@@ -1378,6 +1573,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
       { orchestrationCompatibilityEvidence, runtime, legacyCoordinatorRunId }
     ) => {
       const db = runtime.getOrchestrationDb()
+      runtime.assertOrchestrationMutationAllowed(params.from)
       const original = db.getMessageById(params.id)
       if (!original) {
         throw new Error(`Message not found: ${params.id}`)
@@ -1477,6 +1673,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
     params: TaskCreateParams,
     handler: (params, { orchestrationCompatibilityEvidence, runtime, legacyCoordinatorRunId }) => {
       const db = runtime.getOrchestrationDb()
+      runtime.assertOrchestrationMutationAllowed(params.callerTerminalHandle)
       let deps: string[] | undefined
       if (params.deps) {
         try {
@@ -1562,6 +1759,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
     params: TaskUpdateParams,
     handler: (params, { orchestrationCompatibilityEvidence, runtime, legacyCoordinatorRunId }) => {
       const db = runtime.getOrchestrationDb()
+      runtime.assertOrchestrationMutationAllowed(params.callerTerminalHandle)
       const run = resolveRunScope(runtime, {
         runId: params.run,
         callerTerminalHandle: params.callerTerminalHandle,
@@ -1597,6 +1795,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
       }
     ) => {
       const db = runtime.getOrchestrationDb()
+      runtime.assertOrchestrationMutationAllowed(params.from)
       const task = db.getTask(params.task)
       if (!task) {
         throw new Error(`Task not found: ${params.task}`)
@@ -1759,6 +1958,7 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
 
       const db = runtime.getOrchestrationDb()
       const from = params.from ?? 'unknown'
+      runtime.assertOrchestrationMutationAllowed(params.from)
       // Why: echoed on every return so a clamped caller reports the budget actually waited, not the one it asked for.
       const timeoutMs = clampOrchestrationAskTimeoutMs(params.timeoutMs)
       const paneKey = runtime.getTerminalPaneKey(from) ?? undefined

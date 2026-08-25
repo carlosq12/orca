@@ -187,6 +187,44 @@ export type CliStatusResult = {
     remoteUpdateSupport?: RemoteServerUpdateSupport
     capabilities?: RuntimeCapability[]
     degradations?: RuntimeDegradation[]
+    profileRouting?: {
+      effectiveProfile: string
+      profileSource: 'env' | 'default' | 'explicit'
+      guiProfileCandidate: string | null
+      metadataRuntimeId: string | null
+      responseRuntimeId: string | null
+      guiMetadataRuntimeId: string | null
+      guiResponseRuntimeId: string | null
+      profileMatch: boolean | null
+      routingVerdict: {
+        effective: 'broker_profile_stale' | 'profile_ready' | 'profile_unreachable'
+        gui: 'gui_profile_ready' | 'gui_profile_unreachable' | 'gui_profile_missing'
+        relationship: 'profile_match' | 'profile_mismatch' | 'profile_candidate_unavailable'
+      }
+    }
+    bootstrap?: {
+      observedAt: string
+      userDataPath: string
+      profileSource: 'env' | 'default' | 'explicit'
+      metadataPath: string
+      metadataPresent: boolean
+      metadataRuntimeId: string | null
+      metadataPid: number | null
+      pidVerdict: 'live' | 'unverifiable' | 'exited'
+      transportKind: 'unix' | 'named-pipe' | 'websocket' | null
+      reason:
+        | 'metadata_missing'
+        | 'metadata_incomplete'
+        | 'runtime_process_exited'
+        | 'runtime_process_unverifiable'
+        | 'runtime_starting'
+      verification: {
+        kind: 'process_signal_0'
+        result: 'live' | 'unverifiable' | 'exited'
+      }
+      recoveryCode: 'start_orca' | 'restart_and_query_back' | 'verify_profile_and_integrity'
+      recovery: string[]
+    }
   }
   graph: {
     state: RuntimeGraphStatus | 'not_running' | 'starting'

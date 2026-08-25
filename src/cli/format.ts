@@ -206,6 +206,28 @@ export function formatCliStatus(status: CliStatusResult): string {
     `runtimeState: ${status.runtime.state}`,
     `runtimeReachable: ${status.runtime.reachable}`,
     `runtimeId: ${status.runtime.runtimeId ?? 'none'}`,
+    ...(status.runtime.bootstrap
+      ? [
+          `bootstrapReason: ${status.runtime.bootstrap.reason}`,
+          `bootstrapObservedAt: ${status.runtime.bootstrap.observedAt}`,
+          `profileSource: ${status.runtime.bootstrap.profileSource}`,
+          `pidVerdict: ${status.runtime.bootstrap.pidVerdict}`,
+          `recoveryCode: ${status.runtime.bootstrap.recoveryCode}`,
+          `userDataPath: ${status.runtime.bootstrap.userDataPath}`,
+          `metadataPath: ${status.runtime.bootstrap.metadataPath}`,
+          ...status.runtime.bootstrap.recovery.map((step) => `recovery: ${step}`)
+        ]
+      : []),
+    ...(status.runtime.profileRouting
+      ? [
+          `effectiveProfile: ${status.runtime.profileRouting.effectiveProfile}`,
+          `guiProfileCandidate: ${status.runtime.profileRouting.guiProfileCandidate ?? 'unavailable'}`,
+          `profileMatch: ${status.runtime.profileRouting.profileMatch ?? 'unknown'}`,
+          `routingVerdictEffective: ${status.runtime.profileRouting.routingVerdict.effective}`,
+          `routingVerdictGui: ${status.runtime.profileRouting.routingVerdict.gui}`,
+          `routingVerdictRelationship: ${status.runtime.profileRouting.routingVerdict.relationship}`
+        ]
+      : []),
     `graphState: ${status.graph.state}`
   ].join('\n')
 }
