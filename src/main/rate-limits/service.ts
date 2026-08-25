@@ -7,7 +7,11 @@ import type {
   InactiveAccountUsage,
   RateLimitRuntimeTarget
 } from '../../shared/rate-limit-types'
-import { fetchClaudeRateLimits, fetchManagedAccountUsage } from './claude-fetcher'
+import {
+  fetchClaudeRateLimits,
+  fetchManagedAccountUsage,
+  fetchConsoleBalance
+} from './claude-fetcher'
 import type { InactiveClaudeAccountInfo } from './claude-fetcher'
 import { mapClaudeUsageWindow } from './claude-usage-window'
 import type { ClaudeStatusLineRateLimits } from '../../shared/claude-statusline-rate-limits'
@@ -63,6 +67,7 @@ type MiniMaxResolvedConfig = {
 }
 
 type GeminiCliOAuthEnabledResolver = () => boolean
+type ConsoleCredentialResolver = () => Promise<string | null>
 type ActiveRateLimitProvider = ProviderRateLimits['provider']
 type ActiveProviderState = {
   provider: ActiveRateLimitProvider
@@ -236,6 +241,7 @@ export class RateLimitService {
   private openCodeGoConfigResolver: (() => OpenCodeGoRateLimitConfig) | null = null
   private miniMaxConfigResolver: (() => MiniMaxRateLimitConfig) | null = null
   private geminiCliOAuthEnabledResolver: GeminiCliOAuthEnabledResolver | null = null
+  private consoleCredentialResolver: ConsoleCredentialResolver | null = null
   private inactiveClaudeAccountsResolver: (() => InactiveClaudeAccountInfo[]) | null = null
   private inactiveCodexAccountsResolver: (() => InactiveCodexAccountInfo[]) | null = null
   private networkProxySettingsResolver: (() => NetworkProxySettings) | null = null
@@ -313,6 +319,10 @@ export class RateLimitService {
 
   setGeminiCliOAuthEnabledResolver(resolver: GeminiCliOAuthEnabledResolver): void {
     this.geminiCliOAuthEnabledResolver = resolver
+  }
+
+  setConsoleCredentialResolver(resolver: ConsoleCredentialResolver): void {
+    this.consoleCredentialResolver = resolver
   }
 
   setNetworkProxySettingsResolver(resolver: () => NetworkProxySettings): void {
@@ -1818,6 +1828,30 @@ export class RateLimitService {
     if (signal.aborted) {
       return
     }
+
+    let claudeWithBalance = claude
+    if (!claudeFetchGated) {
+      try {
+        const apiKey = await this.consoleCredentialResolver?.()
+        if (apiKey && !signal.aborted) {
+          const balance = await fetchConsoleBalance(apiKey, undefined, signal)
+          claudeWithBalance = {
+            ...claude,
+            consoleBalance: balance
+          }
+        }
+      } catch (error) {
+        claudeWithBalance = {
+          ...claude,
+          consoleBalanceError: error instanceof Error ? error.message : 'Unknown error'
+        }
+      }
+    }
+
+    if (signal.aborted) {
+      return
+    }
+
     const latestClaudeProvenance = latestClaudeAuthPreparation?.provenance ?? 'system'
     // Why: a finishing skip has no provenance, so an in-flight result must never be
     // applied as though the target had become the system default (#STA-4422).
@@ -1838,7 +1872,7 @@ export class RateLimitService {
     const shouldApplyMiniMax = miniMaxGeneration === this.minimaxFetchGeneration
 
     if (shouldApplyClaude) {
-      this.trackActiveFailureStreak('claude', claude)
+      this.trackActiveFailureStreak('claude', claudeWithBalance)
     }
     if (shouldApplyCodex) {
       this.trackActiveFailureStreak('codex', codex)
@@ -1857,7 +1891,7 @@ export class RateLimitService {
     this.updateState({
       ...this.state,
       claude: shouldApplyClaude
-        ? this.resolveClaudeFetchApply(claude, previousState.claude)
+        ? this.resolveClaudeFetchApply(claudeWithBalance, previousState.claude)
         : this.state.claude,
       codex: shouldApplyCodex
         ? this.applyStalePolicy(codex, previousState.codex)
@@ -2023,6 +2057,27 @@ export class RateLimitService {
       return
     }
 
+    let claudeWithBalance = claude
+    try {
+      const apiKey = await this.consoleCredentialResolver?.()
+      if (apiKey && !signal.aborted) {
+        const balance = await fetchConsoleBalance(apiKey, undefined, signal)
+        claudeWithBalance = {
+          ...claude,
+          consoleBalance: balance
+        }
+      }
+    } catch (error) {
+      claudeWithBalance = {
+        ...claude,
+        consoleBalanceError: error instanceof Error ? error.message : 'Unknown error'
+      }
+    }
+
+    if (signal.aborted) {
+      return
+    }
+
     const latestClaudeAuthPreparation = await this.claudeAuthPreparationResolver?.(claudeTarget)
     if (signal.aborted) {
       return
@@ -2034,12 +2089,12 @@ export class RateLimitService {
       this.isSameClaudeTarget(claudeTarget, this.claudeFetchTarget)
 
     if (shouldApplyClaude) {
-      this.trackActiveFailureStreak('claude', claude)
+      this.trackActiveFailureStreak('claude', claudeWithBalance)
     }
     this.updateState({
       ...this.state,
       claude: shouldApplyClaude
-        ? this.resolveClaudeFetchApply(claude, previousState.claude)
+        ? this.resolveClaudeFetchApply(claudeWithBalance, previousState.claude)
         : this.state.claude
     })
   }

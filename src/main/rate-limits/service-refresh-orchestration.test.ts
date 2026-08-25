@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
 import { RateLimitService } from './service'
-import { fetchClaudeRateLimits } from './claude-fetcher'
+import { fetchClaudeRateLimits, fetchConsoleBalance } from './claude-fetcher'
 import { fetchCodexRateLimits } from './codex-fetcher'
 import { fetchGeminiRateLimits } from './gemini-usage-fetcher'
 import { fetchKimiRateLimits } from './kimi-fetcher'
@@ -20,7 +20,8 @@ import {
 
 vi.mock('./claude-fetcher', () => ({
   fetchClaudeRateLimits: vi.fn(),
-  fetchManagedAccountUsage: vi.fn()
+  fetchManagedAccountUsage: vi.fn(),
+  fetchConsoleBalance: vi.fn()
 }))
 
 vi.mock('./codex-fetcher', () => ({
@@ -594,5 +595,53 @@ describe('RateLimitService', () => {
     expect(state.opencodeGo?.status).toBe('error')
     expect(state.opencodeGo?.session).toBeNull()
     expect(state.opencodeGo?.error).toBe('No workspace ID found')
+  })
+
+  describe('Console Balance Fetching', () => {
+    it('should fetch console balance when credentials exist', async () => {
+      const mockBalance = {
+        organization_id: 'org-123',
+        balance_in_cents: 10000,
+        last_fetched_at: Date.now()
+      }
+
+      const service = new RateLimitService()
+      vi.mocked(fetchClaudeRateLimits).mockResolvedValueOnce(okProvider('claude', 50))
+      vi.mocked(fetchConsoleBalance).mockResolvedValueOnce(mockBalance)
+      service.setConsoleCredentialResolver(() => Promise.resolve('sk-test-key'))
+
+      await service.refresh()
+
+      expect(fetchConsoleBalance).toHaveBeenCalledWith(
+        'sk-test-key',
+        undefined,
+        expect.any(AbortSignal)
+      )
+      expect(service.getState().claude?.consoleBalance).toEqual(mockBalance)
+      expect(service.getState().claude?.consoleBalanceError).toBeUndefined()
+    })
+
+    it('should handle missing credentials gracefully', async () => {
+      const service = new RateLimitService()
+      vi.mocked(fetchClaudeRateLimits).mockResolvedValueOnce(okProvider('claude', 50))
+      service.setConsoleCredentialResolver(() => Promise.resolve(null))
+
+      await service.refresh()
+
+      expect(fetchConsoleBalance).not.toHaveBeenCalled()
+      expect(service.getState().claude?.consoleBalance).toBeUndefined()
+    })
+
+    it('should store error when console balance fetch fails', async () => {
+      const service = new RateLimitService()
+      vi.mocked(fetchClaudeRateLimits).mockResolvedValueOnce(okProvider('claude', 50))
+      vi.mocked(fetchConsoleBalance).mockRejectedValueOnce(new Error('API error'))
+      service.setConsoleCredentialResolver(() => Promise.resolve('sk-test-key'))
+
+      await service.refresh()
+
+      expect(service.getState().claude?.consoleBalanceError).toBe('API error')
+      expect(service.getState().claude?.consoleBalance).toBeUndefined()
+    })
   })
 })

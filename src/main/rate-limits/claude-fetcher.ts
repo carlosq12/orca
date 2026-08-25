@@ -42,6 +42,8 @@ import {
   classifyClaudeOAuthUsageError,
   type ClaudeUsageErrorClassification
 } from './claude-usage-error-classification'
+import { ConsoleBalanceFetcher } from './console-balance-fetcher'
+import type { ConsoleBalance } from '../../types/console-api'
 
 const OAUTH_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 const OAUTH_BETA_HEADER = 'oauth-2025-04-20'
@@ -745,6 +747,16 @@ export type FetchManagedAccountUsageOptions = {
   allowUsagePanelSupplement?: boolean
   networkProxySettings?: NetworkProxySettings
   signal?: AbortSignal
+}
+
+const consoleBalanceFetcher = new ConsoleBalanceFetcher()
+
+export async function fetchConsoleBalance(
+  apiKey: string,
+  endpoint?: string,
+  signal?: AbortSignal
+): Promise<ConsoleBalance> {
+  return consoleBalanceFetcher.fetch(apiKey, endpoint, signal)
 }
 
 export async function fetchClaudeRateLimits(
