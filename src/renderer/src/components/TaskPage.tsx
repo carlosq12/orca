@@ -469,6 +469,11 @@ import {
 } from '@/components/task-page-jira-create-fields'
 import { formatPRDelta } from '@/components/task-page-pr-delta-summary'
 import { getPageNumbers } from '@/components/task-page-pagination-page-numbers'
+import {
+  getGitLabIssueTotalPages,
+  shouldRetreatFromEmptyGitLabIssuePage,
+  withGitLabTaskListTimeout
+} from '@/components/task-page-gitlab-issue-pages'
 
 function isGitLabMRFilter(value: GitLabTaskFilter | GitLabIssueFilter): value is GitLabTaskFilter {
   return value === 'opened' || value === 'merged' || value === 'closed' || value === 'all'
@@ -3629,6 +3634,13 @@ export default function TaskPage(): React.JSX.Element {
   const [gitlabLoading, setGitlabLoading] = useState(false)
   const [gitlabError, setGitlabError] = useState<string | null>(null)
   const [gitlabRefreshNonce, setGitlabRefreshNonce] = useState(0)
+  // Why: GitLab issues used a single page of 50 with no pager (#13357); 0-based UI maps to GitLab's 1-based page.
+  const GITLAB_ISSUE_PAGE_SIZE = 50
+  const [gitlabIssuePage, setGitlabIssuePage] = useState(0)
+  const [gitlabIssueTotalPages, setGitlabIssueTotalPages] = useState(1)
+  const [gitlabIssueLoadingTargetPage, setGitlabIssueLoadingTargetPage] = useState<number | null>(
+    null
+  )
   // Why: separate from gitlabItems so the dialog target survives a list refresh that removes the item from the visible filter (e.g. closing an MR).
   const [gitlabDialogItem, setGitlabDialogItem] = useState<GitLabWorkItem | null>(null)
 
@@ -4905,6 +4917,13 @@ export default function TaskPage(): React.JSX.Element {
     jiraTaskSourceContext
   ])
 
+  // Why: filter/view/repo changes start at page 0 so a deep page from another chip is not reused (#13357).
+  useEffect(() => {
+    setGitlabIssuePage(0)
+    setGitlabIssueTotalPages(1)
+    setGitlabIssueLoadingTargetPage(null)
+  }, [taskSource, gitlabView, activeGitlabFilter, selectedReposKey, gitlabRefreshNonce])
+
   // Why: fetch GitLab Issues and MRs separately so errors stay isolated per tab (mirrors GitHub's split endpoints).
   useEffect(() => {
     if (taskSource !== 'gitlab') {
@@ -4939,28 +4958,30 @@ export default function TaskPage(): React.JSX.Element {
       gitlabView === 'issues'
         ? (repo: (typeof eligibleRepos)[0]) => {
             const isAssignedToMe = activeIssueFilter === 'assigned-to-me'
-            return window.api.gl
-              .listIssues({
+            return withGitLabTaskListTimeout(
+              window.api.gl.listIssues({
                 repoPath: repo.path,
                 repoId: repo.id,
                 sourceContext: getTaskPageRepoSourceContext(repo, 'gitlab'),
                 state: 'opened',
                 assignee: isAssignedToMe ? '@me' : undefined,
-                limit: 50
+                limit: GITLAB_ISSUE_PAGE_SIZE,
+                page: gitlabIssuePage + 1
               })
-              .then((result) => {
-                const typed = result as {
-                  items: GitLabWorkItem[]
-                  error?: { type?: string; message: string }
-                }
-                // Why: not_found just means the repo isn't a GitLab project (mixed selection); drop it so the list shows no false errors.
-                const error = typed.error?.type === 'not_found' ? undefined : typed.error
-                return { repoId: repo.id, items: typed.items, error }
-              })
+            ).then((result) => {
+              const typed = result as {
+                items: GitLabWorkItem[]
+                totalPages?: number
+                error?: { type?: string; message: string }
+              }
+              // Why: not_found just means the repo isn't a GitLab project (mixed selection); drop it so the list shows no false errors.
+              const error = typed.error?.type === 'not_found' ? undefined : typed.error
+              return { repoId: repo.id, items: typed.items, totalPages: typed.totalPages, error }
+            })
           }
         : (repo: (typeof eligibleRepos)[0]) =>
-            window.api.gl
-              .listMRs({
+            withGitLabTaskListTimeout(
+              window.api.gl.listMRs({
                 repoPath: repo.path,
                 repoId: repo.id,
                 sourceContext: getTaskPageRepoSourceContext(repo, 'gitlab'),
@@ -4968,14 +4989,14 @@ export default function TaskPage(): React.JSX.Element {
                 page: 1,
                 perPage: 50
               })
-              .then((result) => {
-                const typed = result as {
-                  items: GitLabWorkItem[]
-                  error?: { type?: string; message: string }
-                }
-                const error = typed.error?.type === 'not_found' ? undefined : typed.error
-                return { repoId: repo.id, items: typed.items, error }
-              })
+            ).then((result) => {
+              const typed = result as {
+                items: GitLabWorkItem[]
+                error?: { type?: string; message: string }
+              }
+              const error = typed.error?.type === 'not_found' ? undefined : typed.error
+              return { repoId: repo.id, items: typed.items, error }
+            })
 
     void Promise.allSettled(eligibleRepos.map(fetchItems))
       .then((results) => {
@@ -4984,11 +5005,13 @@ export default function TaskPage(): React.JSX.Element {
         }
         const merged: GitLabWorkItem[] = []
         const errs: string[] = []
+        const pageResults: { items: GitLabWorkItem[]; totalPages?: number }[] = []
         for (const r of results) {
           if (r.status !== 'fulfilled') {
             errs.push(r.reason instanceof Error ? r.reason.message : String(r.reason))
             continue
           }
+          pageResults.push(r.value)
           for (const item of r.value.items) {
             merged.push({ ...item, repoId: r.value.repoId })
           }
@@ -4996,8 +5019,24 @@ export default function TaskPage(): React.JSX.Element {
             errs.push(r.value.error.message)
           }
         }
+        const pageLoadFailed = merged.length === 0 && errs.length > 0
+        // Why: a headerless exact multiple can advertise one empty probe; request failures must stay visible on the requested page.
+        if (
+          shouldRetreatFromEmptyGitLabIssuePage({
+            currentPage: gitlabIssuePage,
+            itemCount: merged.length,
+            errorCount: errs.length
+          })
+        ) {
+          setGitlabIssuePage((page) => Math.max(0, page - 1))
+          setGitlabIssueTotalPages(Math.max(1, gitlabIssuePage))
+          return
+        }
         merged.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
         setGitlabItems(merged)
+        if (!pageLoadFailed) {
+          setGitlabIssueTotalPages(getGitLabIssueTotalPages(pageResults))
+        }
         // Why: only banner when every eligible repo failed; a partial one would hide working rows in a mixed (non-GitLab) selection.
         if (errs.length > 0 && merged.length === 0) {
           setGitlabError(errs[0])
@@ -5006,13 +5045,21 @@ export default function TaskPage(): React.JSX.Element {
       .finally(() => {
         if (!stale) {
           setGitlabLoading(false)
+          setGitlabIssueLoadingTargetPage(null)
         }
       })
     return () => {
       stale = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- selectedReposKey covers every selectedRepos field read above (see its GitHub-scoped-context note); keying off the array ref would re-run on every parent render.
-  }, [taskSource, gitlabView, activeGitlabFilter, gitlabRefreshNonce, selectedReposKey])
+  }, [
+    taskSource,
+    gitlabView,
+    activeGitlabFilter,
+    gitlabRefreshNonce,
+    selectedReposKey,
+    gitlabIssuePage
+  ])
 
   // Why: Todos fetch has its own effect — different trigger (no chip filter) and data path (gl.todos is user-scoped, not repo-scoped).
   useEffect(() => {
@@ -10859,6 +10906,22 @@ export default function TaskPage(): React.JSX.Element {
                   ))}
                 </div>
               </div>
+              {gitlabView === 'issues' && gitlabIssueTotalPages > 1 ? (
+                <div className="flex-none border-t border-border/50 bg-muted/50">
+                  <PaginationBar
+                    currentPage={gitlabIssuePage}
+                    totalPages={gitlabIssueTotalPages}
+                    loadingTarget={gitlabIssueLoadingTargetPage}
+                    onPageChange={(page) => {
+                      if (page === gitlabIssuePage) {
+                        return
+                      }
+                      setGitlabIssueLoadingTargetPage(page)
+                      setGitlabIssuePage(page)
+                    }}
+                  />
+                </div>
+              ) : null}
             </div>
           ) : taskSource === 'jira' ? (
             !jiraStatusReady ? (

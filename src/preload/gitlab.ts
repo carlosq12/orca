@@ -56,9 +56,16 @@ export const glApi = {
       state?: 'opened' | 'closed' | 'all'
       assignee?: string
       limit?: number
+      page?: number
     }
-  ): Promise<{ items: unknown[]; error?: unknown }> =>
-    ipcRenderer.invoke('gitlab:listIssues', args),
+  ): Promise<{
+    items: unknown[]
+    page?: number
+    perPage?: number
+    totalCount?: number
+    totalPages?: number
+    error?: unknown
+  }> => ipcRenderer.invoke('gitlab:listIssues', args),
 
   createIssue: (
     args: GitLabRepoSelectorArgs & {
