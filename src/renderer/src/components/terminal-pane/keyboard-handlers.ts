@@ -6,7 +6,7 @@ import type { IDisposable } from '@xterm/xterm'
 import type { ManagedPane, PaneManager } from '@/lib/pane-manager/pane-manager'
 import type { PtyTransport } from './pty-transport'
 import { safeFind } from '../terminal-search-safe-find'
-import { resolveTerminalShortcutAction } from './terminal-shortcut-policy'
+import { isImeExemptTerminalChord, resolveTerminalShortcutAction } from './terminal-shortcut-policy'
 import type { MacOptionAsAlt } from './terminal-shortcut-policy'
 import { createTerminalNativeOnlyShortcutTracker } from './terminal-native-only-shortcut'
 import {
@@ -19,6 +19,7 @@ import {
 } from './terminal-ime-deferred-newline'
 import { createTerminalImeDeferredChordSender } from './terminal-ime-deferred-chord'
 import { hasPendingTerminalImeComposition } from './terminal-ime-composition-route'
+import { isImeOwnedKeyboardEvent } from '@/lib/ime-composition-keyboard-event'
 import {
   requestCapturedTerminalReconfirmation,
   sendCapturedTerminalInput,
@@ -58,6 +59,69 @@ import {
   syncTerminalScrollIntentFromViewport
 } from '@/lib/pane-manager/terminal-scroll-intent'
 
+// What runShortcutAction actually touches. Narrow so the release can hand it a chord that
+// answers for the press rather than for the event that happens to be in flight.
+type ShortcutActionEvent = {
+  key: string
+  code?: string
+  repeat: boolean
+  // The Option release tracker reads these; a snapshotted chord carries the press's values, which
+  // is the point of snapshotting.
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  preventDefault: () => void
+  stopImmediatePropagation: () => void
+}
+
+type PendingImeChord = Parameters<typeof resolveTerminalShortcutAction>[0] &
+  Required<Pick<Parameters<typeof resolveTerminalShortcutAction>[0], 'code' | 'repeat'>> & {
+    isComposing: true
+  }
+
+/**
+ * A chord the IME took on keydown, kept until the key comes up. Snapshotted rather than read
+ * off the release, because a `KeyboardEvent`'s modifier flags describe the moment it fired and
+ * releasing `Cmd` before `←` leaves the arrow's keyup with `metaKey: false`.
+ *
+ * TODO: one release is one action, so holding a swallowed chord down repeats nothing. Acting
+ * on the auto-repeat instead would have to run before the two input sources separate, so this
+ * waits for a trace showing a user holds a chord mid-preedit.
+ */
+export function imeChordSnapshot(event: KeyboardEvent): PendingImeChord {
+  // Field by field, and it must stay that way: a browser keeps KeyboardEvent's fields as
+  // prototype accessors, so `{ ...event }` is an empty object and the snapshot loses its `code`,
+  // which silently disables the whole recovery. happy-dom keeps them as own properties, so no
+  // test replaying real events can see that — which is why this function is exported and pinned
+  // directly against a prototype-only object.
+  return {
+    // The code, not `key`: a CJK source rewrites `key` to 'Process' (#12171, #13033) and every
+    // consumer below matches on `key`. Safe because the caller has already checked this code is
+    // one of the four exempt ones, whose `key` is the same string when nothing rewrote it.
+    key: event.code,
+    code: event.code,
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    altKey: event.altKey,
+    shiftKey: event.shiftKey,
+    // One release is one action, so the auto-repeat presses behind it are not repeats of it.
+    repeat: false,
+    isComposing: true
+  }
+}
+
+// The Meta arm is not a fallback: recorded at Chromium's own input dispatch, a key released
+// while `Cmd` is held delivers no keyup at all, so the Command release is the only event that
+// ends that gesture.
+function releasesPendingImeChord(chord: PendingImeChord, event: KeyboardEvent): boolean {
+  return chord.code === event.code || (chord.metaKey && event.key === 'Meta')
+}
+
+/**
+ * No IME gate here on purpose: the pane calls this for a swallowed chord's RELEASE, where the
+ * event still reports itself as composing and resolving it is the whole point.
+ */
 export function resolveTerminalKeyboardShortcutAction(
   event: Parameters<typeof resolveTerminalShortcutAction>[0],
   isMac: Parameters<typeof resolveTerminalShortcutAction>[1],
@@ -289,6 +353,9 @@ export function useTerminalKeyboardShortcuts({
     const optionKittyReleases = createTerminalOptionKittyReleaseTracker()
     const heldImeEnterModifiers = new Set<'shift' | 'ctrl'>()
     const terminalImeEnterModifierKeydowns = new Set<'shift' | 'ctrl'>()
+    // Keyed rather than a single slot, following the native-only tracker in the same pane: two
+    // exempt keys can be down at once under one modifier hold, and each owes its own release.
+    const pendingImeChords = new Map<string, PendingImeChord>()
     const nativeOnlyShortcutTracker = createTerminalNativeOnlyShortcutTracker()
     const deferredNewlineSender = createTerminalImeDeferredNewlineSender()
     const deferredChordSender = createTerminalImeDeferredChordSender()
@@ -517,6 +584,38 @@ export function useTerminalKeyboardShortcuts({
       if (keyboardScope && !keyboardEventBelongsToScope(e, keyboardScope)) {
         return
       }
+      // Any press of this key ends whatever the last one carried, whoever owns this one. A key
+      // pressed outside a composition resolves from here, so a composition starting while it is
+      // held must not turn its release into a second firing; and a carry whose release never
+      // arrived — focus left the window mid-chord — must not answer for an unrelated later
+      // press of the same key. Scoped to this code so rollover leaves other keys alone.
+      pendingImeChords.delete(e.code)
+      // macOS only, and only the exempt chords. Both halves of what the release reads are stock
+      // macOS captures — that a committing source replays the chord unmarked, and that Cmd+key
+      // delivers no keyup — and an IME that commits without replaying would lose the chord
+      // outright here. Elsewhere the paths below keep sending it once the composition commits,
+      // which is late rather than never.
+      // Not armed from a rename field or the search input: that field can unmount before the key
+      // comes up, and the release would then arrive with the terminal as its target and pass the
+      // guard below, sending a chord aimed at the field to the shell.
+      const exemptChord =
+        isMac &&
+        isImeOwnedKeyboardEvent(e) &&
+        isImeExemptTerminalChord(e) &&
+        !isEditableTarget(e.target)
+          ? imeChordSnapshot(e)
+          : null
+      // Claimed on the press, so no other window listener acts on a chord this pane has already
+      // taken — otherwise a remap fires twice, once globally on the press and once here on the
+      // release. Only what the release will answer for, though: `Cmd+Alt+←` is exempt but resolves
+      // to nothing here, because the worktree history binding owns it, and claiming it would
+      // swallow a press this pane never answers.
+      if (exemptChord && answersSwallowedImeChord(exemptChord)) {
+        pendingImeChords.set(e.code, exemptChord)
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
 
       const modifiedEnterChord = isWindows ? getModifiedEnterChord(e) : null
       if (
@@ -605,7 +704,41 @@ export function useTerminalKeyboardShortcuts({
       if (!action) {
         return
       }
+      const composing = e.isComposing || hasPendingImeComposition
+      runShortcutAction(e, action, manager, composing, (pane, sendResolvedInput) => {
+        if (!(composing && (e.key === 'Enter' || imeProcessEnter))) {
+          return false
+        }
+        if (isWindows) {
+          const chord = getModifiedEnterChord(e)
+          const claimedChord = chord
+            ? {
+                ...chord,
+                terminalModifierKeyDownObserved: terminalImeEnterModifierKeydowns.has(chord.kind)
+              }
+            : null
+          if (claimedChord && !modifiedEnterChordOwner.claim(claimedChord)) {
+            return true
+          }
+        }
+        deferredNewlineSender.defer(e, pane.terminal.element, sendResolvedInput)
+        return true
+      })
+    }
 
+    // Shared by the keydown path and the swallowed-chord release below, so a chord recovered
+    // from a release runs the same action a press would — including remaps onto pane commands.
+    function runShortcutAction(
+      e: ShortcutActionEvent,
+      action: NonNullable<ReturnType<typeof resolveShortcutEvent>>,
+      manager: PaneManager,
+      // Passed in because a chord recovered from a release has no live event to read it from,
+      // and is composing by definition — that is what armed the recovery.
+      composing: boolean,
+      // Why a callback: a composing Enter reads the live keydown and its imeProcessEnter, which
+      // a chord recovered from a release has neither of — and never is.
+      deferSend?: (pane: ManagedPane, sendResolvedInput: () => void) => boolean
+    ): void {
       if (action.type === 'switchInputSource') {
         // Why: the OS must receive its default action, while xterm must receive
         // none of the keydown, keypress, or keyup sequence.
@@ -627,6 +760,8 @@ export function useTerminalKeyboardShortcuts({
           return
         }
         const sendResolvedInput = createCapturedInputSender(pane, action.data)
+        // Keydown only: the Option policy returns null for a composing event, and a chord
+        // recovered from a release is composing by definition, so neither field reaches here.
         if (action.consumeOptionKeyUp) {
           optionKittyReleases.armNativeDeadKey(e)
         } else if (action.optionKittyRelease) {
@@ -638,20 +773,7 @@ export function useTerminalKeyboardShortcuts({
             getLayoutCharacterForCode
           )
         }
-        if ((e.isComposing || hasPendingImeComposition) && (e.key === 'Enter' || imeProcessEnter)) {
-          if (isWindows) {
-            const chord = getModifiedEnterChord(e)
-            const claimedChord = chord
-              ? {
-                  ...chord,
-                  terminalModifierKeyDownObserved: terminalImeEnterModifierKeydowns.has(chord.kind)
-                }
-              : null
-            if (claimedChord && !modifiedEnterChordOwner.claim(claimedChord)) {
-              return
-            }
-          }
-          deferredNewlineSender.defer(e, pane.terminal.element, sendResolvedInput)
+        if (deferSend?.(pane, sendResolvedInput)) {
           return
         }
         // Why: the composed glyph reaches the pty from the composition session-end handler, which
@@ -660,7 +782,7 @@ export function useTerminalKeyboardShortcuts({
         // fallback timer is right because a newline arriving late still arrives; a chord arriving
         // mid-preedit is the corruption itself, so this one waits on the composition rather than a
         // deadline. The sender owns the wait so blur and teardown can drop it.
-        if (e.isComposing || hasPendingImeComposition) {
+        if (composing) {
           deferredChordSender.defer(pane.terminal.element, sendResolvedInput)
           return
         }
@@ -988,6 +1110,9 @@ export function useTerminalKeyboardShortcuts({
       optionKeyLocations.clear()
       optionKittyReleases.clear()
       nativeOnlyShortcutTracker.clear()
+      // Why: a chord interrupted by Cmd+Tab or Spotlight never delivers its release, and a carry
+      // with no release to spend it sits armed.
+      pendingImeChords.clear()
       heldImeEnterModifiers.clear()
       terminalImeEnterModifierKeydowns.clear()
       modifiedEnterChordOwner.clear()
@@ -996,12 +1121,103 @@ export function useTerminalKeyboardShortcuts({
       observedEnterKeydownTimeStamps.clear()
     }
 
+    const runSwallowedImeChord = (chord: PendingImeChord, e: KeyboardEvent): void => {
+      const manager = managerRef.current
+      if (!manager) {
+        return
+      }
+      const keyboardScope = keyboardScopeRef.current
+      if (keyboardScope && !keyboardEventBelongsToScope(e, keyboardScope)) {
+        return
+      }
+      // The composition ended while the key was down, so the IME took the chord as its cue to
+      // commit rather than eating it, and the platform's unmarked replay is on its way.
+      //
+      // Generalising from the two recorded input sources: the replay is Chromium redispatching a
+      // key the IME did not consume, so an IME that consumed one is still composing here and is
+      // handled below. An input source that both ended its composition and consumed the key would
+      // fall through this branch and lose the chord — no recording shows one, and closing that
+      // would need a deadline on the replay, which is a second timer able to fire the chord twice.
+      if (!isImeOwnedKeyboardEvent(e)) {
+        return
+      }
+      if (isEditableTarget(e.target)) {
+        return
+      }
+      // The propagation stoppers are no-ops, unlike `preventDefault`: the action has already run,
+      // and cutting a keyup off at window capture would keep it from xterm's own `_keyUp`, which
+      // clears the flags its input path reads.
+      const pressed: PendingImeChord & ShortcutActionEvent & { stopPropagation: () => void } = {
+        ...chord,
+        preventDefault: () => e.preventDefault(),
+        stopPropagation: () => {},
+        stopImmediatePropagation: () => {}
+      }
+      // Same precedence as the keydown path: a chord remapped onto tab.close closes an empty
+      // floating panel there, and skipping it here would close the pane instead.
+      if (handleEmptyFloatingWorkspacePanelCloseShortcut(pressed, shortcutPlatform, keybindings)) {
+        return
+      }
+      if (matchFileSearchShortcut(pressed, shortcutPlatform, keybindings, terminalShortcutPolicy)) {
+        const pane = manager.getActivePane() ?? manager.getPanes()[0]
+        const selectedText = normalizeSelectedTextForFileSearch(pane?.terminal.getSelection())
+        if (selectedText) {
+          e.preventDefault()
+          onSearchSelectedText(selectedText)
+          return
+        }
+      }
+      const action = resolveShortcutEvent(pressed)
+      if (!action || !answersSwallowedImeChord(pressed)) {
+        return
+      }
+      runShortcutAction(pressed, action, manager, true)
+    }
+
+    /**
+     * Whether the release path answers for this chord — read on the press too, so the pane claims
+     * exactly what it will answer for and nothing else.
+     *
+     * `switchInputSource` and `selectAll` are excluded because both arm the native-only tracker
+     * from a press so the OS still sees the gesture, which a release cannot do. Leaving them
+     * unclaimed keeps them on the keydown path, where they already work.
+     */
+    function answersSwallowedImeChord(chord: PendingImeChord): boolean {
+      const action = resolveShortcutEvent(chord)
+      // Checked before the file-search match, not after: one chord can carry both, and a
+      // file-search release that finds no selection falls through to the action.
+      if (action?.type === 'switchInputSource' || action?.type === 'selectAll') {
+        return false
+      }
+      return (
+        action !== null ||
+        matchFileSearchShortcut(chord, shortcutPlatform, keybindings, terminalShortcutPolicy)
+      )
+    }
+
+    const onSwallowedImeChordRelease = (e: KeyboardEvent): void => {
+      // In press order, because the Command release ends every chord held under it at once.
+      const released = [...pendingImeChords.values()].filter((chord) =>
+        releasesPendingImeChord(chord, e)
+      )
+      // Spent before any gate inside can refuse: the key is up, so the press it carried is over
+      // however this release is routed. Leaving one armed past a gate is what lets a carry
+      // outlive its gesture and answer for someone else's press.
+      for (const chord of released) {
+        pendingImeChords.delete(chord.code)
+      }
+      for (const chord of released) {
+        runSwallowedImeChord(chord, e)
+      }
+    }
+
     window.addEventListener('keydown', onModifierDown, { capture: true })
     window.addEventListener('keyup', onKeyUp, { capture: true })
     window.addEventListener('keydown', onKeyDown, { capture: true })
     window.addEventListener('keypress', onNativeOnlyShortcutCompanion, { capture: true })
     window.addEventListener('keyup', onNativeOnlyShortcutCompanion, { capture: true })
     window.addEventListener('beforeinput', onNativeOnlyBeforeInput, { capture: true })
+    window.addEventListener('keyup', onSwallowedImeChordRelease, { capture: true })
     window.addEventListener('blur', onNativeOnlyBlur)
     return () => {
       optionKittyReleases.clear()
@@ -1015,6 +1231,8 @@ export function useTerminalKeyboardShortcuts({
       window.removeEventListener('keypress', onNativeOnlyShortcutCompanion, { capture: true })
       window.removeEventListener('keyup', onNativeOnlyShortcutCompanion, { capture: true })
       window.removeEventListener('beforeinput', onNativeOnlyBeforeInput, { capture: true })
+      pendingImeChords.clear()
+      window.removeEventListener('keyup', onSwallowedImeChordRelease, { capture: true })
       window.removeEventListener('blur', onNativeOnlyBlur)
     }
   }, [

@@ -171,6 +171,10 @@ describe('a cursor chord pressed during a composition', () => {
     vi.restoreAllMocks()
   })
 
+  // The gesture runs to its release because a chord the IME swallowed is only resolvable there:
+  // on the keydown, Korean's committing source and Japanese's swallowing one are byte-identical,
+  // and acting on both would fire Korean's twice once the platform replays it. Recorded on macOS
+  // 26.5.1: `Cmd+←` delivers no arrow keyup at all, so the Command release ends it.
   function pressCmdArrowLeft(
     harness: ReturnType<typeof createHarness>,
     isComposing: boolean
@@ -183,6 +187,9 @@ describe('a cursor chord pressed during a composition', () => {
         metaKey: true,
         isComposing
       })
+    )
+    harness.terminalInput.dispatchEvent(
+      keyboardEvent('keyup', { key: 'Meta', code: 'MetaLeft', keyCode: 91, isComposing })
     )
   }
 
@@ -204,7 +211,11 @@ describe('a cursor chord pressed during a composition', () => {
     harness.dispose()
   })
 
-  // The Japanese shape: still marked composing when the chord is resolved.
+  // The Japanese shape: still marked composing when the chord is resolved. The preedit spans
+  // several characters because that is the reported symptom — a relocated multi-character preedit
+  // also overwrote the glyph already at the destination cell. Only the order is asserted, though:
+  // shorten 日本語 to one character and this still passes, because where the text lands on the grid
+  // is not something this harness can see.
   it('holds the chord while the keydown is still marked composing', () => {
     const harness = createHarness()
     const hook = renderHook(() => useTerminalKeyboardShortcuts(harness.deps))
@@ -243,6 +254,107 @@ describe('a cursor chord pressed during a composition', () => {
     pressCmdArrowLeft(harness, false)
 
     expect(harness.wire).toEqual(['\x01'])
+    hook.unmount()
+    harness.dispose()
+  })
+
+  /**
+   * The Korean 2-Set gesture as recorded: marked press, commit, unmarked release, then the
+   * platform's replay of the chord.
+   *
+   * What the cases below pin is the count, not the route. The byte comes from the replay alone —
+   * drop the marked press from these rows and they still pass, because there is then nothing that
+   * could have fired a second time. Drop the arming instead and they fail with the byte twice,
+   * which is #12871's Korean half. So read them as "the remembered press adds nothing on top of
+   * the replay", and read the recorded-trace fixtures for which event carries the byte.
+   *
+   * The arrow keyup here is under a held Command, which the Korean capture does contain — the
+   * missing-keyup finding is about the sources that swallow the chord, where the IME consumed the
+   * key and only the Command release ends the gesture.
+   */
+  function playCommittingChord(
+    harness: ReturnType<typeof createHarness>,
+    chord: { code: string; keyCode: number; mods: KeyboardEventInit }
+  ): void {
+    const { code, keyCode, mods } = chord
+    harness.terminalInput.dispatchEvent(
+      keyboardEvent('keydown', { key: code, code, keyCode: 229, isComposing: true, ...mods })
+    )
+    harness.terminalInput.dispatchEvent(
+      keyboardEvent('keyup', { key: code, code, keyCode, ...mods })
+    )
+    harness.terminalInput.dispatchEvent(
+      keyboardEvent('keydown', { key: code, code, keyCode, ...mods })
+    )
+  }
+
+  // With "가나 다라 마바" on the line and "사" still composing, each of these relocated the
+  // composing syllable to wherever the cursor landed. The Cmd+← cases above reach neither the
+  // other direction nor Option's word jump, and each byte is a separate resolver branch.
+  it.each([
+    {
+      name: 'Option+ArrowLeft word jump',
+      code: 'ArrowLeft',
+      keyCode: 37,
+      mods: { altKey: true },
+      sent: '\x1bb'
+    },
+    {
+      name: 'Option+ArrowRight word jump',
+      code: 'ArrowRight',
+      keyCode: 39,
+      mods: { altKey: true },
+      sent: '\x1bf'
+    },
+    {
+      name: 'Cmd+ArrowRight line-end jump',
+      code: 'ArrowRight',
+      keyCode: 39,
+      mods: { metaKey: true },
+      sent: '\x05'
+    }
+  ])('sends a $name once, behind the syllable it committed', ({ code, keyCode, mods, sent }) => {
+    const harness = createHarness()
+    const hook = renderHook(() => useTerminalKeyboardShortcuts(harness.deps))
+
+    harness.startComposition()
+    playCommittingChord(harness, { code, keyCode, mods })
+    expect(harness.wire, 'nothing may reach the pty while the syllable is pending').toEqual([])
+
+    harness.endComposition('사')
+    vi.runAllTimers()
+
+    expect(harness.wire).toEqual(['사', sent])
+    hook.unmount()
+    harness.dispose()
+  })
+
+  // Off macOS the release-keyed recovery never arms, so the chord waits for the commit instead and
+  // no release takes part at all. Transcribed from the same macOS session as the cases above rather
+  // than captured on win32: what it pins is the resolver's non-mac branch, not the platform.
+  it('holds a Windows Ctrl+ArrowLeft word jump behind the composing syllable', () => {
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+    )
+    const harness = createHarness()
+    const hook = renderHook(() => useTerminalKeyboardShortcuts(harness.deps))
+
+    harness.startComposition()
+    harness.terminalInput.dispatchEvent(
+      keyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        code: 'ArrowLeft',
+        keyCode: 37,
+        ctrlKey: true,
+        isComposing: true
+      })
+    )
+    expect(harness.wire).toEqual([])
+
+    harness.endComposition('사')
+    vi.runAllTimers()
+
+    expect(harness.wire).toEqual(['사', '\x1bb'])
     hook.unmount()
     harness.dispose()
   })

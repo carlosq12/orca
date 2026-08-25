@@ -28,6 +28,28 @@ export type TerminalShortcutEvent = {
   getModifierState?: (key: string) => boolean
 }
 
+// ArrowUp/ArrowDown are absent because Cmd+↑/↓ scrolls the viewport and writes no bytes, so
+// losing one to the IME costs nothing.
+const IME_EXEMPT_CHORD_CODES = new Set(['ArrowLeft', 'ArrowRight', 'Backspace', 'Delete'])
+
+/**
+ * True when a composing keydown is nonetheless an Orca terminal chord, which a Japanese
+ * conversion can swallow outright — no commit, no platform replay, nothing reaching the shell
+ * (#12871). On macOS the pane remembers one until its release, where a swallowed chord first
+ * becomes distinguishable from a delayed one (keyboard-handlers.ts, `imeChordSnapshot`).
+ *
+ * Reads `code`, not `key`: Windows reports an IME-consumed key as `key: 'Process'` (#12171,
+ * #13033). A lone modifier is excluded, so a mode-switch gesture such as composing Ctrl+Space
+ * never arms, and so is Shift, which Japanese conversion binds to resize a segment.
+ */
+export function isImeExemptTerminalChord(event: TerminalShortcutEvent): boolean {
+  return (
+    IME_EXEMPT_CHORD_CODES.has(event.code ?? '') &&
+    !event.shiftKey &&
+    (event.metaKey || event.ctrlKey || event.altKey)
+  )
+}
+
 // Shared close-chord predicate: the terminal pane (L3) and the floating panel's focused-terminal
 // branch (L2) both treat terminal.closePane OR a terminal-scope tab.close as "close the active
 // pane," so the two layers can't diverge. Callers pass the options each binding needs —
