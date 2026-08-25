@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
@@ -46,7 +47,40 @@ vi.mock('./internals', () => ({
       : { ok: false, error: { type: 'validation_error', message: `${name} invalid` } }
 }))
 
-import { getWorkItemDetailsBySlug, updateIssueBySlug } from './mutations'
+import {
+  addIssueCommentBySlug,
+  getWorkItemDetailsBySlug,
+  updateIssueBySlug,
+  updateIssueCommentBySlug
+} from './mutations'
+
+function expectNoRawBodyField(args: unknown): asserts args is string[] {
+  expect(Array.isArray(args)).toBe(true)
+  const list = args as string[]
+  for (let i = 0; i < list.length; i++) {
+    expect(list[i]).not.toMatch(/^body=/)
+    if (
+      list[i] === '--raw-field' ||
+      list[i] === '-f' ||
+      list[i] === '--field' ||
+      list[i] === '-F'
+    ) {
+      expect(list[i + 1]).not.toMatch(/^body=/)
+    }
+  }
+}
+
+function mockRunRestJsonCapture(): unknown[] {
+  const payloads: unknown[] = []
+  runRestMock.mockImplementation(async (args: string[]) => {
+    expectNoRawBodyField(args)
+    const inputIndex = args.indexOf('--input')
+    expect(inputIndex).toBeGreaterThanOrEqual(0)
+    payloads.push(JSON.parse(await readFile(args[inputIndex + 1]!, 'utf8')))
+    return { ok: true, data: { id: 1 } }
+  })
+  return payloads
+}
 
 describe('updateIssueBySlug', () => {
   beforeEach(() => {
@@ -212,6 +246,76 @@ describe('updateIssueBySlug', () => {
       'core',
       { host: 'github.corp.example' }
     )
+  })
+})
+
+describe('slug-addressed body writes', () => {
+  beforeEach(() => {
+    projectHostAuthenticationErrorMock.mockReset().mockResolvedValue(null)
+    runRestMock.mockReset()
+  })
+
+  it('updateIssueBySlug sends body through --input JSON', async () => {
+    const payloads = mockRunRestJsonCapture()
+
+    await expect(
+      updateIssueBySlug({
+        owner: 'acme',
+        repo: 'widgets',
+        number: 12,
+        updates: { title: 'New title', body: 'Updated body' }
+      })
+    ).resolves.toEqual({ ok: true })
+
+    expect(runRestMock).toHaveBeenCalledWith(
+      ['-X', 'PATCH', 'repos/acme/widgets/issues/12', '--input', expect.any(String)],
+      undefined,
+      'core',
+      { host: 'github.com' }
+    )
+    expect(payloads[0]).toEqual({ title: 'New title', body: 'Updated body' })
+  })
+
+  it('addIssueCommentBySlug sends body through --input JSON', async () => {
+    const payloads = mockRunRestJsonCapture()
+
+    await expect(
+      addIssueCommentBySlug({
+        owner: 'acme',
+        repo: 'widgets',
+        number: 12,
+        body: 'A comment'
+      })
+    ).resolves.toMatchObject({ ok: true })
+
+    expect(runRestMock).toHaveBeenCalledWith(
+      ['-X', 'POST', 'repos/acme/widgets/issues/12/comments', '--input', expect.any(String)],
+      undefined,
+      'core',
+      { host: 'github.com' }
+    )
+    expect(payloads[0]).toEqual({ body: 'A comment' })
+  })
+
+  it('updateIssueCommentBySlug sends body through --input JSON', async () => {
+    const payloads = mockRunRestJsonCapture()
+
+    await expect(
+      updateIssueCommentBySlug({
+        owner: 'acme',
+        repo: 'widgets',
+        commentId: 44,
+        body: 'Edited comment'
+      })
+    ).resolves.toEqual({ ok: true })
+
+    expect(runRestMock).toHaveBeenCalledWith(
+      ['-X', 'PATCH', 'repos/acme/widgets/issues/comments/44', '--input', expect.any(String)],
+      undefined,
+      'core',
+      { host: 'github.com' }
+    )
+    expect(payloads[0]).toEqual({ body: 'Edited comment' })
   })
 })
 

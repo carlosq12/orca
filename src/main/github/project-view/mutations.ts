@@ -17,6 +17,7 @@ import {
   type GraphqlVars
 } from './internals'
 import { classifyProjectError, rateLimitedError } from './project-error-classification'
+import { withGhApiJsonInput } from '../gh-api-json-input'
 import { githubProjectHost } from '../../../shared/github/project-identity'
 import type { PRComment } from '../../../shared/github/comment-types'
 import type { GitHubAssignableUser } from '../../../shared/github/pull-request-types'
@@ -47,6 +48,16 @@ import type {
 
 function githubHostExecOptions(args: { host?: string }): { host: string } {
   return { host: githubProjectHost(args.host) }
+}
+
+function runRestWithJsonInput<T>(
+  restArgs: string[],
+  payload: Record<string, unknown>,
+  host?: string
+) {
+  return withGhApiJsonInput(payload, (inputArgs) =>
+    runRest<T>([...restArgs, ...inputArgs], undefined, 'core', githubHostExecOptions({ host }))
+  )
 }
 
 // ─── Project field mutations ──────────────────────────────────────────
@@ -261,16 +272,24 @@ export async function updateIssueBySlug(
     }
   }
 
-  // 1) PATCH body
-  if (title !== undefined || body !== undefined) {
-    const patchArgs: string[] = ['-X', 'PATCH', base]
+  // 1) PATCH title/body. Why: body writes use --input so pasted screenshots
+  //    cannot blow Windows CreateProcess argv.
+  if (body !== undefined) {
+    const payload: Record<string, unknown> = { body }
     if (title !== undefined) {
-      patchArgs.push('--raw-field', `title=${title}`)
+      payload.title = title
     }
-    if (body !== undefined) {
-      patchArgs.push('--raw-field', `body=${body}`)
+    const r = await runRestWithJsonInput<unknown>(['-X', 'PATCH', base], payload, args.host)
+    if (!r.ok) {
+      return { ok: false, error: r.error }
     }
-    const r = await runRest<unknown>(patchArgs, undefined, 'core', githubHostExecOptions(args))
+  } else if (title !== undefined) {
+    const r = await runRest<unknown>(
+      ['-X', 'PATCH', base, '--raw-field', `title=${title}`],
+      undefined,
+      'core',
+      githubHostExecOptions(args)
+    )
     if (!r.ok) {
       return { ok: false, error: r.error }
     }
@@ -389,23 +408,23 @@ export async function updatePullRequestBySlug(
   if (!args.updates || typeof args.updates !== 'object') {
     return { ok: false, error: { type: 'validation_error', message: 'Updates required.' } }
   }
-  const patchArgs: string[] = [
-    '-X',
-    'PATCH',
-    `repos/${args.owner}/${args.repo}/pulls/${args.number}`
-  ]
-  // Why: count fields explicitly rather than inferring from patchArgs.length —
+  const patchEndpoint = ['-X', 'PATCH', `repos/${args.owner}/${args.repo}/pulls/${args.number}`]
+  // Why: count fields explicitly rather than inferring from argv length —
   // adding a future header/flag arg silently breaks an array-length check.
+  const payload: Record<string, unknown> = {}
+  const patchArgs: string[] = [...patchEndpoint]
   let fieldCount = 0
   if (args.updates.title !== undefined) {
+    payload.title = args.updates.title
     patchArgs.push('--raw-field', `title=${args.updates.title}`)
     fieldCount++
   }
   if (args.updates.body !== undefined) {
-    patchArgs.push('--raw-field', `body=${args.updates.body}`)
+    payload.body = args.updates.body
     fieldCount++
   }
   if (args.updates.state !== undefined) {
+    payload.state = args.updates.state
     patchArgs.push('--raw-field', `state=${args.updates.state}`)
     fieldCount++
   }
@@ -413,7 +432,10 @@ export async function updatePullRequestBySlug(
     // No fields to update — nothing to do.
     return { ok: true }
   }
-  const r = await runRest<unknown>(patchArgs, undefined, 'core', githubHostExecOptions(args))
+  const r =
+    args.updates.body !== undefined
+      ? await runRestWithJsonInput<unknown>(patchEndpoint, payload, args.host)
+      : await runRest<unknown>(patchArgs, undefined, 'core', githubHostExecOptions(args))
   if (!r.ok) {
     return { ok: false, error: r.error }
   }
@@ -454,17 +476,10 @@ export async function addIssueCommentBySlug(
   if (typeof args.body !== 'string' || !args.body.trim()) {
     return { ok: false, error: { type: 'validation_error', message: 'Comment body required.' } }
   }
-  const r = await runRest<RawIssueCommentResponse>(
-    [
-      '-X',
-      'POST',
-      `repos/${args.owner}/${args.repo}/issues/${args.number}/comments`,
-      '--raw-field',
-      `body=${args.body}`
-    ],
-    undefined,
-    'core',
-    githubHostExecOptions(args)
+  const r = await runRestWithJsonInput<RawIssueCommentResponse>(
+    ['-X', 'POST', `repos/${args.owner}/${args.repo}/issues/${args.number}/comments`],
+    { body: args.body },
+    args.host
   )
   if (!r.ok) {
     return { ok: false, error: r.error }
@@ -486,17 +501,10 @@ export async function updateIssueCommentBySlug(
   if (typeof args.body !== 'string' || !args.body.trim()) {
     return { ok: false, error: { type: 'validation_error', message: 'Comment body required.' } }
   }
-  const r = await runRest<unknown>(
-    [
-      '-X',
-      'PATCH',
-      `repos/${args.owner}/${args.repo}/issues/comments/${args.commentId}`,
-      '--raw-field',
-      `body=${args.body}`
-    ],
-    undefined,
-    'core',
-    githubHostExecOptions(args)
+  const r = await runRestWithJsonInput<unknown>(
+    ['-X', 'PATCH', `repos/${args.owner}/${args.repo}/issues/comments/${args.commentId}`],
+    { body: args.body },
+    args.host
   )
   if (!r.ok) {
     return { ok: false, error: r.error }
