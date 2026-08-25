@@ -40,7 +40,10 @@ export async function discardChanges(
 
     if (tracked) {
       await gitExecFileAsync(
-        ['restore', '--worktree', '--source=HEAD', '--', literalPathspec(filePath, options)],
+        // Why: no `--source`, so the working tree is rebuilt from the index.
+        // `--source=HEAD` would also erase the staged half of a partially staged
+        // file, and delete a newly added file (`AM`) from disk outright.
+        ['restore', '--worktree', '--', literalPathspec(filePath, options)],
         {
           ...gitOptionsForWorktree(worktreePath, options)
         }
@@ -136,10 +139,10 @@ export async function bulkDiscardChanges(
         for (let i = 0; i < trackedPaths.length; i += BULK_CHUNK_SIZE) {
           const chunk = trackedPaths.slice(i, i + BULK_CHUNK_SIZE)
           await gitExecFileAsync(
+            // Why: index-sourced restore, matching discardChanges above.
             [
               'restore',
               '--worktree',
-              '--source=HEAD',
               '--',
               ...chunk.map((filePath) => literalPathspec(filePath, options))
             ],
