@@ -19,7 +19,7 @@ import { getEmptyProjectPlaceholderRepoIds } from '../../empty-project-placehold
 import { addHostSectionRows } from '../../host-section-rows'
 import { orderHostSectionOptions } from '../../host-section-order'
 import { buildSidebarHostOptions } from '../../sidebar-host-options'
-import { hasMultipleProjectGroupCatalogHosts } from '@/store/slices/project-group-owner-routing'
+import { selectHasMultipleVisibleProjectGroupCatalogHosts } from './project-group-catalog-visibility'
 
 type SectionRowsArgs = {
   groupBy: WorktreeGroupBy
@@ -142,10 +142,7 @@ export function useSidebarSectionRows(args: SectionRowsArgs) {
     () => new Map(hostOptions.map((host) => [host.id, host.label])),
     [hostOptions]
   )
-  const showProjectGroupHostLabels = useMemo(
-    () => hasMultipleProjectGroupCatalogHosts(args.visibleReposForRows),
-    [args.visibleReposForRows]
-  )
+  const showProjectGroupHostLabels = useAppStore(selectHasMultipleVisibleProjectGroupCatalogHosts)
 
   const rows: Row[] = useMemo(
     () =>
