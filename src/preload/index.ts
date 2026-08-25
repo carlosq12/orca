@@ -4438,6 +4438,7 @@ const api = {
   claudeUsage: createUsageProviderApi(ipcRenderer, 'claudeUsage'),
   codexUsage: createUsageProviderApi(ipcRenderer, 'codexUsage'),
   openCodeUsage: createUsageProviderApi(ipcRenderer, 'openCodeUsage'),
+  kimiUsage: createUsageProviderApi(ipcRenderer, 'kimiUsage'),
 
   aiVault: {
     listSessions: (args?: AiVaultListArgs): Promise<unknown> =>
