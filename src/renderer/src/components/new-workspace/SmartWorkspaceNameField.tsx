@@ -11,6 +11,7 @@ import {
   GitPullRequest,
   LoaderCircle,
   Search,
+  SquareKanban,
   X
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -74,6 +75,7 @@ import {
   prioritizeSmartWorkspaceLinearIssueResults
 } from '../../../../shared/new-workspace/smart-workspace-linear-intent'
 import { isSmartWorkspaceSourceQueryWithinLimit } from '../../../../shared/new-workspace/smart-workspace-source-query'
+import type { WorkspaceSourceSelectionKind } from '../../../../shared/new-workspace/workspace-source'
 import { filterAvailableTaskProviders } from '../../../../shared/task-providers'
 import type { GitHubWorkItem } from '../../../../shared/github/work-item-types'
 import type { GitLabWorkItem } from '../../../../shared/gitlab-types'
@@ -151,7 +153,9 @@ type SmartWorkspaceNameFieldProps = {
 }
 
 export type SmartWorkspaceNameSelection = {
-  kind: 'github-pr' | 'github-issue' | 'gitlab-mr' | 'gitlab-issue' | 'branch' | 'linear' | 'jira'
+  // Mirrors buildWorkspaceSourceSelection so a new provider cannot drift into
+  // rendering another provider's icon.
+  kind: WorkspaceSourceSelectionKind
   label: string
   url?: string
 }
@@ -2352,6 +2356,9 @@ function SelectionIcon({ kind }: { kind: SmartWorkspaceNameSelection['kind'] }):
   }
   if (kind === 'jira') {
     return <JiraIcon className="size-3.5 shrink-0 text-muted-foreground" />
+  }
+  if (kind === 'plane') {
+    return <SquareKanban className="size-3.5 shrink-0 text-muted-foreground" />
   }
   return <LinearIcon className="size-3.5 shrink-0 text-muted-foreground" />
 }

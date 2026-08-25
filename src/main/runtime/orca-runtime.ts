@@ -966,6 +966,28 @@ import {
   updateIssue as updateJiraIssue
 } from '../jira/issues'
 import {
+  connect as connectPlane,
+  disconnect as disconnectPlane,
+  getStatus as getPlaneStatus,
+  selectWorkspace as selectPlaneWorkspace,
+  testConnection as testPlaneConnection
+} from '../plane/client'
+import {
+  planeAddComment as addPlaneComment,
+  planeCreateWorkItem as createPlaneWorkItem,
+  planeGetWorkItem as getPlaneWorkItem,
+  planeListLabels as listPlaneLabels,
+  planeListMembers as listPlaneMembers,
+  planeListProjects as listPlaneProjects,
+  planeListStates as listPlaneStates,
+  planeListWorkItems as listPlaneWorkItems,
+  planeSearchWorkItems as searchPlaneWorkItems,
+  planeUpdateWorkItem as updatePlaneWorkItem,
+  planeWorkItemComments as getPlaneWorkItemComments,
+  type PlaneProjectScope
+} from '../plane/provider-operations'
+import type { PlaneConnectArgs, PlaneWorkspaceSelection } from '../../shared/plane-types'
+import {
   clearProjectItemFieldValue,
   getProjectViewTable,
   getWorkItemDetailsBySlug,
@@ -38261,6 +38283,87 @@ export class OrcaRuntimeService {
     siteId?: string
   ): ReturnType<typeof getJiraProjectStatusOrder> {
     return getJiraProjectStatusOrder(projectKey, siteId)
+  }
+
+  // ── Plane integration ──
+
+  planeConnect(args: PlaneConnectArgs): ReturnType<typeof connectPlane> {
+    return connectPlane(args)
+  }
+
+  planeDisconnect(workspaceId?: string): { ok: true } {
+    disconnectPlane(workspaceId)
+    return { ok: true }
+  }
+
+  planeStatus(): ReturnType<typeof getPlaneStatus> {
+    return getPlaneStatus()
+  }
+
+  planeSelectWorkspace(workspaceId: string): ReturnType<typeof selectPlaneWorkspace> {
+    return selectPlaneWorkspace(workspaceId as PlaneWorkspaceSelection)
+  }
+
+  planeTestConnection(workspaceId?: string): ReturnType<typeof testPlaneConnection> {
+    return testPlaneConnection(workspaceId)
+  }
+
+  planeListProjects(workspaceId?: string): ReturnType<typeof listPlaneProjects> {
+    return listPlaneProjects(workspaceId)
+  }
+
+  planeListStates(projectId: string, workspaceId?: string): ReturnType<typeof listPlaneStates> {
+    return listPlaneStates(projectId, workspaceId)
+  }
+
+  planeListLabels(projectId: string, workspaceId?: string): ReturnType<typeof listPlaneLabels> {
+    return listPlaneLabels(projectId, workspaceId)
+  }
+
+  planeListMembers(workspaceId?: string): ReturnType<typeof listPlaneMembers> {
+    return listPlaneMembers(workspaceId)
+  }
+
+  planeListWorkItems(
+    args: PlaneProjectScope & { orderBy?: string; limit?: number }
+  ): ReturnType<typeof listPlaneWorkItems> {
+    return listPlaneWorkItems(args)
+  }
+
+  planeGetWorkItem(
+    args: Parameters<typeof getPlaneWorkItem>[0]
+  ): ReturnType<typeof getPlaneWorkItem> {
+    return getPlaneWorkItem(args)
+  }
+
+  planeSearchWorkItems(
+    args: Parameters<typeof searchPlaneWorkItems>[0]
+  ): ReturnType<typeof searchPlaneWorkItems> {
+    return searchPlaneWorkItems(args)
+  }
+
+  planeWorkItemComments(
+    args: PlaneProjectScope & { workItemId: string }
+  ): ReturnType<typeof getPlaneWorkItemComments> {
+    return getPlaneWorkItemComments(args)
+  }
+
+  planeUpdateWorkItem(
+    args: Parameters<typeof updatePlaneWorkItem>[0]
+  ): ReturnType<typeof updatePlaneWorkItem> {
+    return updatePlaneWorkItem(args)
+  }
+
+  planeAddComment(
+    args: PlaneProjectScope & { workItemId: string; body: string }
+  ): ReturnType<typeof addPlaneComment> {
+    return addPlaneComment(args)
+  }
+
+  planeCreateWorkItem(
+    args: Parameters<typeof createPlaneWorkItem>[0]
+  ): ReturnType<typeof createPlaneWorkItem> {
+    return createPlaneWorkItem(args)
   }
 
   // ── Browser automation ──
