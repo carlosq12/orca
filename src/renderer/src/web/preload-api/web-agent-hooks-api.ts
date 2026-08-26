@@ -16,6 +16,8 @@ export function createAgentHooksApi(): NonNullable<Partial<PreloadApi>['agentHoo
       | 'copilot'
       | 'hermes'
       | 'devin'
+      | 'kimi'
+      | 'aug'
   ) =>
     Promise.resolve({
       agent,
@@ -37,6 +39,8 @@ export function createAgentHooksApi(): NonNullable<Partial<PreloadApi>['agentHoo
     grokStatus: () => status('grok'),
     copilotStatus: () => status('copilot'),
     hermesStatus: () => status('hermes'),
-    devinStatus: () => status('devin')
+    devinStatus: () => status('devin'),
+    kimiStatus: () => status('kimi'),
+    augStatus: () => status('aug')
   }
 }
