@@ -37,7 +37,8 @@ export async function readGitBlobAtIndexPath(
   try {
     const { stdout } = await gitExecFileAsyncBuffer(['show', `:${gitPath}`], {
       ...gitOptionsForWorktree(worktreePath, options),
-      maxBuffer: MAX_GIT_SHOW_BYTES
+      maxBuffer: MAX_GIT_SHOW_BYTES,
+      allowExplicitBareRepositoryRetry: true
     })
 
     return { ...bufferToBlob(stdout, filePath), exists: true }
@@ -62,7 +63,8 @@ export async function readGitBlobAtOidPath(
       ['show', '--end-of-options', `${oid}:${gitPath}`],
       {
         ...gitOptionsForWorktree(worktreePath, options),
-        maxBuffer: MAX_GIT_SHOW_BYTES
+        maxBuffer: MAX_GIT_SHOW_BYTES,
+        allowExplicitBareRepositoryRetry: true
       }
     )
 

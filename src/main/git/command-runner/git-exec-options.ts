@@ -14,4 +14,5 @@ export type GitExecOptions = {
   useConfiguredSshCommandForNetwork?: boolean
   terminationBarrier?: boolean
   captureWslLoginShellOutput?: boolean
+  allowExplicitBareRepositoryRetry?: boolean
 }

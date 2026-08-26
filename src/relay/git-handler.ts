@@ -105,7 +105,7 @@ import { clearGitStatusLineStatsCache } from '../shared/git-status-line-stats-ca
 import { invalidateGitBranchLineTotalInFlight } from '../shared/git-branch-line-total'
 import { streamRelayGitStdout } from './git-stdout-stream'
 import { runProcess } from '../shared/child-process/run-process'
-import { explicitBareRepositoryRetryArgs } from '../shared/git-bare-repository-command'
+import { runWithExplicitBareRepositoryRetry } from '../shared/git-bare-repository-command'
 
 const execFileAsync = promisify(execFile)
 const MAX_GIT_BUFFER = 10 * 1024 * 1024
@@ -382,6 +382,7 @@ export class GitHandler {
       stdin?: string
       timeout?: number
       terminationBarrier?: boolean
+      allowExplicitBareRepositoryRetry?: boolean
     }
   ): Promise<{ stdout: string; stderr: string }> {
     const expandedCwd = expandTilde(cwd)
@@ -413,25 +414,21 @@ export class GitHandler {
         ? runWithGitFetchHeadLock(command.cwd, opts?.signal, () => run(commandArgs), command.gitDir)
         : run(commandArgs)
     }
-    try {
-      return await execute(args)
-    } catch (error) {
-      const retryArgs = explicitBareRepositoryRetryArgs(args, error)
-      if (!retryArgs) {
-        throw error
-      }
-      return execute(retryArgs)
-    }
+    return opts?.allowExplicitBareRepositoryRetry
+      ? runWithExplicitBareRepositoryRetry(args, execute)
+      : execute(args)
   }
 
   private async gitBuffer(args: string[], cwd: string): Promise<Buffer> {
-    const { stdout } = (await execFileAsync('git', args, {
-      cwd,
-      env: buildRelayGitEnv(),
-      encoding: 'buffer',
-      maxBuffer: MAX_GIT_BUFFER
-    })) as { stdout: Buffer }
-    return stdout
+    return runWithExplicitBareRepositoryRetry(args, async (commandArgs) => {
+      const { stdout } = (await execFileAsync('git', commandArgs, {
+        cwd,
+        env: buildRelayGitEnv(),
+        encoding: 'buffer',
+        maxBuffer: MAX_GIT_BUFFER
+      })) as { stdout: Buffer }
+      return stdout
+    })
   }
 
   private async getStatus(params: Record<string, unknown>, context: RequestContext) {
@@ -1595,7 +1592,8 @@ export class GitHandler {
         'worktree-list-z',
         async () => {
           const { stdout } = await this.git(['worktree', 'list', '--porcelain', '-z'], repoPath, {
-            signal: context?.signal
+            signal: context?.signal,
+            allowExplicitBareRepositoryRetry: true
           })
           return this.normalizeMainWorktreePath(
             repoPath,
@@ -1606,7 +1604,8 @@ export class GitHandler {
           // Why: Git <2.36 lacks worktree-list `-z`, so fall back to the newline-block parser (loses newline-in-path safety).
           try {
             const { stdout } = await this.git(['worktree', 'list', '--porcelain'], repoPath, {
-              signal: context?.signal
+              signal: context?.signal,
+              allowExplicitBareRepositoryRetry: true
             })
             const normalized = await this.normalizeMainWorktreePath(
               repoPath,

@@ -5,7 +5,7 @@ import {
   resolveGitFetchHeadCommand,
   runWithGitFetchHeadLock
 } from '../../../shared/git-fetch-head-lock'
-import { explicitBareRepositoryRetryArgs } from '../../../shared/git-bare-repository-command'
+import { runWithExplicitBareRepositoryRetry } from '../../../shared/git-bare-repository-command'
 import {
   isWslLinkedWorktreeGitRoutingCandidate,
   prepareWslLinkedWorktreeGitRouting
@@ -122,13 +122,9 @@ export function gitExecFileAsync(
       ? runWithGitFetchHeadLock(command.cwd, options.signal, run, command.gitDir)
       : run()
   }
-  return execute(args).catch((error: unknown) => {
-    const retryArgs = explicitBareRepositoryRetryArgs(args, error)
-    if (!retryArgs) {
-      throw error
-    }
-    return execute(retryArgs)
-  })
+  return options.allowExplicitBareRepositoryRetry
+    ? runWithExplicitBareRepositoryRetry(args, execute)
+    : execute(args)
 }
 
 /**
@@ -137,27 +133,35 @@ export function gitExecFileAsync(
  */
 export async function gitExecFileAsyncBuffer(
   args: string[],
-  options: { cwd: string; maxBuffer?: number; wslDistro?: string }
+  options: Pick<
+    GitExecOptions,
+    'cwd' | 'maxBuffer' | 'wslDistro' | 'allowExplicitBareRepositoryRetry'
+  >
 ): Promise<{ stdout: Buffer }> {
-  if (isWslLinkedWorktreeGitRoutingCandidate(options.cwd, options.wslDistro)) {
-    await prepareWslLinkedWorktreeGitRouting(options.cwd, options.wslDistro)
+  const execute = async (commandArgs: string[]): Promise<{ stdout: Buffer }> => {
+    if (isWslLinkedWorktreeGitRoutingCandidate(options.cwd, options.wslDistro)) {
+      await prepareWslLinkedWorktreeGitRouting(options.cwd, options.wslDistro)
+    }
+    // `git show` is a read, so this normally runs with no shell at all. The fence
+    // still matters for the login-shell fallback: these are raw blob bytes going
+    // straight to the diff/blob viewer, where a banner becomes file content.
+    let resolved = resolveGitCommand(commandArgs, options, false, true)
+    const environmentReady = prepareWindowsHostGitEnvironment(resolved, undefined)
+    if (environmentReady) {
+      await environmentReady
+    }
+    resolved = resolveGitCommand(commandArgs, options, false, true)
+    const { stdout } = (await execFileCapture(resolved.binary, resolved.args, {
+      cwd: resolved.cwd,
+      encoding: 'buffer',
+      maxBuffer: options.maxBuffer,
+      env: untranslatedGitOutputEnv()
+    })) as { stdout: Buffer }
+    return { stdout: readCapturedGitBuffer(stdout, resolved) }
   }
-  // `git show` is a read, so this normally runs with no shell at all. The fence
-  // still matters for the login-shell fallback: these are raw blob bytes going
-  // straight to the diff/blob viewer, where a banner becomes file content.
-  let resolved = resolveGitCommand(args, options, false, true)
-  const environmentReady = prepareWindowsHostGitEnvironment(resolved, undefined)
-  if (environmentReady) {
-    await environmentReady
-  }
-  resolved = resolveGitCommand(args, options, false, true)
-  const { stdout } = (await execFileCapture(resolved.binary, resolved.args, {
-    cwd: resolved.cwd,
-    encoding: 'buffer',
-    maxBuffer: options.maxBuffer,
-    env: untranslatedGitOutputEnv()
-  })) as { stdout: Buffer }
-  return { stdout: readCapturedGitBuffer(stdout, resolved) }
+  return options.allowExplicitBareRepositoryRetry
+    ? runWithExplicitBareRepositoryRetry(args, execute)
+    : execute(args)
 }
 
 /**
