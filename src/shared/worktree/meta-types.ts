@@ -29,6 +29,8 @@ export type WorktreeMeta = {
   creatorProvenance?: WorkspaceCreatorProvenance
   displayName: string
   comment: string
+  /** See {@link Worktree.needsAttention}. Persisted to orca-data.json. */
+  needsAttention?: string | null
   linkedIssue: number | null
   linkedPR: number | null
   linkedLinearIssue: string | null

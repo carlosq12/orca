@@ -133,6 +133,12 @@
         "description": "Keep an Orca shortcut and activity indicator in the macOS menu bar."
       }
     },
+    "notifications": {
+      "needsAttention": {
+        "label": "Needs Attention",
+        "description": "An external tool flags a worktree as needing your attention."
+      }
+    },
     "browser": {
       "clientHostedRemote": {
         "title": "Host remote browser pages on this device",
