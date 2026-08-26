@@ -231,6 +231,46 @@ export async function listWslDistrosAsync(): Promise<string[]> {
   }
 }
 
+// Why running-only enumeration exists: touching \wsl.localhost\<distro>\... for
+// a stopped distro boots the distro, and a periodic usage scan must never boot
+// VMs as a side effect. Scanning only running distros is the deliberate design;
+// a stopped distro's sessions get picked up on a later scan while it runs.
+// Running state is volatile, so even a positive answer expires quickly; a stale
+// entry would send callers at a since-stopped distro's UNC path and boot it.
+const WSL_RUNNING_DISTRO_CACHE_TTL_MS = 15_000
+let wslRunningDistroCache: { distros: string[]; filledAtMs: number } | null = null
+let wslRunningDistroProbe: Promise<string[]> | null = null
+
+export async function listRunningWslDistrosAsync(): Promise<string[]> {
+  if (process.platform !== 'win32') {
+    return []
+  }
+  const cached = wslRunningDistroCache
+  if (cached && Date.now() - cached.filledAtMs < WSL_RUNNING_DISTRO_CACHE_TTL_MS) {
+    return cached.distros
+  }
+  // Why: concurrent scans share one probe so a slow wsl.exe cannot stack processes.
+  wslRunningDistroProbe ??= (async () => {
+    try {
+      const output = await execFileUtf8('wsl.exe', ['--list', '--running', '--quiet'])
+      const distros = filterUserWslDistros(parseWslDistros(output))
+      if (distros.length > 0) {
+        dropStaleWslAvailabilityFailure()
+      }
+      wslRunningDistroCache = { distros, filledAtMs: Date.now() }
+      return distros
+    } catch {
+      // Why: a failed probe caches empty for one TTL; running state is volatile
+      // and callers must not hammer wsl.exe from a scan loop.
+      wslRunningDistroCache = { distros: [], filledAtMs: Date.now() }
+      return []
+    } finally {
+      wslRunningDistroProbe = null
+    }
+  })()
+  return wslRunningDistroProbe
+}
+
 export function hasCachedWslDistros(): boolean {
   return wslDistroCache !== null
 }
