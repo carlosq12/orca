@@ -17,6 +17,7 @@ import {
   branchCompare as branchCompareOp,
   branchDiffEntries,
   validateGitExecArgs,
+  type GitBufferExec,
   type GitExec
 } from './git-handler-ops'
 import {
@@ -434,16 +435,29 @@ export class GitHandler {
       })
   }
 
-  private async gitBuffer(args: string[], cwd: string): Promise<Buffer> {
-    return runWithExplicitBareRepositoryRetry(args, async (commandArgs) => {
-      const { stdout } = (await execFileAsync('git', commandArgs, {
-        cwd,
-        env: buildRelayGitEnv(),
-        encoding: 'buffer',
-        maxBuffer: MAX_GIT_BUFFER
-      })) as { stdout: Buffer }
-      return stdout
-    })
+  private createCompareGitBuffer(): GitBufferExec {
+    const readState = createExplicitBareRepositoryReadState()
+    return (args, cwd) => this.gitBuffer(args, cwd, readState)
+  }
+
+  private async gitBuffer(
+    args: string[],
+    cwd: string,
+    readState?: ExplicitBareRepositoryReadState
+  ): Promise<Buffer> {
+    return runWithExplicitBareRepositoryRetry(
+      args,
+      async (commandArgs) => {
+        const { stdout } = (await execFileAsync('git', commandArgs, {
+          cwd,
+          env: buildRelayGitEnv(),
+          encoding: 'buffer',
+          maxBuffer: MAX_GIT_BUFFER
+        })) as { stdout: Buffer }
+        return stdout
+      },
+      readState
+    )
   }
 
   private async getStatus(params: Record<string, unknown>, context: RequestContext) {
@@ -531,6 +545,7 @@ export class GitHandler {
     const result = await this.gitDiffReadDedupe.run(
       stableInFlightKey(['diff', worktreePath, filePath, staged, compareAgainstHead]),
       async () => {
+        const gitBuffer = this.createCompareGitBuffer()
         // Why: route gitlink roots to pointer diffs and inner files to their submodule worktree.
         const submodulePaths = await listSubmodulePathsCached(
           this.git.bind(this),
@@ -564,7 +579,7 @@ export class GitHandler {
             // Why: a moved gitlink (clean worktree) keeps inner changes in committed history, so diff the two commits; otherwise read the working-tree blob.
             if (fromOid && toOid && fromOid !== toOid) {
               return buildSubmoduleInnerCommitRangeDiff(
-                this.gitBuffer.bind(this),
+                gitBuffer,
                 submoduleWorktreePath,
                 innerPath,
                 fromOid,
@@ -572,7 +587,7 @@ export class GitHandler {
               )
             }
             return computeDiff(
-              this.gitBuffer.bind(this),
+              gitBuffer,
               submoduleWorktreePath,
               innerPath,
               staged,
@@ -580,13 +595,7 @@ export class GitHandler {
             )
           }
         }
-        return computeDiff(
-          this.gitBuffer.bind(this),
-          worktreePath,
-          filePath,
-          staged,
-          compareAgainstHead
-        )
+        return computeDiff(gitBuffer, worktreePath, filePath, staged, compareAgainstHead)
       }
     )
     return this.maybeStreamResponse(result, params, context)
@@ -1349,6 +1358,7 @@ export class GitHandler {
         options.oldPath ?? null
       ]),
       () => {
+        const gitBuffer = this.createCompareGitBuffer()
         if (
           headOid &&
           isFullGitObjectId(baseRef) &&
@@ -1357,7 +1367,7 @@ export class GitHandler {
           options.filePath.length > 0
         ) {
           return branchDiffEntryAtPinnedOids(
-            this.gitBuffer.bind(this),
+            gitBuffer,
             worktreePath,
             baseRef,
             headOid,
@@ -1365,13 +1375,7 @@ export class GitHandler {
             options.oldPath
           )
         }
-        return branchDiffEntries(
-          this.git.bind(this),
-          this.gitBuffer.bind(this),
-          worktreePath,
-          baseRef,
-          options
-        )
+        return branchDiffEntries(this.git.bind(this), gitBuffer, worktreePath, baseRef, options)
       }
     )
     return this.maybeStreamResponse(result, params, context)
@@ -1394,7 +1398,7 @@ export class GitHandler {
         args.filePath,
         args.oldPath ?? null
       ]),
-      () => commitDiffEntry(this.gitBuffer.bind(this), worktreePath, args)
+      () => commitDiffEntry(this.createCompareGitBuffer(), worktreePath, args)
     )
     return this.maybeStreamResponse(result, params, context)
   }

@@ -144,7 +144,11 @@ export async function gitExecFileAsyncBuffer(
   args: string[],
   options: Pick<
     GitExecOptions,
-    'cwd' | 'maxBuffer' | 'wslDistro' | 'allowExplicitBareRepositoryRetry'
+    | 'cwd'
+    | 'maxBuffer'
+    | 'wslDistro'
+    | 'allowExplicitBareRepositoryRetry'
+    | 'explicitBareRepositoryReadState'
   >
 ): Promise<{ stdout: Buffer }> {
   const execute = async (commandArgs: string[]): Promise<{ stdout: Buffer }> => {
@@ -169,7 +173,7 @@ export async function gitExecFileAsyncBuffer(
     return { stdout: readCapturedGitBuffer(stdout, resolved) }
   }
   return options.allowExplicitBareRepositoryRetry
-    ? runWithExplicitBareRepositoryRetry(args, execute)
+    ? runWithExplicitBareRepositoryRetry(args, execute, options.explicitBareRepositoryReadState)
     : execute(args)
 }
 
