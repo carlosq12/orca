@@ -24986,6 +24986,8 @@ export class OrcaRuntimeService {
     startupAgent?: TuiAgent
     startupLaunchPreferences?: AgentLaunchPreferences
     startupPrompt?: string
+    startupLaunchToken?: string
+    startupPreAllocatedHandle?: string
     pendingFirstAgentMessageRename?: boolean
     automationProvenance?: AutomationWorkspaceProvenance
     cliProvenance?: CliWorkspaceProvenance
@@ -25908,6 +25910,11 @@ export class OrcaRuntimeService {
           env: sequencedStartup.env,
           ...(sequencedStartup.launchConfig ? { launchConfig: sequencedStartup.launchConfig } : {}),
           ...(effectiveCreatedWithAgent ? { launchAgent: effectiveCreatedWithAgent } : {}),
+          ...(args.startupLaunchToken ? { launchToken: args.startupLaunchToken } : {}),
+          ...(args.startupPreAllocatedHandle
+            ? { preAllocatedHandle: args.startupPreAllocatedHandle }
+            : {}),
+          ...(args.startupPrompt ? { agentPrompt: args.startupPrompt } : {}),
           ...(sequencedStartup.viewMode ? { viewMode: sequencedStartup.viewMode } : {}),
           startupCommandDelivery: sequencedStartup.startupCommandDelivery,
           telemetry: sequencedStartup.telemetry,
@@ -26131,6 +26138,8 @@ export class OrcaRuntimeService {
       awaitTerminalProvisioning?: boolean
       observeSetupCompletion?: boolean
       createdWithAgent?: TuiAgent
+      startupLaunchToken?: string
+      startupPreAllocatedHandle?: string
       pendingFirstAgentMessageRename?: boolean
       automationProvenance?: AutomationWorkspaceProvenance
       cliProvenance?: CliWorkspaceProvenance
@@ -26255,6 +26264,10 @@ export class OrcaRuntimeService {
           env: sequencedStartup.env,
           ...(sequencedStartup.launchConfig ? { launchConfig: sequencedStartup.launchConfig } : {}),
           ...(args.createdWithAgent ? { launchAgent: args.createdWithAgent } : {}),
+          ...(args.startupLaunchToken ? { launchToken: args.startupLaunchToken } : {}),
+          ...(args.startupPreAllocatedHandle
+            ? { preAllocatedHandle: args.startupPreAllocatedHandle }
+            : {}),
           ...(sequencedStartup.viewMode ? { viewMode: sequencedStartup.viewMode } : {}),
           startupCommandDelivery: sequencedStartup.startupCommandDelivery,
           telemetry: sequencedStartup.telemetry,
