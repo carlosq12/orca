@@ -105,7 +105,11 @@ import { clearGitStatusLineStatsCache } from '../shared/git-status-line-stats-ca
 import { invalidateGitBranchLineTotalInFlight } from '../shared/git-branch-line-total'
 import { streamRelayGitStdout } from './git-stdout-stream'
 import { runProcess } from '../shared/child-process/run-process'
-import { runWithExplicitBareRepositoryRetry } from '../shared/git-bare-repository-command'
+import {
+  createExplicitBareRepositoryReadState,
+  runWithExplicitBareRepositoryRetry,
+  type ExplicitBareRepositoryReadState
+} from '../shared/git-bare-repository-command'
 
 const execFileAsync = promisify(execFile)
 const MAX_GIT_BUFFER = 10 * 1024 * 1024
@@ -383,6 +387,7 @@ export class GitHandler {
       timeout?: number
       terminationBarrier?: boolean
       allowExplicitBareRepositoryRetry?: boolean
+      explicitBareRepositoryReadState?: ExplicitBareRepositoryReadState
     }
   ): Promise<{ stdout: string; stderr: string }> {
     const expandedCwd = expandTilde(cwd)
@@ -415,7 +420,7 @@ export class GitHandler {
         : run(commandArgs)
     }
     return opts?.allowExplicitBareRepositoryRetry
-      ? runWithExplicitBareRepositoryRetry(args, execute)
+      ? runWithExplicitBareRepositoryRetry(args, execute, opts.explicitBareRepositoryReadState)
       : execute(args)
   }
 
@@ -857,7 +862,13 @@ export class GitHandler {
     if (baseRef.startsWith('-')) {
       throw new Error('Base ref must not start with "-"')
     }
-    const gitBound = this.git.bind(this)
+    const explicitBareRepositoryReadState = createExplicitBareRepositoryReadState()
+    const gitBound: GitExec = (args, cwd, options) =>
+      this.git(args, cwd, {
+        ...options,
+        allowExplicitBareRepositoryRetry: true,
+        explicitBareRepositoryReadState
+      })
     return branchCompareOp(gitBound, worktreePath, baseRef, async (mergeBase, headOid) => {
       // Why: preserve non-ASCII filenames as UTF-8 for parseBranchDiff.
       const [{ stdout }, { stdout: numstat }] = await Promise.all([
@@ -877,7 +888,14 @@ export class GitHandler {
   private async commitCompare(params: Record<string, unknown>) {
     const worktreePath = params.worktreePath as string
     const commitId = params.commitId as string
-    return commitCompareOp(this.git.bind(this), worktreePath, commitId)
+    const explicitBareRepositoryReadState = createExplicitBareRepositoryReadState()
+    const gitBound: GitExec = (args, cwd, options) =>
+      this.git(args, cwd, {
+        ...options,
+        allowExplicitBareRepositoryRetry: true,
+        explicitBareRepositoryReadState
+      })
+    return commitCompareOp(gitBound, worktreePath, commitId)
   }
 
   private async upstreamStatus(params: Record<string, unknown>) {

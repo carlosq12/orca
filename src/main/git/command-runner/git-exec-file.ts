@@ -5,7 +5,10 @@ import {
   resolveGitFetchHeadCommand,
   runWithGitFetchHeadLock
 } from '../../../shared/git-fetch-head-lock'
-import { runWithExplicitBareRepositoryRetry } from '../../../shared/git-bare-repository-command'
+import {
+  explicitBareRepositoryRetryArgs,
+  runWithExplicitBareRepositoryRetry
+} from '../../../shared/git-bare-repository-command'
 import {
   isWslLinkedWorktreeGitRoutingCandidate,
   prepareWslLinkedWorktreeGitRouting
@@ -84,6 +87,12 @@ async function gitExecFileAsyncUnlocked(
         result = await capture(resolved)
       } catch (error) {
         if (directWslGitExitCode(error, resolved) !== null && !options.signal?.aborted) {
+          if (
+            options.allowExplicitBareRepositoryRetry &&
+            explicitBareRepositoryRetryArgs(args, error)
+          ) {
+            throw error
+          }
           const wasMissing = invalidateMissingDirectWslGit(error, resolved)
           const fallback = resolveGitCommand(
             args,
@@ -123,7 +132,7 @@ export function gitExecFileAsync(
       : run()
   }
   return options.allowExplicitBareRepositoryRetry
-    ? runWithExplicitBareRepositoryRetry(args, execute)
+    ? runWithExplicitBareRepositoryRetry(args, execute, options.explicitBareRepositoryReadState)
     : execute(args)
 }
 

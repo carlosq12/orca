@@ -1,7 +1,10 @@
 import { gitExecFileAsync } from './runner'
+import type { ExplicitBareRepositoryReadState } from '../../shared/git-bare-repository-command'
+import type { GitRuntimeOptions } from './git-runtime-options'
 
-type GitExecOptions = {
-  wslDistro?: string
+type GitExecOptions = GitRuntimeOptions & {
+  allowExplicitBareRepositoryRetry?: boolean
+  explicitBareRepositoryReadState?: ExplicitBareRepositoryReadState
 }
 
 /**
