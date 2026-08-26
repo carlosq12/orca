@@ -73,6 +73,7 @@ export function useAiVaultSessionSearch(args: {
     setUsedRg(false)
     setUsedFts(false)
     setMessageHits([])
+    setRgUnavailable(false)
   }, [
     filters.activeProjectKey,
     filters.activeWorktreePaths,
@@ -103,6 +104,7 @@ export function useAiVaultSessionSearch(args: {
 
     const requestId = rgRequestIdRef.current + 1
     rgRequestIdRef.current = requestId
+    setRgUnavailable(false)
     setRgLoading(true)
     const timer = window.setTimeout(() => {
       void (async () => {

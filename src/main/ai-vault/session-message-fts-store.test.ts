@@ -240,6 +240,43 @@ describe('AiVaultSessionMessageFtsStore', () => {
     store.close()
   })
 
+  it('indexes a later grok transcript when the first target is missing', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ai-vault-msg-fts-missing-first-'))
+    tempDirs.push(directory)
+    const filePath = join(directory, 'summary.json')
+    const chatPath = join(directory, 'chat_history.jsonl')
+    await writeFile(
+      filePath,
+      `${JSON.stringify({ type: 'user', message: { content: 'summary-only-token' } })}\n`,
+      'utf-8'
+    )
+    await writeFile(
+      chatPath,
+      `${JSON.stringify({ type: 'user', message: { content: 'chat-history-only-token' } })}\n`,
+      'utf-8'
+    )
+    const session = createAiVaultTestSession({
+      id: 'grok:missing-first',
+      agent: 'grok',
+      filePath
+    })
+    const store = await createStore()
+    await store.sync([session])
+    unlinkSync(filePath)
+    expect(
+      await store.sync([{ ...session, messageCount: session.messageCount + 1 }])
+    ).toEqual({ upserted: 1, deleted: 0 })
+    const result = store.search({
+      query: 'chat-history-only-token',
+      searchScope: 'user',
+      sessionIds: [session.id]
+    })
+    expect(result.indexedSessionCount).toBe(1)
+    expect(result.matchedIds).toEqual(['grok:missing-first'])
+    expect(result.hits[0]?.jump.filePath).toBe(chatPath)
+    store.close()
+  })
+
   it('leaves a session unindexed when a local transcript cannot be read', async () => {
     const filePath = await writeTranscript([
       JSON.stringify({ type: 'user', message: { content: 'readable-then-dir' } })

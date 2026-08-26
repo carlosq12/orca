@@ -138,7 +138,7 @@ export function timeRangeStartMs(range: AiVaultTimeRange, nowMs: number): number
 export function tokenizeIndexText(value: string): string[] {
   return value
     .toLowerCase()
-    .split(/[^a-z0-9]+/i)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((token) => token.length >= 2)
 }
 

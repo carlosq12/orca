@@ -11528,6 +11528,7 @@
             "agentRole": "에이전트",
             "toolRole": "도구",
             "systemRole": "시스템",
+            "errorRole": "오류",
             "sessionRole": "세션",
             "jumpToOriginalPane": "원래 창으로 이동",
             "jumpToWorktree": "작업 트리로 이동",

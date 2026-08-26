@@ -41,20 +41,28 @@ export function ensureMessageFtsSchema(db: Database): void {
   db.run(MESSAGE_FTS_DDL)
 }
 
+export async function readableAiVaultSessionTargets(session: {
+  agent: string
+  filePath: string
+}): Promise<string[]> {
+  const readable: string[] = []
+  for (const target of aiVaultSessionRgTargets(session)) {
+    try {
+      await access(target, fsConstants.R_OK)
+      readable.push(target)
+    } catch {
+      // Skip a missing sibling (e.g. grok chat_history) without failing the rest.
+    }
+  }
+  return readable
+}
+
 export async function sessionHasLocalTranscript(session: AiVaultSession): Promise<boolean> {
   const targets = aiVaultSessionRgTargets(session)
   if (targets.length === 0) {
     return true
   }
-  for (const target of targets) {
-    try {
-      await access(target, fsConstants.R_OK)
-      return true
-    } catch {
-      // Try the next transcript path for this session.
-    }
-  }
-  return false
+  return (await readableAiVaultSessionTargets(session)).length > 0
 }
 
 export async function readFileMtimeMs(filePath: string): Promise<number> {

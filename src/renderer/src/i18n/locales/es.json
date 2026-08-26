@@ -11507,6 +11507,7 @@
             "agentRole": "Agente",
             "toolRole": "Herramienta",
             "systemRole": "Sistema",
+            "errorRole": "Error",
             "sessionRole": "Sesión",
             "jumpToOriginalPane": "Saltar al panel original",
             "jumpToWorktree": "Saltar al worktree",

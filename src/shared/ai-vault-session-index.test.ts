@@ -78,6 +78,13 @@ describe('AiVaultSessionSearchIndex', () => {
     expect([...(index.query(['linux', 'installer'], 'or') ?? [])].sort()).toEqual(['a', 'b'])
   })
 
+  it('indexes CJK title tokens so non-ASCII queries match', () => {
+    const index = new AiVaultSessionSearchIndex()
+    index.upsert(createAiVaultTestSession({ id: 'claude:cjk', title: '真假四人 café' }))
+    expect([...(index.query(['真假四人']) ?? [])]).toEqual(['claude:cjk'])
+    expect([...(index.query(['café']) ?? [])]).toEqual(['claude:cjk'])
+  })
+
   it('treats empty and malformed timestamps as 0 so time filters stay comparable', () => {
     const index = new AiVaultSessionSearchIndex()
     index.upsert(

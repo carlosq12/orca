@@ -11565,6 +11565,7 @@
             "agentRole": "智能体",
             "toolRole": "工具",
             "systemRole": "系统",
+            "errorRole": "错误",
             "sessionRole": "会话",
             "jumpToOriginalPane": "跳转到原始窗格",
             "jumpToWorktree": "跳转到工作树",

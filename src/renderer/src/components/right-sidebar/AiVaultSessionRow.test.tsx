@@ -182,6 +182,26 @@ describe('VaultSessionRow agent metadata line', () => {
     expect(onToggleDetails).not.toHaveBeenCalled()
   })
 
+  it('labels an error-scope hit as Error', () => {
+    renderRow({
+      searchHit: {
+        sessionId: session.id,
+        role: 'error',
+        snippet: 'rate limit exceeded',
+        jump: {
+          sessionId: session.id,
+          messageId: 4,
+          filePath: session.filePath,
+          lineNumber: 8,
+          byteOffset: 120,
+          matchLength: 10
+        }
+      }
+    })
+    expect(screen.getByText('Error')).toBeTruthy()
+    expect(screen.getByText(': rate limit exceeded')).toBeTruthy()
+  })
+
   it('renders the worktree badge once when expanded', () => {
     // The metadata grid already carries the worktree badge, so the row body must
     // not add a second copy of its own above the details panel.

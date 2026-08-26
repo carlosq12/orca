@@ -117,6 +117,7 @@ describe('useAiVaultSessionSearch live filter', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     roots.splice(0).forEach((root) => {
       act(() => root.unmount())
     })
@@ -261,5 +262,30 @@ describe('useAiVaultSessionSearch live filter', () => {
     })
     expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:2'])
     vi.useRealTimers()
+  })
+
+  it('clears a stale rg-unavailable fallback when the query changes', async () => {
+    vi.useFakeTimers()
+    searchSessions.mockResolvedValueOnce({
+      matchedIds: [],
+      usedRg: false,
+      usedFts: false,
+      truncated: false,
+      degraded: false,
+      hits: []
+    })
+
+    const root = await renderHookProbe('', 'full')
+    await rerenderHookProbe(root, 'pairing', 'full')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual(['claude:1'])
+
+    await rerenderHookProbe(root, 'transcriptonly', 'full')
+    expect(hookState().filteredSessions.map((session) => session.id)).toEqual([
+      'claude:1',
+      'claude:2'
+    ])
   })
 })

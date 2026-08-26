@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   expandAiVaultSearchTerms,
   parseVaultQuery,
-  timeRangeStartMs
+  timeRangeStartMs,
+  tokenizeIndexText
 } from './ai-vault-session-query'
 
 describe('parseVaultQuery', () => {
@@ -32,6 +33,20 @@ describe('expandAiVaultSearchTerms', () => {
       'pairing',
       'linux'
     ])
+  })
+
+  it('keeps CJK and accented query tokens', () => {
+    expect(expandAiVaultSearchTerms('真假四人')).toEqual(['真假四人'])
+    expect(expandAiVaultSearchTerms('café')).toEqual(['café'])
+  })
+})
+
+describe('tokenizeIndexText', () => {
+  it('splits on Unicode letters and numbers instead of ASCII only', () => {
+    expect(tokenizeIndexText('真假四人')).toEqual(['真假四人'])
+    expect(tokenizeIndexText('café')).toEqual(['café'])
+    expect(tokenizeIndexText('東京')).toEqual(['東京'])
+    expect(tokenizeIndexText('你好 world')).toEqual(['你好', 'world'])
   })
 })
 

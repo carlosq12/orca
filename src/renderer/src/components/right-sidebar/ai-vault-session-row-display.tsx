@@ -163,5 +163,8 @@ export function conversationRoleLabel(
   if (role === 'system') {
     return translate('auto.components.right.sidebar.AiVaultSessionRow.systemRole', 'System')
   }
+  if (role === 'error') {
+    return translate('auto.components.right.sidebar.AiVaultSessionRow.errorRole', 'Error')
+  }
   return translate('auto.components.right.sidebar.AiVaultSessionRow.sessionRole', 'Session')
 }

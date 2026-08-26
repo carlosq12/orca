@@ -11507,6 +11507,7 @@
             "agentRole": "Agent",
             "toolRole": "ツール",
             "systemRole": "システム",
+            "errorRole": "エラー",
             "sessionRole": "セッション",
             "jumpToOriginalPane": "元のペインにジャンプ",
             "jumpToWorktree": "ワークツリーにジャンプ",

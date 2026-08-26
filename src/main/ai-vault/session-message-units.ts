@@ -1,6 +1,6 @@
-import { aiVaultSessionRgTargets } from '../../shared/ai-vault-session-rg-args'
 import type { AiVaultSessionMessageRole } from '../../shared/ai-vault-session-message-hit'
 import { collectTranscriptScopeTexts } from '../../shared/ai-vault-session-transcript-scope'
+import { readableAiVaultSessionTargets } from './session-message-fts-access'
 import { iterateAiVaultTranscriptLines } from './session-message-transcript-lines'
 
 export const AI_VAULT_SESSION_MESSAGE_INDEX_MAX_UNITS = 2_000
@@ -24,7 +24,7 @@ export async function extractAiVaultSessionMessageUnits(session: {
 }): Promise<AiVaultSessionMessageExtractResult> {
   const units: AiVaultSessionMessageUnit[] = []
   try {
-    for (const filePath of aiVaultSessionRgTargets(session)) {
+    for (const filePath of await readableAiVaultSessionTargets(session)) {
       for await (const line of iterateAiVaultTranscriptLines(filePath)) {
         appendUnitsFromTranscriptLine(line.text, filePath, line.byteOffset, line.lineNumber, units)
         if (units.length >= AI_VAULT_SESSION_MESSAGE_INDEX_MAX_UNITS) {

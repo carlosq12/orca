@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import {
   AI_VAULT_SESSION_RG_MAX_TARGETS,
@@ -19,6 +19,7 @@ import type { AiVaultSession } from '../../shared/ai-vault-types'
 import { wslAwareSpawn } from '../git/runner'
 import { checkRgAvailable } from '../ipc/rg-availability'
 import { parseWslPath } from '../wsl'
+import { AI_VAULT_SESSION_TRANSCRIPT_MAX_BYTES } from './session-message-transcript-lines'
 
 export async function searchAiVaultSessionsWithRg(
   args: AiVaultSearchSessionsArgs,
@@ -137,6 +138,9 @@ async function fileMatchesRgScope(
 ): Promise<boolean> {
   try {
     if (filePath.endsWith('.json') && !filePath.endsWith('.jsonl')) {
+      if ((await stat(filePath)).size > AI_VAULT_SESSION_TRANSCRIPT_MAX_BYTES) {
+        return false
+      }
       const raw = await readFile(filePath, 'utf-8')
       return transcriptLineMatchesSearchScope(raw, query, searchScope)
     }
