@@ -192,7 +192,10 @@ export class AutomationService {
     }
     const run = this.store.createAutomationRun(automation, scheduledFor)
     const graceMs = automation.missedRunGraceMinutes * 60 * 1000
-    if (now - scheduledFor > graceMs) {
+    // Why: grace covers app downtime, not the scheduler's own tick latency.
+    // Without subtracting tickMs, "No grace" (0 min) can never run (#11299).
+    const lateness = now - scheduledFor - this.tickMs
+    if (lateness > graceMs) {
       this.store.updateAutomationRun({
         runId: run.id,
         status: 'skipped_missed',
