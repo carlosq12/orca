@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from 'react'
-import { AlertCircle, CheckCircle2, Clock3, Minus } from 'lucide-react'
+import { AlertCircle, AlertTriangle, CheckCircle2, Clock3, Minus } from 'lucide-react'
 
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getChecksLabel, getChecksPillTone } from '@/components/task-page-checks-pill'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import type { GitHubWorkItem } from '../../../../../shared/github/work-item-types'
+import { getProviderChecksPresentationState } from '../../../../../shared/provider-check-summary'
 
 export function PRChecksCell({
   item,
@@ -50,14 +51,17 @@ export function PRChecksCell({
     )
   }
   const summary = item.checksSummary
+  const presentationState = getProviderChecksPresentationState(summary)
   const Icon =
-    summary?.state === 'success'
+    presentationState === 'success'
       ? CheckCircle2
-      : summary?.state === 'failure'
+      : presentationState === 'failure'
         ? AlertCircle
-        : summary?.state === 'pending'
-          ? Clock3
-          : Minus
+        : presentationState === 'action_required'
+          ? AlertTriangle
+          : presentationState === 'pending'
+            ? Clock3
+            : Minus
   return (
     <Tooltip>
       <TooltipTrigger asChild>
