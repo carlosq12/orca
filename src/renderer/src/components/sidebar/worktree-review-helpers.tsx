@@ -1,4 +1,4 @@
-import { GitMerge, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-react'
+import { GitMerge, GitPullRequestClosed, GitPullRequestDraft, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { PullRequestIcon } from './WorktreeCardHelpers'
 import type { WorktreeCardPrDisplay } from './worktree-card-pr-display'
@@ -75,14 +75,26 @@ function getStateTone(state: WorktreeCardPrDisplay['state']): string {
 export function ReviewIcon({
   review,
   className,
-  variant = 'provider'
+  variant = 'provider',
+  showLoadingSpinner = false
 }: {
   review: WorktreeCardPrDisplay
   className?: string
   variant?: 'provider' | 'generic'
+  showLoadingSpinner?: boolean
 }): React.JSX.Element {
   const providerIcon =
     variant === 'provider' && review.provider === 'gitlab' ? GitMerge : PullRequestIcon
-  const Icon = getStateIcon(review.state) ?? providerIcon
-  return <Icon className={cn(className, getCheckTone(review) ?? getStateTone(review.state))} />
+  const stateIcon = getStateIcon(review.state)
+  const Icon = stateIcon ?? (showLoadingSpinner ? Loader2 : providerIcon)
+
+  return (
+    <Icon
+      className={cn(
+        className,
+        getCheckTone(review) ?? getStateTone(review.state),
+        !stateIcon && showLoadingSpinner && 'animate-spin'
+      )}
+    />
+  )
 }
