@@ -14,4 +14,7 @@ export type GitExecOptions = {
   useConfiguredSshCommandForNetwork?: boolean
   terminationBarrier?: boolean
   captureWslLoginShellOutput?: boolean
+  allowExplicitBareRepositoryRetry?: boolean
+  explicitBareRepositoryReadState?: ExplicitBareRepositoryReadState
 }
+import type { ExplicitBareRepositoryReadState } from '../../../shared/git-bare-repository-command'

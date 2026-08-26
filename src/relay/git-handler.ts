@@ -17,6 +17,7 @@ import {
   branchCompare as branchCompareOp,
   branchDiffEntries,
   validateGitExecArgs,
+  type GitBufferExec,
   type GitExec
 } from './git-handler-ops'
 import {
@@ -105,6 +106,11 @@ import { clearGitStatusLineStatsCache } from '../shared/git-status-line-stats-ca
 import { invalidateGitBranchLineTotalInFlight } from '../shared/git-branch-line-total'
 import { streamRelayGitStdout } from './git-stdout-stream'
 import { runProcess } from '../shared/child-process/run-process'
+import {
+  createExplicitBareRepositoryReadState,
+  runWithExplicitBareRepositoryRetry,
+  type ExplicitBareRepositoryReadState
+} from '../shared/git-bare-repository-command'
 
 const execFileAsync = promisify(execFile)
 const MAX_GIT_BUFFER = 10 * 1024 * 1024
@@ -381,10 +387,12 @@ export class GitHandler {
       stdin?: string
       timeout?: number
       terminationBarrier?: boolean
+      allowExplicitBareRepositoryRetry?: boolean
+      explicitBareRepositoryReadState?: ExplicitBareRepositoryReadState
     }
   ): Promise<{ stdout: string; stderr: string }> {
     const expandedCwd = expandTilde(cwd)
-    const run = async (): Promise<{ stdout: string; stderr: string }> => {
+    const run = async (commandArgs: string[]): Promise<{ stdout: string; stderr: string }> => {
       const env = opts?.nonInteractive ? buildRelayUnattendedGitEnv() : buildRelayGitEnv()
       if (opts?.disableOptionalLocks) {
         env.GIT_OPTIONAL_LOCKS = '0'
@@ -398,28 +406,58 @@ export class GitHandler {
         signal: opts?.signal
       } satisfies ExecFileOptions
       if (opts?.terminationBarrier) {
-        return runGitToTermination(args, execOptions, opts.stdin)
+        return runGitToTermination(commandArgs, execOptions, opts.stdin)
       }
       if (opts?.stdin !== undefined) {
-        return execFileWithStdin('git', args, execOptions, opts.stdin)
+        return execFileWithStdin('git', commandArgs, execOptions, opts.stdin)
       }
-      const { stdout, stderr } = await execFileAsync('git', args, execOptions)
+      const { stdout, stderr } = await execFileAsync('git', commandArgs, execOptions)
       return { stdout: String(stdout), stderr: String(stderr) }
     }
-    const command = resolveGitFetchHeadCommand(args, expandedCwd)
-    return command.needsLock
-      ? runWithGitFetchHeadLock(command.cwd, opts?.signal, run, command.gitDir)
-      : run()
+    const execute = (commandArgs: string[]) => {
+      const command = resolveGitFetchHeadCommand(commandArgs, expandedCwd)
+      return command.needsLock
+        ? runWithGitFetchHeadLock(command.cwd, opts?.signal, () => run(commandArgs), command.gitDir)
+        : run(commandArgs)
+    }
+    return opts?.allowExplicitBareRepositoryRetry
+      ? runWithExplicitBareRepositoryRetry(args, execute, opts.explicitBareRepositoryReadState)
+      : execute(args)
   }
 
-  private async gitBuffer(args: string[], cwd: string): Promise<Buffer> {
-    const { stdout } = (await execFileAsync('git', args, {
-      cwd,
-      env: buildRelayGitEnv(),
-      encoding: 'buffer',
-      maxBuffer: MAX_GIT_BUFFER
-    })) as { stdout: Buffer }
-    return stdout
+  private createCompareGit(): GitExec {
+    const readState = createExplicitBareRepositoryReadState()
+    return (args, cwd, options) =>
+      this.git(args, cwd, {
+        ...options,
+        allowExplicitBareRepositoryRetry: true,
+        explicitBareRepositoryReadState: readState
+      })
+  }
+
+  private createCompareGitBuffer(): GitBufferExec {
+    const readState = createExplicitBareRepositoryReadState()
+    return (args, cwd) => this.gitBuffer(args, cwd, readState)
+  }
+
+  private async gitBuffer(
+    args: string[],
+    cwd: string,
+    readState?: ExplicitBareRepositoryReadState
+  ): Promise<Buffer> {
+    return runWithExplicitBareRepositoryRetry(
+      args,
+      async (commandArgs) => {
+        const { stdout } = (await execFileAsync('git', commandArgs, {
+          cwd,
+          env: buildRelayGitEnv(),
+          encoding: 'buffer',
+          maxBuffer: MAX_GIT_BUFFER
+        })) as { stdout: Buffer }
+        return stdout
+      },
+      readState
+    )
   }
 
   private async getStatus(params: Record<string, unknown>, context: RequestContext) {
@@ -507,6 +545,7 @@ export class GitHandler {
     const result = await this.gitDiffReadDedupe.run(
       stableInFlightKey(['diff', worktreePath, filePath, staged, compareAgainstHead]),
       async () => {
+        const gitBuffer = this.createCompareGitBuffer()
         // Why: route gitlink roots to pointer diffs and inner files to their submodule worktree.
         const submodulePaths = await listSubmodulePathsCached(
           this.git.bind(this),
@@ -540,7 +579,7 @@ export class GitHandler {
             // Why: a moved gitlink (clean worktree) keeps inner changes in committed history, so diff the two commits; otherwise read the working-tree blob.
             if (fromOid && toOid && fromOid !== toOid) {
               return buildSubmoduleInnerCommitRangeDiff(
-                this.gitBuffer.bind(this),
+                gitBuffer,
                 submoduleWorktreePath,
                 innerPath,
                 fromOid,
@@ -548,7 +587,7 @@ export class GitHandler {
               )
             }
             return computeDiff(
-              this.gitBuffer.bind(this),
+              gitBuffer,
               submoduleWorktreePath,
               innerPath,
               staged,
@@ -556,13 +595,7 @@ export class GitHandler {
             )
           }
         }
-        return computeDiff(
-          this.gitBuffer.bind(this),
-          worktreePath,
-          filePath,
-          staged,
-          compareAgainstHead
-        )
+        return computeDiff(gitBuffer, worktreePath, filePath, staged, compareAgainstHead)
       }
     )
     return this.maybeStreamResponse(result, params, context)
@@ -848,15 +881,15 @@ export class GitHandler {
     if (baseRef.startsWith('-')) {
       throw new Error('Base ref must not start with "-"')
     }
-    const gitBound = this.git.bind(this)
-    return branchCompareOp(gitBound, worktreePath, baseRef, async (mergeBase, headOid) => {
+    const git = this.createCompareGit()
+    return branchCompareOp(git, worktreePath, baseRef, async (mergeBase, headOid) => {
       // Why: preserve non-ASCII filenames as UTF-8 for parseBranchDiff.
       const [{ stdout }, { stdout: numstat }] = await Promise.all([
-        gitBound(
+        git(
           ['-c', 'core.quotePath=false', 'diff', '--name-status', '-M', '-C', mergeBase, headOid],
           worktreePath
         ),
-        gitBound(
+        git(
           ['-c', 'core.quotePath=false', 'diff', '--numstat', '-M', '-C', mergeBase, headOid],
           worktreePath
         )
@@ -868,7 +901,7 @@ export class GitHandler {
   private async commitCompare(params: Record<string, unknown>) {
     const worktreePath = params.worktreePath as string
     const commitId = params.commitId as string
-    return commitCompareOp(this.git.bind(this), worktreePath, commitId)
+    return commitCompareOp(this.createCompareGit(), worktreePath, commitId)
   }
 
   private async upstreamStatus(params: Record<string, unknown>) {
@@ -1325,6 +1358,7 @@ export class GitHandler {
         options.oldPath ?? null
       ]),
       () => {
+        const gitBuffer = this.createCompareGitBuffer()
         if (
           headOid &&
           isFullGitObjectId(baseRef) &&
@@ -1333,7 +1367,7 @@ export class GitHandler {
           options.filePath.length > 0
         ) {
           return branchDiffEntryAtPinnedOids(
-            this.gitBuffer.bind(this),
+            gitBuffer,
             worktreePath,
             baseRef,
             headOid,
@@ -1341,13 +1375,7 @@ export class GitHandler {
             options.oldPath
           )
         }
-        return branchDiffEntries(
-          this.git.bind(this),
-          this.gitBuffer.bind(this),
-          worktreePath,
-          baseRef,
-          options
-        )
+        return branchDiffEntries(this.git.bind(this), gitBuffer, worktreePath, baseRef, options)
       }
     )
     return this.maybeStreamResponse(result, params, context)
@@ -1370,7 +1398,7 @@ export class GitHandler {
         args.filePath,
         args.oldPath ?? null
       ]),
-      () => commitDiffEntry(this.gitBuffer.bind(this), worktreePath, args)
+      () => commitDiffEntry(this.createCompareGitBuffer(), worktreePath, args)
     )
     return this.maybeStreamResponse(result, params, context)
   }
@@ -1583,7 +1611,8 @@ export class GitHandler {
         'worktree-list-z',
         async () => {
           const { stdout } = await this.git(['worktree', 'list', '--porcelain', '-z'], repoPath, {
-            signal: context?.signal
+            signal: context?.signal,
+            allowExplicitBareRepositoryRetry: true
           })
           return this.normalizeMainWorktreePath(
             repoPath,
@@ -1594,7 +1623,8 @@ export class GitHandler {
           // Why: Git <2.36 lacks worktree-list `-z`, so fall back to the newline-block parser (loses newline-in-path safety).
           try {
             const { stdout } = await this.git(['worktree', 'list', '--porcelain'], repoPath, {
-              signal: context?.signal
+              signal: context?.signal,
+              allowExplicitBareRepositoryRetry: true
             })
             const normalized = await this.normalizeMainWorktreePath(
               repoPath,

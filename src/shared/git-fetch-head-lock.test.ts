@@ -27,12 +27,21 @@ describe('runWithGitFetchHeadLock', () => {
   })
 
   it('resolves -C and --git-dir before deriving the lock identity', () => {
+    const initialCwd = path.resolve('/tmp')
+    const repoCwd = path.resolve(initialCwd, 'repo')
     expect(resolveGitFetchHeadCommand(['-C', 'repo', 'fetch'], '/tmp')).toMatchObject({
-      cwd: '/tmp/repo',
+      cwd: repoCwd,
       needsLock: true
     })
     expect(resolveGitFetchHeadCommand(['--git-dir=/repo/.git', 'fetch'], '/tmp')).toMatchObject({
-      gitDir: '/repo/.git',
+      gitDir: path.resolve('/repo/.git'),
+      needsLock: true
+    })
+    expect(
+      resolveGitFetchHeadCommand(['--git-dir=.', '-C', 'repo', 'fetch'], '/tmp')
+    ).toMatchObject({
+      cwd: repoCwd,
+      gitDir: repoCwd,
       needsLock: true
     })
   })

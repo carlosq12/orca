@@ -27,6 +27,7 @@ describe('GitHandler', () => {
   })
 
   afterEach(async () => {
+    vi.unstubAllEnvs()
     await removeGitTempDir(tmpDir)
   })
 
@@ -57,7 +58,8 @@ describe('GitHandler', () => {
 
       expect(result).toEqual([])
       expect(gitSpy).toHaveBeenCalledWith(['worktree', 'list', '--porcelain', '-z'], tmpDir, {
-        signal: controller.signal
+        signal: controller.signal,
+        allowExplicitBareRepositoryRetry: true
       })
     })
 
