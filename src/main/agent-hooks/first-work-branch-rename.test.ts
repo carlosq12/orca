@@ -10,6 +10,7 @@ const {
   getSshGitProviderMock,
   generateBranchNameMock,
   resolveBranchNameGenerationParamsMock,
+  resolveTextGenerationParamsMock,
   prepareLocalEnvMock,
   computeBranchNameMock,
   getConfiguredBranchPrefixMock
@@ -20,6 +21,7 @@ const {
   getSshGitProviderMock: vi.fn(() => undefined),
   generateBranchNameMock: vi.fn(),
   resolveBranchNameGenerationParamsMock: vi.fn(),
+  resolveTextGenerationParamsMock: vi.fn(),
   prepareLocalEnvMock: vi.fn(async () => ({ ok: true as const })),
   computeBranchNameMock: vi.fn((leaf: string) => `you/${leaf}`),
   // Mirror computeBranchNameMock's `you/` strategy so prefix stripping is realistic.
@@ -34,7 +36,8 @@ vi.mock('../git/git-username', () => ({
 vi.mock('../providers/ssh-git-dispatch', () => ({ getSshGitProvider: getSshGitProviderMock }))
 vi.mock('../text-generation/commit-message-text-generation', () => ({
   generateBranchNameFromContext: generateBranchNameMock,
-  resolveBranchNameGenerationParams: resolveBranchNameGenerationParamsMock
+  resolveBranchNameGenerationParams: resolveBranchNameGenerationParamsMock,
+  resolveTextGenerationParams: resolveTextGenerationParamsMock
 }))
 vi.mock('../text-generation/commit-message-agent-environment', () => ({
   prepareLocalCommitMessageAgentEnv: prepareLocalEnvMock
@@ -74,6 +77,10 @@ describe('maybeAutoRenameBranchOnFirstWork', () => {
     computeBranchNameMock.mockImplementation((leaf: string) => `you/${leaf}`)
     prepareLocalEnvMock.mockResolvedValue({ ok: true })
     resolveBranchNameGenerationParamsMock.mockReturnValue({
+      ok: true,
+      params: { agentId: 'claude', model: 'm' }
+    })
+    resolveTextGenerationParamsMock.mockReturnValue({
       ok: true,
       params: { agentId: 'claude', model: 'm' }
     })
@@ -222,9 +229,10 @@ describe('maybeAutoRenameBranchOnFirstWork', () => {
     await maybeAutoRenameBranchOnFirstWork(workingEvent({ prompt: 'Fix auth from note #1' }), deps)
 
     expect(gitExecFileAsyncMock).not.toHaveBeenCalled()
-    expect(resolveBranchNameGenerationParamsMock).toHaveBeenCalledWith(
+    expect(resolveTextGenerationParamsMock).toHaveBeenCalledWith(
       expect.anything(),
       'local',
+      'branchName',
       null
     )
     expect(setDisplayName).toHaveBeenCalledWith(FOLDER_WORKTREE_ID, 'Fix auth')

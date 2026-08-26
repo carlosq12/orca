@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rmSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
-import { iterateAiVaultTranscriptLines } from './session-message-transcript-lines'
+import {
+  iterateAiVaultTranscriptLines,
+  type AiVaultTranscriptLine
+} from './session-message-transcript-lines'
 
 const tempDirs: string[] = []
 
@@ -22,7 +25,7 @@ describe('iterateAiVaultTranscriptLines', () => {
     const second = '{"type":"assistant"}'
     await writeFile(filePath, `${first}\r\n${second}\r\n`, 'utf-8')
 
-    const lines = []
+    const lines: AiVaultTranscriptLine[] = []
     for await (const line of iterateAiVaultTranscriptLines(filePath)) {
       lines.push(line)
     }
@@ -39,7 +42,7 @@ describe('iterateAiVaultTranscriptLines', () => {
     const filePath = join(directory, 'session.jsonl')
     await writeFile(filePath, 'first-line\nsecond-line\nthird-line\n', 'utf-8')
 
-    const lines = []
+    const lines: string[] = []
     for await (const line of iterateAiVaultTranscriptLines(filePath)) {
       lines.push(line.text)
       if (lines.length === 1) {
