@@ -424,6 +424,16 @@ export class GitHandler {
       : execute(args)
   }
 
+  private createCompareGit(): GitExec {
+    const readState = createExplicitBareRepositoryReadState()
+    return (args, cwd, options) =>
+      this.git(args, cwd, {
+        ...options,
+        allowExplicitBareRepositoryRetry: true,
+        explicitBareRepositoryReadState: readState
+      })
+  }
+
   private async gitBuffer(args: string[], cwd: string): Promise<Buffer> {
     return runWithExplicitBareRepositoryRetry(args, async (commandArgs) => {
       const { stdout } = (await execFileAsync('git', commandArgs, {
@@ -862,21 +872,15 @@ export class GitHandler {
     if (baseRef.startsWith('-')) {
       throw new Error('Base ref must not start with "-"')
     }
-    const explicitBareRepositoryReadState = createExplicitBareRepositoryReadState()
-    const gitBound: GitExec = (args, cwd, options) =>
-      this.git(args, cwd, {
-        ...options,
-        allowExplicitBareRepositoryRetry: true,
-        explicitBareRepositoryReadState
-      })
-    return branchCompareOp(gitBound, worktreePath, baseRef, async (mergeBase, headOid) => {
+    const git = this.createCompareGit()
+    return branchCompareOp(git, worktreePath, baseRef, async (mergeBase, headOid) => {
       // Why: preserve non-ASCII filenames as UTF-8 for parseBranchDiff.
       const [{ stdout }, { stdout: numstat }] = await Promise.all([
-        gitBound(
+        git(
           ['-c', 'core.quotePath=false', 'diff', '--name-status', '-M', '-C', mergeBase, headOid],
           worktreePath
         ),
-        gitBound(
+        git(
           ['-c', 'core.quotePath=false', 'diff', '--numstat', '-M', '-C', mergeBase, headOid],
           worktreePath
         )
@@ -888,14 +892,7 @@ export class GitHandler {
   private async commitCompare(params: Record<string, unknown>) {
     const worktreePath = params.worktreePath as string
     const commitId = params.commitId as string
-    const explicitBareRepositoryReadState = createExplicitBareRepositoryReadState()
-    const gitBound: GitExec = (args, cwd, options) =>
-      this.git(args, cwd, {
-        ...options,
-        allowExplicitBareRepositoryRetry: true,
-        explicitBareRepositoryReadState
-      })
-    return commitCompareOp(gitBound, worktreePath, commitId)
+    return commitCompareOp(this.createCompareGit(), worktreePath, commitId)
   }
 
   private async upstreamStatus(params: Record<string, unknown>) {

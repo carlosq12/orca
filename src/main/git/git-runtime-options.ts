@@ -8,38 +8,38 @@ export type GitRuntimeOptions = {
   signal?: AbortSignal
 }
 
-export type GitExplicitBareRepositoryReadOptions = GitRuntimeOptions & {
-  explicitBareRepositoryReadState: ExplicitBareRepositoryReadState
+const compareReadStateKey = Symbol('compareReadState')
+
+export type GitCompareOptions = GitRuntimeOptions & {
+  [compareReadStateKey]: ExplicitBareRepositoryReadState
 }
 
-export function createGitExplicitBareRepositoryReadOptions(
-  options: GitRuntimeOptions
-): GitExplicitBareRepositoryReadOptions {
-  return { ...options, explicitBareRepositoryReadState: createExplicitBareRepositoryReadState() }
+export function createGitCompareOptions(options: GitRuntimeOptions): GitCompareOptions {
+  return { ...options, [compareReadStateKey]: createExplicitBareRepositoryReadState() }
 }
 
 export function gitOptionsForWorktree(
   cwd: string,
   options: GitRuntimeOptions = {}
-): { cwd: string; wslDistro?: string; signal?: AbortSignal } {
+): {
+  cwd: string
+  wslDistro?: string
+  signal?: AbortSignal
+  allowExplicitBareRepositoryRetry?: true
+  explicitBareRepositoryReadState?: ExplicitBareRepositoryReadState
+} {
+  const readState =
+    compareReadStateKey in options ? (options as GitCompareOptions)[compareReadStateKey] : undefined
   return {
     cwd,
     ...(options.wslDistro ? { wslDistro: options.wslDistro } : {}),
-    ...(options.signal ? { signal: options.signal } : {})
-  }
-}
-
-export function gitExplicitBareRepositoryReadOptionsForWorktree(
-  cwd: string,
-  options: GitExplicitBareRepositoryReadOptions
-): ReturnType<typeof gitOptionsForWorktree> & {
-  allowExplicitBareRepositoryRetry: true
-  explicitBareRepositoryReadState: ExplicitBareRepositoryReadState
-} {
-  return {
-    ...gitOptionsForWorktree(cwd, options),
-    allowExplicitBareRepositoryRetry: true,
-    explicitBareRepositoryReadState: options.explicitBareRepositoryReadState
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(readState
+      ? {
+          allowExplicitBareRepositoryRetry: true as const,
+          explicitBareRepositoryReadState: readState
+        }
+      : {})
   }
 }
 
