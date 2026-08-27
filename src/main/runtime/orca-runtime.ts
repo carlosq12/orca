@@ -1870,6 +1870,12 @@ type RuntimeHeadlessTerminal = {
   ownership: PtyShellOwnershipMirror
 }
 
+/** The pane a split created: the handle that addresses it and the leaf a client claims focus for. */
+type CreatedSplitLeaf = {
+  handle: string
+  leafId: string
+}
+
 export type RuntimePtyDataAdmission = Readonly<{
   sequence: number
   completion: Promise<void>
@@ -30825,8 +30831,13 @@ export class OrcaRuntimeService {
       telemetrySource: opts.telemetrySource
     })
 
-    const newHandle = await this.waitForNewLeafInTab(leaf.tabId, leafKeysBefore)
-    return { handle: newHandle, tabId: leaf.tabId, paneRuntimeId: leaf.paneRuntimeId }
+    const created = await this.waitForNewLeafInTab(leaf.tabId, leafKeysBefore)
+    return {
+      handle: created.handle,
+      tabId: leaf.tabId,
+      paneRuntimeId: leaf.paneRuntimeId,
+      leafId: created.leafId
+    }
   }
 
   private async splitPtyBackedTerminal(
@@ -31016,7 +31027,12 @@ export class OrcaRuntimeService {
       void revealSplit().catch(() => undefined)
     }
 
-    return { handle: this.issuePtyHandle(createdPty ?? pty), tabId: parentTabId, paneRuntimeId: -1 }
+    return {
+      handle: this.issuePtyHandle(createdPty ?? pty),
+      tabId: parentTabId,
+      paneRuntimeId: -1,
+      leafId
+    }
   }
 
   private resolveTerminalSplitSourceAuthority(
@@ -31147,15 +31163,18 @@ export class OrcaRuntimeService {
     this.claudeAgentTeams.removeTeamForLeaderHandle(handle)
   }
 
+  // Why the bound: this resolves the first leaf the tab gained, not provably this split's, so two
+  // splits racing in one tab can swap handles — and now the leaf each client claims focus for.
+  // Narrowing it needs the renderer to echo which split request minted which leaf.
   private waitForNewLeafInTab(
     tabId: string,
     existingLeafKeys: Set<string>,
     timeoutMs = 10_000
-  ): Promise<string> {
-    const tryResolve = (): string | null => {
+  ): Promise<CreatedSplitLeaf> {
+    const tryResolve = (): CreatedSplitLeaf | null => {
       for (const [key, leaf] of this.leaves) {
         if (leaf.tabId === tabId && !existingLeafKeys.has(key) && leaf.ptyId !== null) {
-          return this.issueHandle(leaf)
+          return { handle: this.issueHandle(leaf), leafId: leaf.leafId }
         }
       }
       return null
@@ -31166,7 +31185,7 @@ export class OrcaRuntimeService {
       return Promise.resolve(existing)
     }
 
-    return new Promise<string>((resolve, reject) => {
+    return new Promise<CreatedSplitLeaf>((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this.graphSyncCallbacks.indexOf(check)
         if (idx !== -1) {
@@ -31176,14 +31195,14 @@ export class OrcaRuntimeService {
       }, timeoutMs)
 
       const check = (): void => {
-        const handle = tryResolve()
-        if (handle) {
+        const created = tryResolve()
+        if (created) {
           clearTimeout(timer)
           const idx = this.graphSyncCallbacks.indexOf(check)
           if (idx !== -1) {
             this.graphSyncCallbacks.splice(idx, 1)
           }
-          resolve(handle)
+          resolve(created)
         }
       }
       this.graphSyncCallbacks.push(check)

@@ -1523,6 +1523,8 @@ async function callWebRuntimeSessionTabMethod(
   }
 }
 
+/** Delegates a remote pane's split to its host and claims focus for the pane that comes back.
+ *  Returns false for a local pane, which the caller then splits itself. */
 export function splitWebRuntimeTerminal(
   ptyId: string | null | undefined,
   direction: 'horizontal' | 'vertical',
@@ -1544,29 +1546,87 @@ export function splitWebRuntimeTerminal(
     direction,
     pendingMirrorSuppressionId
   )
-  void window.api.runtimeEnvironments
-    .call({
-      selector: environmentId,
-      method: 'terminal.split',
-      params: {
-        terminal: remote.handle,
-        direction,
-        telemetrySource
-      },
-      timeoutMs: 15_000
-    })
-    .then((response) => {
-      unwrapRuntimeRpcResult(response as RuntimeRpcResponse<{ split: RuntimeTerminalSplit }>)
+  const intentOwner = captureWebSessionIntentOwner(environmentId)
+  // Why: the split and the focus claim below must agree on one host. Unfenced, a same-id
+  // re-pair mid-dispatch would split the replacement host and then silently drop the claim.
+  const callEnvironment = captureRuntimeEnvironmentCall(environmentId, intentOwner.pairingRevision)
+  void callEnvironment({
+    method: 'terminal.split',
+    params: {
+      terminal: remote.handle,
+      direction,
+      telemetrySource
+    },
+    timeoutMs: 15_000
+  })
+    .then(async (response) => {
+      const result = unwrapRuntimeRpcResult(
+        response as RuntimeRpcResponse<{ split: RuntimeTerminalSplit }>
+      )
+      await focusSplitWebRuntimeTerminalPane(intentOwner, result?.split)
     })
     .catch((error) => {
       releasePendingMirrorSuppression()
       const message = error instanceof Error ? error.message : String(error)
       // Why: a split that fails only in the console leaves the user with a pane that silently
       // never appears.
-      toast.error(message)
+      toast.error(webRuntimeSplitFailureNotice(error, message))
       console.warn('[web-runtime-session] failed to split terminal:', message)
     })
   return true
+}
+
+/** Why: the pairing fence rejects with transport text written for logs, so the toast says what
+ *  actually happened instead of naming our internals. */
+function webRuntimeSplitFailureNotice(error: unknown, rawMessage: string): string {
+  return hasRuntimeRpcErrorCode(error, 'runtime_environment_changed')
+    ? translate(
+        'auto.runtime.webRuntimeSession.splitPairingChanged',
+        'The remote host reconnected before the split ran. Split the pane again.'
+      )
+    : rawMessage
+}
+
+/** Claims the split's new leaf so the mirror activates it instead of the pane that was split.
+ *  Why: the mirrored layout prefers the leaf this client already had active, so without a claim a
+ *  host-delegated split lands unfocused — the same claim a created tab records. A host too old to
+ *  name the leaf leaves focus where it is rather than claiming the wrong pane. */
+async function focusSplitWebRuntimeTerminalPane(
+  intentOwner: WebSessionIntentOwner,
+  split: RuntimeTerminalSplit | undefined
+): Promise<void> {
+  const hostTabId = split?.tabId?.trim()
+  const leafId = split?.leafId?.trim()
+  if (!hostTabId || !leafId || !matchesWebSessionIntentOwner(intentOwner)) {
+    return
+  }
+  const worktreeId = resolveWebRuntimeSessionWorktreeIdForHostTerminalTab(hostTabId)
+  if (!worktreeId) {
+    return
+  }
+  // Why this channel despite two effects a local split has no counterpart for — it also makes the
+  // split's tab the visible one and moves an existing zoom onto the new pane: both keep the pane
+  // the user just asked for on screen, and focusing a pane behind a zoomed sibling is worse.
+  recordWebSessionFocusIntent(intentOwner, worktreeId, hostTabId, leafId)
+  await refreshWebRuntimeSessionTabsSnapshot(intentOwner.environmentId, worktreeId, {
+    expectedEnvironmentPairingRevision: intentOwner.pairingRevision,
+    // Why: the host can publish the split before the RPC answers; replay it once the intent exists.
+    acceptCurrentSnapshot: true
+  })
+}
+
+/** Finds the worktree owning a host terminal tab, which the split result identifies but does not name. */
+function resolveWebRuntimeSessionWorktreeIdForHostTerminalTab(hostTabId: string): string | null {
+  const localTabId = toWebTerminalSurfaceTabId(hostTabId)
+  for (const tabs of Object.values(useAppStore.getState()?.tabsByWorktree ?? {})) {
+    // Why the raw host id too: a client-minted agent-session tab keeps its own id until the mirror
+    // replaces it, and the host adopts that id for its own tab (orca-runtime placement.tabId).
+    const owner = tabs.find((tab) => tab.id === localTabId || tab.id === hostTabId)
+    if (owner) {
+      return owner.worktreeId
+    }
+  }
+  return null
 }
 
 export function consumePendingWebRuntimeSplitMirrorTelemetry(

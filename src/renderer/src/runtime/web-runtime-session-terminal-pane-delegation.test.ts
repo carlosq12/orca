@@ -6,8 +6,15 @@ import {
   splitWebRuntimeTerminal
 } from './web-runtime-session'
 import { resetWebSessionCloseIntentForTests } from './web-session-close-intent'
+import {
+  peekWebSessionFocusIntent,
+  resetWebSessionFocusIntentForTests
+} from './web-session-focus-intent'
+import { toWebTerminalSurfaceTabId } from '../../../shared/terminal-surface-id'
+import { replaceRuntimeEnvironmentRevisions } from './runtime-environment-revision'
 
 const mocks = vi.hoisted(() => ({
+  toastError: vi.fn(),
   getState: vi.fn(),
   setState: vi.fn(),
   subscribe: vi.fn(),
@@ -28,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   getRuntimeEnvironmentIdForWorktree: vi.fn(),
   hasMaterializedWebRuntimeBrowserPage: vi.fn()
 }))
+
+vi.mock('sonner', () => ({ toast: { error: mocks.toastError } }))
 
 vi.mock('../store', () => ({
   useAppStore: {
@@ -67,7 +76,23 @@ vi.mock('./web-runtime-browser-materialization', () => ({
   hasMaterializedWebRuntimeBrowserPage: mocks.hasMaterializedWebRuntimeBrowserPage
 }))
 
-afterEach(() => resetWebSessionCloseIntentForTests())
+afterEach(() => {
+  resetWebSessionCloseIntentForTests()
+  resetWebSessionFocusIntentForTests()
+  replaceRuntimeEnvironmentRevisions([])
+  mocks.toastError.mockReset()
+})
+
+const SPLIT_WT = 'repo::/worktree'
+
+/** Store shape the split focus claim reads to find the worktree owning the host tab. */
+function stubSplitSourceTab(hostTabId: string): void {
+  mocks.getState.mockReturnValue({
+    tabsByWorktree: {
+      [SPLIT_WT]: [{ id: toWebTerminalSurfaceTabId(hostTabId), worktreeId: SPLIT_WT }]
+    }
+  })
+}
 
 describe('splitWebRuntimeTerminal', () => {
   beforeEach(() => {
@@ -173,6 +198,148 @@ describe('splitWebRuntimeTerminal', () => {
     )
 
     await vi.waitFor(() => expect(runtimeCall).toHaveBeenCalledTimes(1))
+  })
+
+  it('claims the created leaf so the mirrored split arrives focused', async () => {
+    stubSplitSourceTab('tab-1')
+    const runtimeCall = vi.fn().mockResolvedValue({
+      id: 'split',
+      ok: true,
+      result: {
+        split: {
+          handle: 'terminal-2',
+          tabId: 'tab-1',
+          paneRuntimeId: -1,
+          leafId: 'leaf-2'
+        }
+      }
+    })
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+
+    expect(splitWebRuntimeTerminal('remote:web-env-1@@terminal-1', 'vertical', 'keyboard')).toBe(
+      true
+    )
+
+    await vi.waitFor(() =>
+      expect(peekWebSessionFocusIntent({ environmentId: 'web-env-1' }, SPLIT_WT)).toEqual({
+        hostTabId: 'tab-1',
+        leafId: 'leaf-2'
+      })
+    )
+    // The host can publish the split before the RPC answers, so the intent needs a replay behind it.
+    await vi.waitFor(() => expect(mocks.acceptReplayedWebSessionTabsSnapshot).toHaveBeenCalled())
+  })
+
+  it('fences the host split on the revision the focus claim captured', async () => {
+    stubSplitSourceTab('tab-1')
+    replaceRuntimeEnvironmentRevisions([{ id: 'web-env-1', createdAt: 7 }])
+    let answerSplit!: (response: unknown) => void
+    const runtimeCall = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          answerSplit = resolve
+        })
+    )
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+
+    expect(splitWebRuntimeTerminal('remote:web-env-1@@terminal-1', 'vertical', 'keyboard')).toBe(
+      true
+    )
+
+    await vi.waitFor(() => expect(runtimeCall).toHaveBeenCalledTimes(1))
+    expect(runtimeCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'terminal.split',
+        expectedEnvironmentPairingRevision: 7
+      })
+    )
+
+    // Why: a same-id re-pair while the split is in flight belongs to a different host, so the
+    // claim must not land on the replacement's mirror.
+    replaceRuntimeEnvironmentRevisions([{ id: 'web-env-1', createdAt: 9 }])
+    answerSplit({
+      id: 'split',
+      ok: true,
+      result: {
+        split: { handle: 'terminal-2', tabId: 'tab-1', paneRuntimeId: -1, leafId: 'leaf-2' }
+      }
+    })
+
+    await vi.waitFor(() => expect(runtimeCall).toHaveBeenCalledTimes(1))
+    expect(peekWebSessionFocusIntent({ environmentId: 'web-env-1' }, SPLIT_WT)).toBeNull()
+  })
+
+  it('leaves focus alone when the host cannot name the created leaf', async () => {
+    stubSplitSourceTab('tab-1')
+    const runtimeCall = vi.fn().mockResolvedValue({
+      id: 'split',
+      ok: true,
+      result: {
+        split: {
+          handle: 'terminal-2',
+          tabId: 'tab-1',
+          paneRuntimeId: -1
+        }
+      }
+    })
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+
+    expect(splitWebRuntimeTerminal('remote:web-env-1@@terminal-1', 'vertical', 'keyboard')).toBe(
+      true
+    )
+
+    await vi.waitFor(() => expect(runtimeCall).toHaveBeenCalledTimes(1))
+    expect(peekWebSessionFocusIntent({ environmentId: 'web-env-1' }, SPLIT_WT)).toBeNull()
+    expect(mocks.acceptReplayedWebSessionTabsSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('tells the user the host re-paired instead of showing the fence transport text', async () => {
+    stubSplitSourceTab('tab-1')
+    const runtimeCall = vi.fn().mockResolvedValue({
+      id: 'split',
+      ok: false,
+      error: {
+        code: 'runtime_environment_changed',
+        message: 'Runtime environment pairing changed; refresh and try again'
+      }
+    })
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+
+    expect(splitWebRuntimeTerminal('remote:web-env-1@@terminal-1', 'vertical', 'keyboard')).toBe(
+      true
+    )
+
+    await vi.waitFor(() => expect(mocks.toastError).toHaveBeenCalledTimes(1))
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      'The remote host reconnected before the split ran. Split the pane again.'
+    )
+  })
+
+  it('leaves an unclassified split failure speaking for itself', async () => {
+    stubSplitSourceTab('tab-1')
+    const runtimeCall = vi.fn().mockResolvedValue({
+      id: 'split',
+      ok: false,
+      error: { code: 'terminal_split_source_not_found', message: 'terminal_split_source_not_found' }
+    })
+    vi.stubGlobal('window', {
+      api: { runtimeEnvironments: { call: runtimeCall } }
+    })
+
+    expect(splitWebRuntimeTerminal('remote:web-env-1@@terminal-1', 'vertical', 'keyboard')).toBe(
+      true
+    )
+
+    await vi.waitFor(() => expect(mocks.toastError).toHaveBeenCalledTimes(1))
+    expect(mocks.toastError).toHaveBeenCalledWith('terminal_split_source_not_found')
   })
 })
 
