@@ -267,7 +267,7 @@ function getEqualizeWeight(el: HTMLElement, direction: 'vertical' | 'horizontal'
   )
 }
 
-export function equalizePaneSplitSizes(root: HTMLElement | null): boolean {
+function walkEqualizedPaneSplitSizes(root: HTMLElement | null, apply: boolean): boolean {
   if (!root) {
     return false
   }
@@ -287,7 +287,9 @@ export function equalizePaneSplitSizes(root: HTMLElement | null): boolean {
         const weight = getEqualizeWeight(child, direction)
         const nextFlex = `${weight} 1 0%`
         if (child.style.flex !== nextFlex) {
-          child.style.flex = nextFlex
+          if (apply) {
+            child.style.flex = nextFlex
+          }
           changed = true
         }
       }
@@ -300,6 +302,22 @@ export function equalizePaneSplitSizes(root: HTMLElement | null): boolean {
 
   visit(root)
   return changed
+}
+
+export function equalizePaneSplitSizes(root: HTMLElement | null): boolean {
+  return walkEqualizedPaneSplitSizes(root, true)
+}
+
+/** True when every split already renders its panes at equal shares — i.e. no
+ *  divider has been dragged and no ratio was restored. */
+export function arePaneSplitSizesEqualized(root: HTMLElement | null): boolean {
+  return !walkEqualizedPaneSplitSizes(root, false)
+}
+
+/** A ratio only sizes a split when it leaves both panes on screen; anything
+ *  else falls through to an even split, so callers must agree on the test. */
+export function isExplicitSplitRatio(ratio: number | undefined): ratio is number {
+  return ratio !== undefined && ratio > 0 && ratio < 1
 }
 
 /**
@@ -344,7 +362,7 @@ export function wrapInSplit(
 
   // Apply custom ratio if provided
   const ratio = opts?.ratio
-  if (ratio !== undefined && ratio > 0 && ratio < 1) {
+  if (isExplicitSplitRatio(ratio)) {
     existingContainer.style.flex = `${ratio} 1 0%`
     newContainer.style.flex = `${1 - ratio} 1 0%`
   }
