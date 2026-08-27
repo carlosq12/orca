@@ -35,6 +35,7 @@ import type {
 import type { TerminalPaneLayoutNode } from '../../../shared/terminal-tab-types'
 import type { TuiAgent } from '../../../shared/tui-agent'
 import { createBrowserUuid } from '../lib/browser-uuid'
+import { activateTabAndFocusPane } from '../lib/activate-tab-and-focus-pane'
 import { getRuntimeEnvironmentIdForWorktree } from '../lib/worktree-runtime-owner'
 import { useAppStore } from '../store'
 import { hasRuntimeRpcErrorCode, unwrapRuntimeRpcResult } from './runtime-rpc-client'
@@ -1544,19 +1545,23 @@ export function splitWebRuntimeTerminal(
     direction,
     pendingMirrorSuppressionId
   )
-  void window.api.runtimeEnvironments
-    .call({
-      selector: environmentId,
-      method: 'terminal.split',
-      params: {
-        terminal: remote.handle,
-        direction,
-        telemetrySource
-      },
-      timeoutMs: 15_000
-    })
-    .then((response) => {
-      unwrapRuntimeRpcResult(response as RuntimeRpcResponse<{ split: RuntimeTerminalSplit }>)
+  const intentOwner = captureWebSessionIntentOwner(environmentId)
+  const focusTarget = captureWebRuntimeSplitFocusTarget(ptyId)
+  const callEnvironment = captureRuntimeEnvironmentCall(environmentId, intentOwner.pairingRevision)
+  void callEnvironment({
+    method: 'terminal.split',
+    params: {
+      terminal: remote.handle,
+      direction,
+      telemetrySource
+    },
+    timeoutMs: 15_000
+  })
+    .then(async (response) => {
+      const result = unwrapRuntimeRpcResult(
+        response as RuntimeRpcResponse<{ split: RuntimeTerminalSplit }>
+      )
+      await focusSplitWebRuntimeTerminalPane(intentOwner, focusTarget, result?.split)
     })
     .catch((error) => {
       releasePendingMirrorSuppression()
@@ -1567,6 +1572,130 @@ export function splitWebRuntimeTerminal(
       console.warn('[web-runtime-session] failed to split terminal:', message)
     })
   return true
+}
+
+type WebRuntimeSplitFocusTarget = {
+  worktreeId: string
+  sourceTabId: string
+  sourceLeafId: string
+  sourcePtyId: string
+  expectedActiveWorktreeId: string | null
+  expectedExecutionHostId: string | null
+  expectedCurrentLocalTabId: string | null
+  expectedCurrentLocalLeafId: string | null
+}
+
+function captureWebRuntimeSplitFocusTarget(ptyId: string): WebRuntimeSplitFocusTarget | null {
+  const state = useAppStore.getState()
+  if (!state) {
+    return null
+  }
+  let source: Pick<
+    WebRuntimeSplitFocusTarget,
+    'worktreeId' | 'sourceTabId' | 'sourceLeafId' | 'sourcePtyId'
+  > | null = null
+  for (const [worktreeId, tabs] of Object.entries(state.tabsByWorktree ?? {})) {
+    for (const tab of tabs) {
+      const layout = state.terminalLayoutsByTabId?.[tab.id]
+      const sourceLeafId = Object.entries(layout?.ptyIdsByLeafId ?? {}).find(
+        ([, candidatePtyId]) => candidatePtyId === ptyId
+      )?.[0]
+      if (sourceLeafId) {
+        source = { worktreeId, sourceTabId: tab.id, sourceLeafId, sourcePtyId: ptyId }
+        break
+      }
+    }
+    if (source) {
+      break
+    }
+  }
+  if (!source) {
+    return null
+  }
+  const expectedActiveWorktreeId = state.activeWorktreeId ?? null
+  const expectedCurrentLocalTabId = expectedActiveWorktreeId
+    ? resolveWebSessionVisibleTabId(state, expectedActiveWorktreeId)
+    : null
+  return {
+    ...source,
+    expectedActiveWorktreeId,
+    expectedExecutionHostId: state.activeWorkspaceExecutionHostId ?? null,
+    expectedCurrentLocalTabId,
+    expectedCurrentLocalLeafId: expectedCurrentLocalTabId
+      ? (state.terminalLayoutsByTabId?.[expectedCurrentLocalTabId]?.activeLeafId ?? null)
+      : null
+  }
+}
+
+function matchesWebRuntimeSplitFocusTarget(
+  target: WebRuntimeSplitFocusTarget,
+  hostTabId: string,
+  newLeafId?: string
+): boolean {
+  const state = useAppStore.getState()
+  if (
+    !state ||
+    toHostSessionTabId(target.sourceTabId) !== hostTabId ||
+    state.terminalLayoutsByTabId?.[target.sourceTabId]?.ptyIdsByLeafId?.[target.sourceLeafId] !==
+      target.sourcePtyId ||
+    (state.activeWorktreeId ?? null) !== target.expectedActiveWorktreeId ||
+    (state.activeWorkspaceExecutionHostId ?? null) !== target.expectedExecutionHostId
+  ) {
+    return false
+  }
+  const currentTabId = target.expectedActiveWorktreeId
+    ? resolveWebSessionVisibleTabId(state, target.expectedActiveWorktreeId)
+    : null
+  if (currentTabId === target.expectedCurrentLocalTabId) {
+    const currentLeafId = currentTabId
+      ? (state.terminalLayoutsByTabId?.[currentTabId]?.activeLeafId ?? null)
+      : null
+    return currentLeafId === target.expectedCurrentLocalLeafId
+  }
+  return Boolean(
+    currentTabId &&
+    newLeafId &&
+    toHostSessionTabId(currentTabId) === hostTabId &&
+    state.terminalLayoutsByTabId?.[currentTabId]?.activeLeafId === newLeafId
+  )
+}
+
+async function focusSplitWebRuntimeTerminalPane(
+  intentOwner: WebSessionIntentOwner,
+  focusTarget: WebRuntimeSplitFocusTarget | null,
+  split: RuntimeTerminalSplit | undefined
+): Promise<void> {
+  const hostTabId = split?.tabId?.trim()
+  const leafId = split?.leafId?.trim()
+  if (
+    !hostTabId ||
+    !leafId ||
+    !focusTarget ||
+    !matchesWebSessionIntentOwner(intentOwner) ||
+    !matchesWebRuntimeSplitFocusTarget(focusTarget, hostTabId)
+  ) {
+    return
+  }
+  recordWebSessionFocusIntent(
+    intentOwner,
+    focusTarget.worktreeId,
+    hostTabId,
+    leafId,
+    focusTarget.expectedCurrentLocalTabId
+  )
+  await refreshWebRuntimeSessionTabsSnapshot(intentOwner.environmentId, focusTarget.worktreeId, {
+    expectedEnvironmentPairingRevision: intentOwner.pairingRevision,
+    // Why: publication can precede the RPC receipt, so replay after recording the intent.
+    acceptCurrentSnapshot: true
+  })
+  if (
+    !matchesWebSessionIntentOwner(intentOwner) ||
+    !matchesWebRuntimeSplitFocusTarget(focusTarget, hostTabId, leafId)
+  ) {
+    clearWebSessionFocusIntentIfMatches(intentOwner, focusTarget.worktreeId, hostTabId)
+    return
+  }
+  activateTabAndFocusPane(toWebTerminalSurfaceTabId(hostTabId), leafId)
 }
 
 export function consumePendingWebRuntimeSplitMirrorTelemetry(
