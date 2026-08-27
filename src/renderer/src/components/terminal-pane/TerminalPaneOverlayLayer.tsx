@@ -2,6 +2,7 @@ import { memo, useCallback, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Tab, TabGroup } from '../../../../shared/tab-types'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
+import type { ExecutionHostId } from '../../../../shared/execution-host'
 import { useAppStore } from '../../store'
 import {
   findActivityTerminalPortal,
@@ -28,12 +29,16 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
   worktreeId,
   worktreePath,
   isWorktreeActive,
+  executionHostId,
+  nativeChatShortcutActive = isWorktreeActive,
+  terminalSelectionActive = isWorktreeActive,
   coldParkTerminalPanes = false,
   isForceParked = false,
   shouldMeasureHiddenWorktree = false,
   roundBottomCorners = false,
   canvasTerminalTabIds = null,
   visibleCanvasTerminalTabIds = null,
+  forceCanvasFallbackPositioning = false,
   activityTerminalPortals = EMPTY_ACTIVITY_PORTALS,
   backgroundMountTabIds = null,
   activationDeferredMountTabIds = null
@@ -41,6 +46,11 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
   worktreeId: string
   worktreePath: string
   isWorktreeActive: boolean
+  executionHostId?: ExecutionHostId
+  /** Only one globally-visible workspace should own the app-level chat shortcut. */
+  nativeChatShortcutActive?: boolean
+  /** A global canvas can show many worktrees, but only the selected one owns keyboard focus. */
+  terminalSelectionActive?: boolean
   coldParkTerminalPanes?: boolean
   /** Retention-budget force-park keeps eviction-exempt tabs mounted. */
   isForceParked?: boolean
@@ -51,6 +61,8 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
   canvasTerminalTabIds?: ReadonlySet<string> | null
   /** Canvas tabs intersecting (or just outside) the scroll viewport. */
   visibleCanvasTerminalTabIds?: ReadonlySet<string> | null
+  /** Global Canvas anchors are outside this worktree's containing block. */
+  forceCanvasFallbackPositioning?: boolean
   activityTerminalPortals?: ActivityTerminalPortalTarget[]
   /** Targeted mounts connect only these terminal tabs. */
   backgroundMountTabIds?: ReadonlySet<string> | null
@@ -70,7 +82,7 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
   const setActiveWorktree = useAppStore((state) => state.setActiveWorktree)
   const reconcileWorktreeTabModel = useAppStore((state) => state.reconcileWorktreeTabModel)
 
-  useNativeChatToggleShortcut(worktreeId, isWorktreeActive)
+  useNativeChatToggleShortcut(worktreeId, nativeChatShortcutActive)
 
   const leaveWorktreeIfEmpty = useCallback(() => {
     const state = useAppStore.getState()
@@ -90,9 +102,12 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
 
   const activateCanvasTerminal = useCallback(
     (terminalTabId: string, unifiedTabId: string, groupId: string) => {
+      if (useAppStore.getState().activeWorktreeId !== worktreeId) {
+        setActiveWorktree(worktreeId, executionHostId)
+      }
       activateCanvasTerminalTab({ worktreeId, groupId, unifiedTabId, terminalTabId })
     },
-    [worktreeId]
+    [executionHostId, setActiveWorktree, worktreeId]
   )
 
   const groupActiveTabById = useMemo(() => {
@@ -179,6 +194,7 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
           )
           const isActive = Boolean(
             isVisible &&
+            terminalSelectionActive &&
             (canvasTerminalTabIds
               ? terminalTab.id === activeTerminalTabId
               : assignment?.groupId === activeGroupId)
@@ -201,6 +217,7 @@ const TerminalPaneOverlayLayer = memo(function TerminalPaneOverlayLayer({
               groupId={assignment?.groupId}
               unifiedTabId={assignment?.unifiedTabId}
               canvasTerminalTabId={isCanvasTerminal ? terminalTab.id : undefined}
+              forceMeasuredCanvasPositioning={forceCanvasFallbackPositioning && isCanvasTerminal}
               isWorktreeActive={isWorktreeActive}
               isVisible={isVisible}
               isActive={isActive}

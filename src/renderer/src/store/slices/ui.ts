@@ -620,6 +620,7 @@ export type UISlice = {
   activeView: TopLevelView
   previousViewBeforeTasks:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'activity'
     | 'automations'
@@ -629,6 +630,7 @@ export type UISlice = {
     | 'mobile'
   previousViewBeforeSettings:
     | 'terminal'
+    | 'control-room'
     | 'tasks'
     | 'activity'
     | 'automations'
@@ -638,6 +640,7 @@ export type UISlice = {
     | 'mobile'
   previousViewBeforeActivity:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'tasks'
     | 'automations'
@@ -647,6 +650,7 @@ export type UISlice = {
     | 'mobile'
   previousViewBeforeAutomations:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'tasks'
     | 'activity'
@@ -656,6 +660,7 @@ export type UISlice = {
     | 'mobile'
   previousViewBeforeSpace:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'tasks'
     | 'activity'
@@ -665,6 +670,7 @@ export type UISlice = {
     | 'mobile'
   previousViewBeforeSkills:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'tasks'
     | 'activity'
@@ -674,6 +680,7 @@ export type UISlice = {
     | 'mobile'
   previousViewBeforeMobile:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'tasks'
     | 'activity'
@@ -683,6 +690,7 @@ export type UISlice = {
     | 'artifacts'
   previousViewBeforeArtifacts:
     | 'terminal'
+    | 'control-room'
     | 'settings'
     | 'tasks'
     | 'activity'
@@ -691,6 +699,7 @@ export type UISlice = {
     | 'skills'
     | 'mobile'
   setActiveView: (view: UISlice['activeView']) => void
+  openControlRoomPage: () => void
   taskPageData: {
     preselectedRepoId?: string
     prefilledName?: string
@@ -1282,6 +1291,10 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
   previousViewBeforeMobile: 'terminal',
   previousViewBeforeArtifacts: 'terminal',
   setActiveView: (view) => set({ activeView: view }),
+  openControlRoomPage: () => {
+    get().recordViewVisit('control-room')
+    set({ activeView: 'control-room' })
+  },
   taskPageData: {},
   taskResumeState: undefined,
   taskListPosition: null,

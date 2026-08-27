@@ -13,6 +13,7 @@ import { PSEUDO_LOCALIZATION_LOCALE } from '../../i18n/pseudo-localization'
 
 const mocks = vi.hoisted(() => ({
   state: {} as Record<string, unknown>,
+  openControlRoomPage: vi.fn(),
   openTaskPage: vi.fn(),
   openAutomationsPage: vi.fn(),
   openActivityPage: vi.fn(),
@@ -130,6 +131,7 @@ function setSidebarState({
     settings,
     repos,
     activeView: 'worktrees',
+    openControlRoomPage: mocks.openControlRoomPage,
     openTaskPage: mocks.openTaskPage,
     openAutomationsPage: mocks.openAutomationsPage,
     openActivityPage: mocks.openActivityPage,
@@ -222,6 +224,12 @@ describe('SidebarNav', () => {
 
   it('hides the Agents entry while settings are loading', () => {
     expect(shouldShowAgentsButton(null)).toBe(false)
+  })
+
+  it('opens the cross-project Control Room from its persistent sidebar entry', async () => {
+    const container = await renderSidebarNav()
+    await clickButton(getButtonByText(container, 'Control Room'))
+    expect(mocks.openControlRoomPage).toHaveBeenCalledTimes(1)
   })
 
   it('hides the Agents entry while the experimental Agents view is off', () => {

@@ -43,6 +43,8 @@ type TerminalOverlaySlotProps = {
   groupId: string | undefined
   unifiedTabId?: string
   canvasTerminalTabId?: string
+  /** Global Canvas cards live outside the owning worktree's containing block, so CSS anchors cannot resolve them. */
+  forceMeasuredCanvasPositioning?: boolean
   isWorktreeActive: boolean
   isVisible: boolean
   isActive: boolean
@@ -63,6 +65,7 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
   groupId,
   unifiedTabId,
   canvasTerminalTabId,
+  forceMeasuredCanvasPositioning = false,
   isWorktreeActive,
   isVisible,
   isActive,
@@ -79,6 +82,7 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
       ? tabGroupBodyAnchorName(groupId)
       : undefined
   const overlayRef = useRef<HTMLDivElement | null>(null)
+  const useCssAnchorPositioning = shouldUseCssAnchorPositioning() && !forceMeasuredCanvasPositioning
   const [measuredFallbackRect, setMeasuredFallbackRect] = useState<MeasuredFallbackRect | null>(
     null
   )
@@ -92,7 +96,7 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
   }, [isVisible, shouldMeasureHiddenStartup])
   useLayoutEffect(() => {
     const anchorTargetId = canvasTerminalTabId ?? groupId
-    if (!anchorName || shouldUseCssAnchorPositioning() || !anchorTargetId) {
+    if (!anchorName || useCssAnchorPositioning || !anchorTargetId) {
       return
     }
 
@@ -171,7 +175,7 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
       window.removeEventListener('resize', updateRect)
       canvasViewport?.removeEventListener('scroll', updateRect)
     }
-  }, [anchorName, canvasTerminalTabId, groupId, isVisible])
+  }, [anchorName, canvasTerminalTabId, groupId, isVisible, useCssAnchorPositioning])
 
   useLayoutEffect(() => {
     if (!isVisible || !anchorName) {
@@ -210,7 +214,7 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
 
   const style: React.CSSProperties = useMemo(
     () =>
-      anchorName && shouldUseCssAnchorPositioning()
+      anchorName && useCssAnchorPositioning
         ? {
             position: 'absolute',
             positionAnchor: anchorName,
@@ -245,7 +249,13 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
               display: 'none',
               pointerEvents: 'none'
             },
-    [anchorName, isVisible, measuredFallbackRect, shouldMeasureHiddenStartup]
+    [
+      anchorName,
+      isVisible,
+      measuredFallbackRect,
+      shouldMeasureHiddenStartup,
+      useCssAnchorPositioning
+    ]
   )
   const focusGroup = useCallback(() => {
     if (

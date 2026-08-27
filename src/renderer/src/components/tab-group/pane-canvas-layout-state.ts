@@ -9,7 +9,6 @@ export type PaneCanvasBounds = {
 
 export type PaneCanvasPreferences = {
   snap: boolean
-  preventOverlap: boolean
 }
 
 export type PaneCanvasWorkspaceState = {
@@ -19,18 +18,22 @@ export type PaneCanvasWorkspaceState = {
   preferences: PaneCanvasPreferences
 }
 
+export type PaneCanvasReconcileOptions = {
+  preserveMissingBounds?: boolean
+  maxPreservedBounds?: number
+}
+
 export const PANE_CANVAS_GRID_SIZE = 8
 export const PANE_CANVAS_GAP = 8
 export const PANE_CANVAS_MIN_WIDTH = 320
 export const PANE_CANVAS_MIN_HEIGHT = 220
 export const PANE_CANVAS_DEFAULT_WIDTH = 560
 export const PANE_CANVAS_DEFAULT_HEIGHT = 360
-const PANE_CANVAS_STORAGE_PREFIX = 'orca:pane-canvas:v2:'
 const LOCAL_EDGE_SNAP_THRESHOLD = 10
+const DEFAULT_MAX_PRESERVED_BOUNDS = 500
 
 const DEFAULT_PREFERENCES: PaneCanvasPreferences = {
-  snap: true,
-  preventOverlap: true
+  snap: true
 }
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -80,6 +83,25 @@ export function arrangePaneCanvasBounds(
   return arranged
 }
 
+/** Repair already-overlapping panes without otherwise rearranging the Canvas. */
+export function resolvePaneCanvasOverlaps(
+  terminalTabIds: readonly string[],
+  currentBounds: Readonly<Record<string, PaneCanvasBounds>>
+): Record<string, PaneCanvasBounds> {
+  const resolved: Record<string, PaneCanvasBounds> = {}
+  const placed: PaneCanvasBounds[] = []
+  for (const terminalTabId of terminalTabIds) {
+    const bounds = currentBounds[terminalTabId]
+    if (!bounds) {
+      continue
+    }
+    const next = resolvePaneCanvasDrop(bounds, placed)
+    resolved[terminalTabId] = next
+    placed.push(next)
+  }
+  return resolved
+}
+
 export function createPaneCanvasWorkspaceState(
   terminalTabIds: readonly string[],
   viewportWidth?: number
@@ -95,7 +117,8 @@ export function createPaneCanvasWorkspaceState(
 export function reconcilePaneCanvasWorkspaceState(
   state: PaneCanvasWorkspaceState,
   terminalTabIds: readonly string[],
-  viewportWidth?: number
+  viewportWidth?: number,
+  options: PaneCanvasReconcileOptions = {}
 ): PaneCanvasWorkspaceState {
   const arranged = arrangePaneCanvasBounds(terminalTabIds, viewportWidth)
   const boundsByTerminalTabId: Record<string, PaneCanvasBounds> = {}
@@ -110,64 +133,46 @@ export function reconcilePaneCanvasWorkspaceState(
       continue
     }
     const arrangedBounds = arranged[terminalTabId]
-    boundsByTerminalTabId[terminalTabId] = state.preferences.preventOverlap
-      ? resolvePaneCanvasDrop(arrangedBounds, Object.values(boundsByTerminalTabId))
-      : arrangedBounds
+    boundsByTerminalTabId[terminalTabId] = resolvePaneCanvasDrop(
+      arrangedBounds,
+      Object.values(boundsByTerminalTabId)
+    )
   }
-  return { ...state, boundsByTerminalTabId }
-}
-
-export function paneCanvasStorageKey(ownerKey: string): string {
-  return `${PANE_CANVAS_STORAGE_PREFIX}${encodeURIComponent(ownerKey)}`
-}
-
-export function readPaneCanvasWorkspaceState(
-  storage: Pick<Storage, 'getItem'>,
-  ownerKey: string,
-  terminalTabIds: readonly string[]
-): PaneCanvasWorkspaceState {
-  const fallback = createPaneCanvasWorkspaceState(terminalTabIds)
-  try {
-    const raw = storage.getItem(paneCanvasStorageKey(ownerKey))
-    if (!raw) {
-      return fallback
+  const activeBounds = resolvePaneCanvasOverlaps(terminalTabIds, boundsByTerminalTabId)
+  if (!options.preserveMissingBounds) {
+    return {
+      ...state,
+      boundsByTerminalTabId: activeBounds
     }
-    const parsed = JSON.parse(raw) as Partial<PaneCanvasWorkspaceState>
-    const parsedPreferences: Partial<PaneCanvasPreferences> =
-      parsed.preferences && typeof parsed.preferences === 'object' ? parsed.preferences : {}
-    const state: PaneCanvasWorkspaceState = {
-      version: 2,
-      mode: parsed.mode === 'canvas' ? 'canvas' : 'split',
-      boundsByTerminalTabId:
-        parsed.boundsByTerminalTabId && typeof parsed.boundsByTerminalTabId === 'object'
-          ? parsed.boundsByTerminalTabId
-          : {},
-      preferences: {
-        snap:
-          typeof parsedPreferences.snap === 'boolean'
-            ? parsedPreferences.snap
-            : DEFAULT_PREFERENCES.snap,
-        preventOverlap:
-          typeof parsedPreferences.preventOverlap === 'boolean'
-            ? parsedPreferences.preventOverlap
-            : DEFAULT_PREFERENCES.preventOverlap
-      }
-    }
-    return reconcilePaneCanvasWorkspaceState(state, terminalTabIds)
-  } catch {
-    return fallback
   }
-}
 
-export function writePaneCanvasWorkspaceState(
-  storage: Pick<Storage, 'setItem'>,
-  ownerKey: string,
-  state: PaneCanvasWorkspaceState
-): void {
-  try {
-    storage.setItem(paneCanvasStorageKey(ownerKey), JSON.stringify(state))
-  } catch {
-    // Why: blocked local storage should leave Canvas usable for the current session.
+  const activeIds = new Set(terminalTabIds)
+  const maximum = Math.max(
+    terminalTabIds.length,
+    options.maxPreservedBounds ?? DEFAULT_MAX_PRESERVED_BOUNDS
+  )
+  const dormantLimit = maximum - terminalTabIds.length
+  const dormantCandidates = Object.entries(state.boundsByTerminalTabId).filter(
+    ([terminalTabId]) => !activeIds.has(terminalTabId)
+  )
+  const dormantEntries = (dormantLimit > 0 ? dormantCandidates.slice(-dormantLimit) : []).map(
+    ([terminalTabId, bounds]) => [
+      terminalTabId,
+      normalizeBounds(bounds, {
+        x: PANE_CANVAS_GAP,
+        y: PANE_CANVAS_GAP,
+        width: PANE_CANVAS_DEFAULT_WIDTH,
+        height: PANE_CANVAS_DEFAULT_HEIGHT
+      })
+    ]
+  )
+
+  return {
+    ...state,
+    // Why: global canvases render only live sessions, but a stopped session may
+    // return with the same tab id. Keep a bounded dormant tail so that restart
+    // restores its previous location without allowing localStorage to grow forever.
+    boundsByTerminalTabId: { ...Object.fromEntries(dormantEntries), ...activeBounds }
   }
 }
 

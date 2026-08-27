@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { GripVertical, Plus, SquareTerminal, X } from 'lucide-react'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import type { AgentDotState } from '@/components/AgentStateDot'
 import { translate } from '@/i18n/i18n'
-import { TabBarQuickCommandsButton } from '../tab-bar/TabBarQuickCommandsButton'
+import type { ExecutionHostId } from '../../../../shared/execution-host'
+import { CanvasTerminalCardHeader } from './CanvasTerminalCardHeader'
 import { terminalCanvasBodyAnchorName } from './tab-group-body-anchor'
 import {
   PANE_CANVAS_MIN_HEIGHT,
@@ -19,6 +19,16 @@ export type CanvasTerminalItem = {
   groupId: string
   label: string
   color: string | null
+  /** Global canvases retain each terminal's workspace ownership. */
+  worktreeId?: string
+  executionHostId?: ExecutionHostId
+  /** Stable cross-workspace identity used for pinning and saved arrangements. */
+  sessionKey?: string
+  ownerLabel?: string
+  agentState?: AgentDotState
+  agentCount?: number
+  subagentCount?: number
+  pinned?: boolean
 }
 
 type CanvasGesture = 'move' | 'resize-x' | 'resize-y' | 'resize-both'
@@ -39,6 +49,7 @@ export default function CanvasTerminalCard({
   canvasState,
   onActivate,
   onCreateTerminal,
+  onTogglePinned,
   onClose,
   onCommitBounds
 }: {
@@ -49,8 +60,9 @@ export default function CanvasTerminalCard({
   isFocused: boolean
   canvasState: PaneCanvasWorkspaceState
   onActivate: (item: CanvasTerminalItem) => void
-  onCreateTerminal: (groupId: string) => void
-  onClose: (terminalTabId: string) => void
+  onCreateTerminal?: (groupId: string) => void
+  onTogglePinned?: (item: CanvasTerminalItem) => void
+  onClose?: (terminalTabId: string) => void
   onCommitBounds: (bounds: PaneCanvasBounds) => void
 }): React.JSX.Element {
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -143,10 +155,7 @@ export default function CanvasTerminalCard({
         if (cleaned || finishEvent.pointerId !== pointerId) {
           return
         }
-        let committed = liveBoundsRef.current
-        if (canvasState.preferences.preventOverlap) {
-          committed = resolvePaneCanvasDrop(committed, otherBounds)
-        }
+        const committed = resolvePaneCanvasDrop(liveBoundsRef.current, otherBounds)
         liveBoundsRef.current = committed
         applyCardBounds(card, committed)
         cleanup()
@@ -224,9 +233,7 @@ export default function CanvasTerminalCard({
       if (canvasState.preferences.snap) {
         next = snapPaneCanvasBounds(next, otherBounds, 'resize')
       }
-      if (canvasState.preferences.preventOverlap) {
-        next = resolvePaneCanvasDrop(next, otherBounds)
-      }
+      next = resolvePaneCanvasDrop(next, otherBounds)
       liveBoundsRef.current = next
       const card = cardRef.current
       if (card) {
@@ -241,78 +248,21 @@ export default function CanvasTerminalCard({
     <div
       ref={cardRef}
       className={`absolute left-0 top-0 flex flex-col overflow-hidden rounded-md border bg-card shadow-xs${
-        isFocused ? ' border-ring ring-1 ring-ring' : ' border-border'
+        isFocused ? ' border-ring ring-1 ring-ring/80' : ' border-border/90 ring-1 ring-border/50'
       }`}
       style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
       data-pane-canvas-terminal-id={item.terminalTabId}
       data-pane-canvas-group-id={item.groupId}
     >
-      <div
-        className="flex h-8 shrink-0 cursor-grab touch-none items-center border-b border-border bg-card active:cursor-grabbing"
-        data-pane-canvas-card-header="true"
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        onPointerDown={moveFromHeader}
-      >
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={translate(
-                'auto.components.tab.group.TabGroupCanvasLayout.movePane',
-                'Move terminal'
-              )}
-              className="flex h-full w-7 shrink-0 cursor-grab touch-none items-center justify-center text-muted-foreground hover:bg-accent/50 hover:text-foreground active:cursor-grabbing"
-              onPointerDown={(event) => beginGesture(event, 'move')}
-            >
-              <GripVertical className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            {translate('auto.components.tab.group.TabGroupCanvasLayout.movePane', 'Move terminal')}
-          </TooltipContent>
-        </Tooltip>
-        <SquareTerminal className="mr-1 size-3.5 shrink-0 text-muted-foreground" />
-        {item.color ? (
-          <span
-            className="mr-1 size-2 shrink-0 rounded-full"
-            style={{ backgroundColor: item.color }}
-          />
-        ) : null}
-        <span className="min-w-0 flex-1 truncate text-xs text-foreground">{item.label}</span>
-        <TabBarQuickCommandsButton worktreeId={worktreeId} groupId={item.groupId} />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={translate(
-                'auto.components.tab.group.TabGroupCanvasLayout.newTerminal',
-                'New terminal'
-              )}
-              className="flex size-7 shrink-0 items-center justify-center text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-              onClick={() => onCreateTerminal(item.groupId)}
-            >
-              <Plus className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            {translate(
-              'auto.components.tab.group.TabGroupCanvasLayout.newTerminal',
-              'New terminal'
-            )}
-          </TooltipContent>
-        </Tooltip>
-        <button
-          type="button"
-          aria-label={translate(
-            'auto.components.tab.group.TabGroupCanvasLayout.closeTerminal',
-            'Close terminal'
-          )}
-          className="flex size-7 shrink-0 items-center justify-center text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-          onClick={() => onClose(item.terminalTabId)}
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
+      <CanvasTerminalCardHeader
+        item={item}
+        worktreeId={worktreeId}
+        onHeaderPointerDown={moveFromHeader}
+        onMovePointerDown={(event) => beginGesture(event, 'move')}
+        onCreateTerminal={onCreateTerminal}
+        onTogglePinned={onTogglePinned}
+        onClose={onClose}
+      />
       <div
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-b-md"
         data-terminal-canvas-body-id={item.terminalTabId}

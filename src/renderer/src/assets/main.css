@@ -907,6 +907,13 @@ html.native-shell .app-layout {
   -webkit-app-region: drag;
 }
 
+/* Keep Canvas toolbar actions clickable while the unused header surface retains
+   the same native window-drag behavior as Orca's ordinary tab strips. */
+[data-pane-canvas-toolbar-control='true'],
+[data-pane-canvas-toolbar-controls='true'] {
+  -webkit-app-region: no-drag;
+}
+
 /* Why: Electron drag regions swallow renderer pointer events. While regular
    xterm owns focus, make the next top-chrome click observable so it can release
    terminal zoom ownership; after release these surfaces become draggable again. */

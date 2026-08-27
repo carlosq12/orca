@@ -187,6 +187,9 @@ import { useContextualTour } from './contextual-tours/use-contextual-tour'
 import { openTabBarEntry, type TabCreateEntryArgs } from './tab-bar/tab-create-entry-action'
 import { closeTerminalTab } from './terminal/terminal-tab-actions'
 import { translate } from '@/i18n/i18n'
+import ControlRoomTerminalCanvas, {
+  type ControlRoomTerminalVisibility
+} from './control-room/ControlRoomTerminalCanvas'
 import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner'
 import { getResolvedExecutionHostIdForWorktree } from '@/lib/resolved-worktree-execution-host'
 import { browserWorkspaceHasRemoteOwner } from '@/runtime/remote-browser-tab-ownership'
@@ -220,6 +223,33 @@ function haveSameIdSet(left: ReadonlySet<string>, right: ReadonlySet<string>): b
     }
   }
   return true
+}
+
+function haveSameIdsByWorktree(
+  left: Readonly<Record<string, ReadonlySet<string>>>,
+  right: Readonly<Record<string, ReadonlySet<string>>>
+): boolean {
+  const leftIds = Object.keys(left)
+  const rightIds = Object.keys(right)
+  return (
+    leftIds.length === rightIds.length &&
+    leftIds.every(
+      (worktreeId) => right[worktreeId] && haveSameIdSet(left[worktreeId], right[worktreeId])
+    )
+  )
+}
+
+function haveSameControlRoomVisibility(
+  left: ControlRoomTerminalVisibility,
+  right: ControlRoomTerminalVisibility
+): boolean {
+  return (
+    haveSameIdsByWorktree(left.terminalTabIdsByWorktree, right.terminalTabIdsByWorktree) &&
+    haveSameIdsByWorktree(
+      left.visibleTerminalTabIdsByWorktree,
+      right.visibleTerminalTabIdsByWorktree
+    )
+  )
 }
 
 function findUnifiedTabByVisibleId(
@@ -423,6 +453,19 @@ function Terminal(): React.JSX.Element | null {
   const activityTerminalPortals: ActivityTerminalPortalTarget[] = useActivityTerminalPortals(
     activeView === 'activity'
   )
+  const [controlRoomVisibility, setControlRoomVisibility] = useState<ControlRoomTerminalVisibility>(
+    {
+      terminalTabIdsByWorktree: {},
+      visibleTerminalTabIdsByWorktree: {}
+    }
+  )
+  const handleControlRoomVisibilityChange = useCallback(
+    (next: ControlRoomTerminalVisibility) =>
+      setControlRoomVisibility((current) =>
+        haveSameControlRoomVisibility(current, next) ? current : next
+      ),
+    []
+  )
   const foregroundTerminalTabIds = useMemo(() => {
     const ids = new Set<string>()
     if (activeView === 'terminal' && activeTabType === 'terminal' && activeTabId) {
@@ -431,8 +474,17 @@ function Terminal(): React.JSX.Element | null {
     for (const portal of activityTerminalPortals) {
       ids.add(portal.tabId)
     }
+    if (activeView === 'control-room') {
+      for (const worktreeIds of Object.values(
+        controlRoomVisibility.visibleTerminalTabIdsByWorktree
+      )) {
+        for (const terminalTabId of worktreeIds) {
+          ids.add(terminalTabId)
+        }
+      }
+    }
     return Array.from(ids)
-  }, [activeTabId, activeTabType, activeView, activityTerminalPortals])
+  }, [activeTabId, activeTabType, activeView, activityTerminalPortals, controlRoomVisibility])
 
   useEffect(() => {
     // Why: hibernation must treat terminals portaled into foreground surfaces as visible even when not the active tab.
@@ -1421,6 +1473,11 @@ function Terminal(): React.JSX.Element | null {
       mountedWorktreeIdsRef.current.delete(id)
       backgroundMountTabIdsByWorktreeRef.current.delete(id)
       activationDeferredMountTabIdsByWorktreeRef.current.delete(id)
+    }
+  }
+  if (activeView === 'control-room') {
+    for (const worktreeId of Object.keys(controlRoomVisibility.terminalTabIdsByWorktree)) {
+      mountedWorktreeIdsRef.current.add(worktreeId)
     }
   }
   const anyMountedWorktreeHasLayout = computeAnyMountedWorktreeHasLayout(
@@ -2477,7 +2534,7 @@ function Terminal(): React.JSX.Element | null {
       // Why: already out of flow via the workbench container when hidden, so retention only
       // has to drop `hidden` — it does not need to leave the flex column a second time.
       className={`flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden${
-        renderedActiveWorktreeId
+        renderedActiveWorktreeId || activeView === 'control-room'
           ? ''
           : retainBrowserGuestPaint
             ? ' opacity-0 pointer-events-none'
@@ -2547,16 +2604,21 @@ function Terminal(): React.JSX.Element | null {
 
       {/* Why: no full-width titlebar in workspace view — tab groups + terminal extend to the window top. */}
 
-      {anyMountedWorktreeHasLayout ? (
+      {anyMountedWorktreeHasLayout || activeView === 'control-room' ? (
         <div
           className={`relative flex flex-1 min-w-0 min-h-0 overflow-hidden${
-            effectiveActiveLayout
+            effectiveActiveLayout || activeView === 'control-room'
               ? ''
               : retainBrowserGuestPaint
                 ? ' opacity-0 pointer-events-none'
                 : ' hidden'
           }`}
         >
+          {activeView === 'control-room' ? (
+            <ControlRoomTerminalCanvas
+              onTerminalVisibilityChange={handleControlRoomVisibilityChange}
+            />
+          ) : null}
           {/* Why: absolutely position each mounted surface so hidden trees don't reflow the active one; the relative anchor sizes panes to the workspace body. */}
           {workspaceSurfaces
             .filter((workspace) => mountedWorktreeIdsRef.current.has(workspace.id))
@@ -2566,8 +2628,12 @@ function Terminal(): React.JSX.Element | null {
                 return null
               }
               // Why: strict '=== terminal' (not !== settings) so the terminal/browser surface hides on the tasks page too.
+              const isControlRoomVisible =
+                activeView === 'control-room' &&
+                controlRoomVisibility.terminalTabIdsByWorktree[workspace.id] !== undefined
               const isVisible =
-                activeView === 'terminal' && workspace.id === renderedActiveWorktreeId
+                (activeView === 'terminal' && workspace.id === renderedActiveWorktreeId) ||
+                isControlRoomVisible
               const shouldMeasureHiddenWorktree =
                 !isVisible && measurableBackgroundWorktreeIdsRef.current.has(workspace.id)
               const shouldColdParkTerminalPanes =
@@ -2582,15 +2648,29 @@ function Terminal(): React.JSX.Element | null {
                   layout={layout}
                   focusedGroupId={activeGroupIdByWorktree[workspace.id]}
                   isVisible={isVisible}
+                  isControlRoomVisible={isControlRoomVisible}
+                  controlRoomTerminalTabIds={
+                    controlRoomVisibility.terminalTabIdsByWorktree[workspace.id] ?? null
+                  }
+                  controlRoomVisibleTerminalTabIds={
+                    controlRoomVisibility.visibleTerminalTabIdsByWorktree[workspace.id] ?? null
+                  }
                   shouldMeasureHiddenWorktree={shouldMeasureHiddenWorktree}
                   shouldColdParkTerminalPanes={shouldColdParkTerminalPanes}
-                  isForceParked={forceParkedTerminalWorktreeIds.has(workspace.id)}
+                  isForceParked={
+                    !isControlRoomVisible && forceParkedTerminalWorktreeIds.has(workspace.id)
+                  }
                   activityTerminalPortals={activityTerminalPortals}
                   backgroundMountTabIds={
-                    backgroundMountTabIdsByWorktreeRef.current.get(workspace.id) ?? null
+                    isControlRoomVisible
+                      ? null
+                      : (backgroundMountTabIdsByWorktreeRef.current.get(workspace.id) ?? null)
                   }
                   activationDeferredMountTabIds={
-                    activationDeferredMountTabIdsByWorktreeRef.current.get(workspace.id) ?? null
+                    isControlRoomVisible
+                      ? null
+                      : (activationDeferredMountTabIdsByWorktreeRef.current.get(workspace.id) ??
+                        null)
                   }
                 />
               )
@@ -2859,6 +2939,9 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   layout,
   focusedGroupId,
   isVisible,
+  isControlRoomVisible,
+  controlRoomTerminalTabIds,
+  controlRoomVisibleTerminalTabIds,
   shouldMeasureHiddenWorktree,
   shouldColdParkTerminalPanes,
   isForceParked,
@@ -2871,6 +2954,9 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   layout: TabGroupLayoutNode
   focusedGroupId?: string
   isVisible: boolean
+  isControlRoomVisible: boolean
+  controlRoomTerminalTabIds: ReadonlySet<string> | null
+  controlRoomVisibleTerminalTabIds: ReadonlySet<string> | null
   shouldMeasureHiddenWorktree: boolean
   shouldColdParkTerminalPanes: boolean
   isForceParked: boolean
@@ -2883,6 +2969,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   const executionHostId = useAppStore((state) =>
     getResolvedExecutionHostIdForWorktree(state, worktreeId)
   )
+  const isSelectedWorktree = useAppStore((state) => state.activeWorktreeId === worktreeId)
   const canvasGroupIds = useMemo(() => collectPaneCanvasGroupIds(layout), [layout])
   const canvasGroups = useAppStore((state) => state.groupsByWorktree[worktreeId])
   const canvasUnifiedTabs = useAppStore((state) => state.unifiedTabsByWorktree[worktreeId])
@@ -2995,17 +3082,19 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   return (
     <div
       className={
-        isVisible
-          ? 'absolute inset-0 flex'
-          : shouldKeepPaintable
-            ? 'absolute inset-0 flex opacity-0 pointer-events-none'
-            : 'absolute inset-0 hidden'
+        isControlRoomVisible
+          ? 'absolute inset-0 pointer-events-none'
+          : isVisible
+            ? 'absolute inset-0 flex'
+            : shouldKeepPaintable
+              ? 'absolute inset-0 flex opacity-0 pointer-events-none'
+              : 'absolute inset-0 hidden'
       }
       // Why: paintable-but-hidden webviews must be inert so they stay unreachable by Tab / assistive tech.
       inert={!isVisible}
       aria-hidden={!isVisible}
     >
-      {canvasState.mode === 'canvas' ? (
+      {isControlRoomVisible ? null : canvasState.mode === 'canvas' ? (
         <TabGroupCanvasLayout
           terminalItems={canvasTerminalItems}
           worktreeId={worktreeId}
@@ -3034,14 +3123,28 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
         worktreeId={worktreeId}
         worktreePath={worktreePath}
         isWorktreeActive={isVisible}
+        executionHostId={executionHostId ?? undefined}
+        nativeChatShortcutActive={isVisible && (!isControlRoomVisible || isSelectedWorktree)}
+        terminalSelectionActive={!isControlRoomVisible || isSelectedWorktree}
         coldParkTerminalPanes={shouldColdParkTerminalPanes}
         isForceParked={isForceParked}
         shouldMeasureHiddenWorktree={shouldMeasureHiddenWorktree}
-        roundBottomCorners={canvasState.mode === 'canvas'}
-        canvasTerminalTabIds={canvasState.mode === 'canvas' ? canvasTerminalTabIdSet : null}
-        visibleCanvasTerminalTabIds={
-          canvasState.mode === 'canvas' ? visibleCanvasTerminalTabIds : null
+        roundBottomCorners={isControlRoomVisible || canvasState.mode === 'canvas'}
+        canvasTerminalTabIds={
+          isControlRoomVisible
+            ? controlRoomTerminalTabIds
+            : canvasState.mode === 'canvas'
+              ? canvasTerminalTabIdSet
+              : null
         }
+        visibleCanvasTerminalTabIds={
+          isControlRoomVisible
+            ? controlRoomVisibleTerminalTabIds
+            : canvasState.mode === 'canvas'
+              ? visibleCanvasTerminalTabIds
+              : null
+        }
+        forceCanvasFallbackPositioning={isControlRoomVisible}
         activityTerminalPortals={activityTerminalPortals}
         backgroundMountTabIds={backgroundMountTabIds}
         activationDeferredMountTabIds={activationDeferredMountTabIds}
@@ -3049,20 +3152,23 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
       {/* Why: once eligible, retain slot DOM so hidden worktrees keep their Electron guests alive (STA-3228). */}
       <RetainedBrowserPaneOverlayLayer
         worktreeId={worktreeId}
-        isWorktreeActive={isVisible && canvasState.mode === 'split'}
+        isWorktreeActive={isVisible && !isControlRoomVisible && canvasState.mode === 'split'}
         mountEligible={shouldMountRetainedBrowserOverlay({
-          isWorktreeVisible: isVisible,
+          isWorktreeVisible: isVisible && !isControlRoomVisible,
           hasDeferredBackgroundMounts: backgroundMountTabIds !== null,
           needsBrowserGuestPaint
         })}
       />
-      {isVisible || backgroundMountTabIds === null ? (
+      {!isControlRoomVisible && (isVisible || backgroundMountTabIds === null) ? (
         <EmulatorPaneOverlayLayer
           worktreeId={worktreeId}
           isWorktreeActive={isVisible && canvasState.mode === 'split'}
         />
       ) : null}
-      <AiVaultSessionDropLayer worktreeId={worktreeId} enabled={isVisible} />
+      <AiVaultSessionDropLayer
+        worktreeId={worktreeId}
+        enabled={isVisible && !isControlRoomVisible}
+      />
     </div>
   )
 })

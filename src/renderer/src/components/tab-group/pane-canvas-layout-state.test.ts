@@ -3,13 +3,16 @@ import {
   arrangePaneCanvasBounds,
   collectPaneCanvasGroupIds,
   createPaneCanvasWorkspaceState,
-  paneCanvasStorageKey,
-  readPaneCanvasWorkspaceState,
   reconcilePaneCanvasWorkspaceState,
   resolvePaneCanvasDrop,
-  snapPaneCanvasBounds,
-  writePaneCanvasWorkspaceState
+  resolvePaneCanvasOverlaps,
+  snapPaneCanvasBounds
 } from './pane-canvas-layout-state'
+import {
+  paneCanvasStorageKey,
+  readPaneCanvasWorkspaceState,
+  writePaneCanvasWorkspaceState
+} from './pane-canvas-layout-storage'
 
 function memoryStorage(): Storage {
   const values = new Map<string, string>()
@@ -58,6 +61,79 @@ describe('pane canvas layout state', () => {
     expect(arranged.b).toEqual({ x: 436, y: 8, width: 640, height: 520 })
   })
 
+  it('repairs existing overlaps deterministically', () => {
+    const shared = { x: 8, y: 8, width: 560, height: 360 }
+    const resolved = resolvePaneCanvasOverlaps(['first', 'second'], {
+      first: shared,
+      second: shared
+    })
+
+    expect(resolved.first).toEqual(shared)
+    expect(resolved.second).not.toEqual(shared)
+    expect(
+      resolved.second.x >= shared.x + shared.width + 8 ||
+        resolved.second.y >= shared.y + shared.height + 8
+    ).toBe(true)
+  })
+
+  it('can retain bounded dormant bounds for global canvases', () => {
+    const original = createPaneCanvasWorkspaceState(['active', 'dormant'])
+    original.boundsByTerminalTabId.dormant = {
+      x: 744,
+      y: 456,
+      width: 640,
+      height: 480
+    }
+
+    const whileStopped = reconcilePaneCanvasWorkspaceState(original, ['active'], undefined, {
+      preserveMissingBounds: true
+    })
+    expect(whileStopped.boundsByTerminalTabId.dormant).toEqual({
+      x: 744,
+      y: 456,
+      width: 640,
+      height: 480
+    })
+
+    const restarted = reconcilePaneCanvasWorkspaceState(
+      whileStopped,
+      ['active', 'dormant'],
+      undefined,
+      { preserveMissingBounds: true }
+    )
+    expect(restarted.boundsByTerminalTabId.dormant).toEqual({
+      x: 744,
+      y: 456,
+      width: 640,
+      height: 480
+    })
+  })
+
+  it('still prunes missing bounds for ordinary project canvases', () => {
+    const original = createPaneCanvasWorkspaceState(['active', 'closed'])
+    const reconciled = reconcilePaneCanvasWorkspaceState(original, ['active'])
+    expect(reconciled.boundsByTerminalTabId).not.toHaveProperty('closed')
+  })
+
+  it('repairs an overlapping saved layout even when the legacy toggle was off', () => {
+    const storage = memoryStorage()
+    const shared = { x: 8, y: 8, width: 560, height: 360 }
+    storage.setItem(
+      paneCanvasStorageKey('legacy-overlap'),
+      JSON.stringify({
+        version: 2,
+        mode: 'canvas',
+        preferences: { snap: true, preventOverlap: false },
+        boundsByTerminalTabId: { first: shared, second: shared }
+      })
+    )
+
+    const restored = readPaneCanvasWorkspaceState(storage, 'legacy-overlap', ['first', 'second'])
+    expect(restored.preferences).toEqual({ snap: true })
+    expect(restored.boundsByTerminalTabId.first).toEqual(shared)
+    expect(restored.boundsByTerminalTabId.second).not.toEqual(shared)
+  })
+
   it('round-trips mode, bounds, and preferences per owner', () => {
     const storage = memoryStorage()
     const state = createPaneCanvasWorkspaceState(['a'])
@@ -91,7 +167,7 @@ describe('pane canvas layout state', () => {
     )
     const partial = readPaneCanvasWorkspaceState(storage, 'partial', ['a'])
     expect(partial.mode).toBe('canvas')
-    expect(partial.preferences).toEqual({ snap: false, preventOverlap: true })
+    expect(partial.preferences).toEqual({ snap: false })
     expect(partial.boundsByTerminalTabId.a).toMatchObject({
       x: 8,
       y: 12,

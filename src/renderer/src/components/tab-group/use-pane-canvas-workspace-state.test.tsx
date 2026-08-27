@@ -1,7 +1,8 @@
 /** @vitest-environment happy-dom */
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createPaneCanvasWorkspaceState, paneCanvasStorageKey } from './pane-canvas-layout-state'
+import { createPaneCanvasWorkspaceState } from './pane-canvas-layout-state'
+import { paneCanvasStorageKey } from './pane-canvas-layout-storage'
 import { usePaneCanvasWorkspaceState } from './use-pane-canvas-workspace-state'
 
 describe('usePaneCanvasWorkspaceState', () => {

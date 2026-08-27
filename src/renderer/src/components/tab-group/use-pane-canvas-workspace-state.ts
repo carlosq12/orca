@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  readPaneCanvasWorkspaceState,
   reconcilePaneCanvasWorkspaceState,
-  writePaneCanvasWorkspaceState,
   type PaneCanvasWorkspaceState
 } from './pane-canvas-layout-state'
+import {
+  readPaneCanvasWorkspaceState,
+  writePaneCanvasWorkspaceState
+} from './pane-canvas-layout-storage'
 
 type PaneCanvasStateUpdater = (current: PaneCanvasWorkspaceState) => PaneCanvasWorkspaceState
 
@@ -18,10 +20,12 @@ function browserStorage(): Storage | null {
 
 export function usePaneCanvasWorkspaceState({
   ownerKey,
-  terminalTabIds
+  terminalTabIds,
+  preserveMissingBounds = false
 }: {
   ownerKey: string
   terminalTabIds: readonly string[]
+  preserveMissingBounds?: boolean
 }): {
   canvasState: PaneCanvasWorkspaceState
   updateCanvasState: (updater: PaneCanvasStateUpdater) => void
@@ -30,15 +34,19 @@ export function usePaneCanvasWorkspaceState({
   const [canvasState, setCanvasState] = useState<PaneCanvasWorkspaceState>(() => {
     const storage = browserStorage()
     return storage
-      ? readPaneCanvasWorkspaceState(storage, ownerKey, terminalTabIds)
+      ? readPaneCanvasWorkspaceState(storage, ownerKey, terminalTabIds, {
+          preserveMissingBounds
+        })
       : reconcilePaneCanvasWorkspaceState(
           {
             version: 2,
             mode: 'split',
             boundsByTerminalTabId: {},
-            preferences: { snap: true, preventOverlap: true }
+            preferences: { snap: true }
           },
-          terminalTabIds
+          terminalTabIds,
+          undefined,
+          { preserveMissingBounds }
         )
   })
 
@@ -47,14 +55,18 @@ export function usePaneCanvasWorkspaceState({
     const currentTerminalTabIds = terminalTabIdsKey ? terminalTabIdsKey.split('\0') : []
     setCanvasState((current) => {
       const reconciled = storage
-        ? readPaneCanvasWorkspaceState(storage, ownerKey, currentTerminalTabIds)
-        : reconcilePaneCanvasWorkspaceState(current, currentTerminalTabIds)
+        ? readPaneCanvasWorkspaceState(storage, ownerKey, currentTerminalTabIds, {
+            preserveMissingBounds
+          })
+        : reconcilePaneCanvasWorkspaceState(current, currentTerminalTabIds, undefined, {
+            preserveMissingBounds
+          })
       if (storage) {
         writePaneCanvasWorkspaceState(storage, ownerKey, reconciled)
       }
       return reconciled
     })
-  }, [ownerKey, terminalTabIdsKey])
+  }, [ownerKey, preserveMissingBounds, terminalTabIdsKey])
 
   const updateCanvasState = useCallback(
     (updater: PaneCanvasStateUpdater) => {

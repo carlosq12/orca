@@ -36,7 +36,7 @@ const canvasState: PaneCanvasWorkspaceState = {
   version: 2,
   mode: 'canvas',
   boundsByTerminalTabId: {},
-  preferences: { snap: false, preventOverlap: true }
+  preferences: { snap: false }
 }
 
 const terminalItem: CanvasTerminalItem = {
