@@ -1,4 +1,5 @@
 import type { TuiAgent } from '../../../src/shared/tui-agent'
+import { DEFAULT_DISABLED_TUI_AGENTS } from '../../../src/shared/tui-agent-selection'
 
 // Why: mobile tests run from the mobile package only, so runtime imports of
 // desktop shared modules can break Vitest transforms in CI. Keep this list
@@ -27,6 +28,9 @@ export const MOBILE_TUI_AGENT_AUTO_PICK_ORDER = [
   'crush',
   'aug',
   'autohand',
+  // Why: mirrors the desktop order, which keeps IBM Bob out of the head because the
+  // `bob` binary collides with the Neovim version manager.
+  'bob',
   'cline',
   'codebuff',
   'command-code',
@@ -49,6 +53,7 @@ export const MOBILE_TUI_AGENT_LABELS: Record<TuiAgent, string> = {
   codex: 'Codex',
   grok: 'Grok',
   copilot: 'GitHub Copilot',
+  bob: 'IBM Bob',
   opencode: 'OpenCode',
   'mimo-code': 'MiMo Code',
   ante: 'Ante',
@@ -85,6 +90,7 @@ export const MOBILE_TUI_AGENT_FAVICON_DOMAINS: Partial<Record<TuiAgent, string>>
   openclaude: 'openclaude.gitlawb.com',
   grok: 'x.ai',
   copilot: 'github.com',
+  bob: 'bob.ibm.com',
   opencode: 'opencode.ai',
   'mimo-code': 'mimo.xiaomi.com',
   ante: 'antigma.ai',
@@ -120,6 +126,11 @@ export function isMobileTuiAgent(value: unknown): value is TuiAgent {
 }
 
 function normalizeDisabledMobileTuiAgents(value: unknown): TuiAgent[] {
+  // Why: an absent field means the host never sent the setting, so keep the
+  // desktop opt-out defaults; an explicit `[]` is a user choice to enable all.
+  if (value === undefined) {
+    return [...DEFAULT_DISABLED_TUI_AGENTS]
+  }
   if (!Array.isArray(value)) {
     return []
   }
