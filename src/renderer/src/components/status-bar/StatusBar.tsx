@@ -1020,15 +1020,16 @@ export function InlineUsageBars({
         }
       : null
   ].filter((window): window is { key: string; used: number; label: string } => window !== null)
+  const visibleUsageWindows = limits.isUnlimited ? [] : usageWindows
 
   return (
     <div
       className={`grid w-full items-center gap-1.5 ${isFetching ? 'animate-pulse' : ''}`}
       style={{
-        gridTemplateColumns: `repeat(${Math.max(1, usageWindows.length)}, minmax(0, 1fr))`
+        gridTemplateColumns: `repeat(${Math.max(1, visibleUsageWindows.length)}, minmax(0, 1fr))`
       }}
     >
-      {usageWindows.map((window) => (
+      {visibleUsageWindows.map((window) => (
         <div key={window.key} className="flex min-w-0 items-center gap-1">
           <div className="h-[4px] min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
             {/* Why: fill follows the selected percentage; color still signals consumption urgency. */}
@@ -1042,7 +1043,11 @@ export function InlineUsageBars({
           </span>
         </div>
       ))}
-      {usageWindows.length === 0 && limits.status === 'error' ? (
+      {limits.isUnlimited ? (
+        <span className="text-[10px] text-muted-foreground">
+          {translate('auto.components.status.bar.StatusBar.unlimitedUsage', 'Unlimited')}
+        </span>
+      ) : usageWindows.length === 0 && limits.status === 'error' ? (
         <span className="text-[10px] text-muted-foreground">
           {translate('auto.components.status.bar.StatusBar.f19a63e7cd', 'Sign in to see usage')}
         </span>
@@ -1052,7 +1057,13 @@ export function InlineUsageBars({
 }
 
 function isUnavailableInactiveUsage(limits: ProviderRateLimits | null | undefined): boolean {
-  return limits?.status === 'error' && !limits.session && !limits.weekly && !limits.fableWeekly
+  return (
+    limits?.status === 'error' &&
+    !limits.isUnlimited &&
+    !limits.session &&
+    !limits.weekly &&
+    !limits.fableWeekly
+  )
 }
 
 function InlineUsageSignInAction({
@@ -1133,7 +1144,9 @@ function WindowLabel({
 // the roster trigger and ProviderDetailsMenu so the dot's has-data condition
 // and markup can't drift between the two.
 function ProviderLetterBadge({ p }: { p: ProviderRateLimits }): React.JSX.Element {
-  const hasData = Boolean(p.session || p.weekly || p.fableWeekly || p.monthly || p.buckets?.length)
+  const hasData = Boolean(
+    p.isUnlimited || p.session || p.weekly || p.fableWeekly || p.monthly || p.buckets?.length
+  )
   return (
     <span className="inline-flex items-center gap-1 text-muted-foreground">
       <span
@@ -1275,7 +1288,7 @@ export function ProviderSegment({
   const tightest = getTightestUsageSection(p)
 
   // Fetching with no prior data
-  if (p.status === 'fetching' && !tightest) {
+  if (p.status === 'fetching' && !tightest && !p.isUnlimited) {
     return (
       <span className="inline-flex items-center gap-1 text-muted-foreground">
         <ProviderIcon provider={provider} />
@@ -1294,7 +1307,7 @@ export function ProviderSegment({
   }
 
   // Error with no data
-  if (p.status === 'error' && !tightest) {
+  if (p.status === 'error' && !tightest && !p.isUnlimited) {
     return (
       <span className="inline-flex items-center gap-1 text-muted-foreground">
         <ProviderIcon provider={provider} />
@@ -1310,7 +1323,11 @@ export function ProviderSegment({
   return (
     <span className="inline-flex items-center gap-1.5">
       <ProviderIcon provider={provider} />
-      {mode === 'verbose' ? (
+      {p.isUnlimited && !compact ? (
+        <span className="text-[11px] font-medium">
+          {translate('auto.components.status.bar.StatusBar.unlimitedUsage', 'Unlimited')}
+        </span>
+      ) : mode === 'verbose' ? (
         <>
           {tightest && !compact ? (
             <MiniBar usedPct={clampUsedPercent(tightest.window.usedPercent)} display={display} />
