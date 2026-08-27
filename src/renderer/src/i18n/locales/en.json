@@ -3235,6 +3235,20 @@
           },
           "TabGroupDropOverlay": {
             "paneColumnLabel": "New split"
+          },
+          "TabGroupCanvasLayout": {
+            "movePane": "Move terminal",
+            "resizePaneWidth": "Resize terminal width",
+            "resizePaneHeight": "Resize terminal height",
+            "resizePane": "Resize terminal",
+            "canvas": "Canvas",
+            "splits": "Splits",
+            "arrange": "Arrange",
+            "snap": "Snap",
+            "noOverlap": "No overlap",
+            "newTerminalHere": "New terminal here",
+            "newTerminal": "New terminal",
+            "closeTerminal": "Close terminal"
           }
         },
         "bar": {

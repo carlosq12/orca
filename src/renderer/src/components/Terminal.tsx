@@ -15,6 +15,7 @@ import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { useAllWorktrees } from '../store/selectors'
 import { getConnectionId } from '../lib/connection-context'
 import { basename } from '../lib/path'
+import { dedupeTabOrder } from '../store/slices/tab-group-state'
 import {
   Dialog,
   DialogContent,
@@ -39,6 +40,7 @@ import { preventUnloadAndScheduleShutdownCheckpointReset } from '@/lib/shutdown-
 import EditorAutosaveController from './editor/EditorAutosaveController'
 import type { Tab, TabGroupLayoutNode } from '../../../shared/tab-types'
 import type { TerminalTab } from '../../../shared/terminal-tab-types'
+import { resolveUnifiedTabLabel } from '../../../shared/tab-title-resolution'
 import type { TuiAgent } from '../../../shared/tui-agent'
 import { hasFeatureInteraction } from '../../../shared/feature-interactions'
 import BrowserPane from './browser-pane/BrowserPane'
@@ -77,6 +79,11 @@ import {
   handleSwitchTerminalTab
 } from '../hooks/ipc-tab-switch'
 import TabGroupSplitLayout from './tab-group/TabGroupSplitLayout'
+import TabGroupCanvasLayout from './tab-group/TabGroupCanvasLayout'
+import type { CanvasTerminalItem } from './tab-group/CanvasTerminalCard'
+import { collectPaneCanvasGroupIds } from './tab-group/pane-canvas-layout-state'
+import { usePaneCanvasWorkspaceState } from './tab-group/use-pane-canvas-workspace-state'
+import PaneCanvasEntryToolbar from './tab-group/PaneCanvasEntryToolbar'
 import AiVaultSessionDropLayer from './tab-group/AiVaultSessionDropLayer'
 import { shouldAutoCreateInitialTerminal } from './terminal/initial-terminal'
 import { useActiveTerminalRepair } from './terminal/use-active-terminal-repair'
@@ -2834,6 +2841,18 @@ function Terminal(): React.JSX.Element | null {
 
 // Why: overlay pins each once-rendered pane (keyed by pane id) to its group's CSS anchor, so cross-group moves avoid terminal remount / webview reload.
 // React.memo: Terminal.tsx re-renders on unrelated store updates; memoize so this surface only re-renders on its own prop changes.
+function haveSameTerminalIds(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) {
+    return false
+  }
+  for (const terminalTabId of left) {
+    if (!right.has(terminalTabId)) {
+      return false
+    }
+  }
+  return true
+}
+
 const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   worktreeId,
   worktreePath,
@@ -2861,6 +2880,113 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
 }): React.JSX.Element {
   const browserPageIds = useWorktreeBrowserPageIds(worktreeId)
   const needsBrowserGuestPaint = useBrowserGuestPaintRetention(browserPageIds)
+  const executionHostId = useAppStore((state) =>
+    getResolvedExecutionHostIdForWorktree(state, worktreeId)
+  )
+  const canvasGroupIds = useMemo(() => collectPaneCanvasGroupIds(layout), [layout])
+  const canvasGroups = useAppStore((state) => state.groupsByWorktree[worktreeId])
+  const canvasUnifiedTabs = useAppStore((state) => state.unifiedTabsByWorktree[worktreeId])
+  const canvasTerminalTabs = useAppStore((state) => state.tabsByWorktree[worktreeId])
+  const generatedTabTitlesEnabled = useAppStore(
+    (state) => state.settings?.tabAutoGenerateTitle === true
+  )
+  const canvasActiveTabType = useAppStore(
+    (state) =>
+      state.activeTabTypeByWorktree[worktreeId] ??
+      (state.activeWorktreeId === worktreeId ? state.activeTabType : 'terminal')
+  )
+  const canvasTerminalItems = useMemo<CanvasTerminalItem[]>(() => {
+    const groupsById = new Map((canvasGroups ?? []).map((group) => [group.id, group]))
+    const unifiedById = new Map((canvasUnifiedTabs ?? []).map((tab) => [tab.id, tab]))
+    const unifiedIdsByGroup = new Map<string, string[]>()
+    for (const tab of canvasUnifiedTabs ?? []) {
+      const groupIds = unifiedIdsByGroup.get(tab.groupId) ?? []
+      groupIds.push(tab.id)
+      unifiedIdsByGroup.set(tab.groupId, groupIds)
+    }
+    const terminalById = new Map((canvasTerminalTabs ?? []).map((tab) => [tab.id, tab]))
+    const items: CanvasTerminalItem[] = []
+    for (const groupId of canvasGroupIds) {
+      const group = groupsById.get(groupId)
+      if (!group) {
+        continue
+      }
+      const orderedIds = dedupeTabOrder([
+        ...group.tabOrder.filter((tabId) => unifiedById.get(tabId)?.groupId === groupId),
+        ...(unifiedIdsByGroup.get(groupId) ?? [])
+      ])
+      for (const unifiedTabId of orderedIds) {
+        const tab = unifiedById.get(unifiedTabId)
+        if (!tab || tab.contentType !== 'terminal') {
+          continue
+        }
+        const terminal = terminalById.get(tab.entityId)
+        if (!terminal) {
+          continue
+        }
+        items.push({
+          terminalTabId: terminal.id,
+          unifiedTabId: tab.id,
+          groupId,
+          label: resolveUnifiedTabLabel(
+            {
+              ...tab,
+              generatedLabel: tab.generatedLabel ?? terminal.generatedTitle,
+              quickCommandLabel: tab.quickCommandLabel ?? terminal.quickCommandLabel
+            },
+            generatedTabTitlesEnabled,
+            terminal.defaultTitle ?? terminal.title ?? 'Terminal'
+          ),
+          color: tab.color ?? terminal.color
+        })
+      }
+    }
+    return items
+  }, [
+    canvasGroupIds,
+    canvasGroups,
+    canvasTerminalTabs,
+    canvasUnifiedTabs,
+    generatedTabTitlesEnabled
+  ])
+  const canvasTerminalTabIds = useMemo(
+    () => canvasTerminalItems.map((item) => item.terminalTabId),
+    [canvasTerminalItems]
+  )
+  const canvasTerminalTabIdSet = useMemo(
+    () => new Set(canvasTerminalTabIds),
+    [canvasTerminalTabIds]
+  )
+  const [visibleCanvasTerminalTabIds, setVisibleCanvasTerminalTabIds] =
+    useState<ReadonlySet<string> | null>(null)
+  const handleVisibleCanvasTerminalTabIdsChange = useCallback((next: ReadonlySet<string>) => {
+    setVisibleCanvasTerminalTabIds((current) =>
+      current && haveSameTerminalIds(current, next) ? current : next
+    )
+  }, [])
+  const focusedTerminalTabId = useMemo(() => {
+    if (!focusedGroupId) {
+      return undefined
+    }
+    const group = canvasGroups?.find((candidate) => candidate.id === focusedGroupId)
+    if (!group?.activeTabId) {
+      return undefined
+    }
+    return canvasTerminalItems.find((item) => item.unifiedTabId === group.activeTabId)
+      ?.terminalTabId
+  }, [canvasGroups, canvasTerminalItems, focusedGroupId])
+  const { canvasState, updateCanvasState } = usePaneCanvasWorkspaceState({
+    ownerKey: `${executionHostId ?? 'unresolved'}:${worktreeId}`,
+    terminalTabIds: canvasTerminalTabIds
+  })
+  useEffect(() => {
+    if (canvasState.mode === 'canvas' && canvasActiveTabType !== 'terminal') {
+      // Canvas deliberately presents terminal sessions only. If a terminal
+      // link or command opens an editor/browser/simulator, reveal Orca's
+      // canonical split surface instead of leaving the activated tab hidden.
+      updateCanvasState((current) => ({ ...current, mode: 'split' }))
+    }
+  }, [canvasActiveTabType, canvasState.mode, updateCanvasState])
   const shouldKeepPaintable = shouldKeepHiddenWorktreeSurfacePaintable({
     shouldMeasureHiddenWorktree,
     needsBrowserGuestPaint
@@ -2879,12 +3005,31 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
       inert={!isVisible}
       aria-hidden={!isVisible}
     >
-      <TabGroupSplitLayout
-        layout={layout}
-        worktreeId={worktreeId}
-        focusedGroupId={focusedGroupId}
-        isWorktreeActive={isVisible}
-      />
+      {canvasState.mode === 'canvas' ? (
+        <TabGroupCanvasLayout
+          terminalItems={canvasTerminalItems}
+          worktreeId={worktreeId}
+          focusedTerminalTabId={focusedTerminalTabId}
+          canvasState={canvasState}
+          updateCanvasState={updateCanvasState}
+          onVisibleTerminalTabIdsChange={handleVisibleCanvasTerminalTabIdsChange}
+        />
+      ) : (
+        <div className="flex flex-1 min-h-0 min-w-0 flex-col">
+          <PaneCanvasEntryToolbar
+            onOpenCanvas={() => {
+              setVisibleCanvasTerminalTabIds(null)
+              updateCanvasState((current) => ({ ...current, mode: 'canvas' as const }))
+            }}
+          />
+          <TabGroupSplitLayout
+            layout={layout}
+            worktreeId={worktreeId}
+            focusedGroupId={focusedGroupId}
+            isWorktreeActive={isVisible}
+          />
+        </div>
+      )}
       <TerminalPaneOverlayLayer
         worktreeId={worktreeId}
         worktreePath={worktreePath}
@@ -2892,6 +3037,11 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
         coldParkTerminalPanes={shouldColdParkTerminalPanes}
         isForceParked={isForceParked}
         shouldMeasureHiddenWorktree={shouldMeasureHiddenWorktree}
+        roundBottomCorners={canvasState.mode === 'canvas'}
+        canvasTerminalTabIds={canvasState.mode === 'canvas' ? canvasTerminalTabIdSet : null}
+        visibleCanvasTerminalTabIds={
+          canvasState.mode === 'canvas' ? visibleCanvasTerminalTabIds : null
+        }
         activityTerminalPortals={activityTerminalPortals}
         backgroundMountTabIds={backgroundMountTabIds}
         activationDeferredMountTabIds={activationDeferredMountTabIds}
@@ -2899,7 +3049,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
       {/* Why: once eligible, retain slot DOM so hidden worktrees keep their Electron guests alive (STA-3228). */}
       <RetainedBrowserPaneOverlayLayer
         worktreeId={worktreeId}
-        isWorktreeActive={isVisible}
+        isWorktreeActive={isVisible && canvasState.mode === 'split'}
         mountEligible={shouldMountRetainedBrowserOverlay({
           isWorktreeVisible: isVisible,
           hasDeferredBackgroundMounts: backgroundMountTabIds !== null,
@@ -2907,7 +3057,10 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
         })}
       />
       {isVisible || backgroundMountTabIds === null ? (
-        <EmulatorPaneOverlayLayer worktreeId={worktreeId} isWorktreeActive={isVisible} />
+        <EmulatorPaneOverlayLayer
+          worktreeId={worktreeId}
+          isWorktreeActive={isVisible && canvasState.mode === 'split'}
+        />
       ) : null}
       <AiVaultSessionDropLayer worktreeId={worktreeId} enabled={isVisible} />
     </div>

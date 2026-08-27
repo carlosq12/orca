@@ -2,7 +2,10 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'r
 import { createPortal } from 'react-dom'
 import { useAppStore } from '../../store'
 import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
-import { tabGroupBodyAnchorName } from '../tab-group/tab-group-body-anchor'
+import {
+  tabGroupBodyAnchorName,
+  terminalCanvasBodyAnchorName
+} from '../tab-group/tab-group-body-anchor'
 import type { ActivityTerminalPortalTarget } from '../activity/activity-terminal-portal'
 import TerminalPane from './TerminalPane'
 import { closeTerminalTab } from '../terminal/terminal-tab-actions'
@@ -38,11 +41,15 @@ type TerminalOverlaySlotProps = {
   worktreePath: string
   startupCwd: string | undefined
   groupId: string | undefined
+  unifiedTabId?: string
+  canvasTerminalTabId?: string
   isWorktreeActive: boolean
   isVisible: boolean
   isActive: boolean
   activityTerminalPortal: ActivityTerminalPortalTarget | null
   onFocusOwningGroup: ((groupId: string) => void) | undefined
+  onActivateCanvasTerminal?: (terminalTabId: string, unifiedTabId: string, groupId: string) => void
+  roundBottomCorners?: boolean
   consumeSuppressedPtyExit: (ptyId: string) => boolean
   leaveWorktreeIfEmpty: () => void
 }
@@ -54,15 +61,23 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
   worktreePath,
   startupCwd,
   groupId,
+  unifiedTabId,
+  canvasTerminalTabId,
   isWorktreeActive,
   isVisible,
   isActive,
   activityTerminalPortal,
   onFocusOwningGroup,
+  onActivateCanvasTerminal,
+  roundBottomCorners = false,
   consumeSuppressedPtyExit,
   leaveWorktreeIfEmpty
 }: TerminalOverlaySlotProps): React.JSX.Element {
-  const anchorName = groupId !== undefined ? tabGroupBodyAnchorName(groupId) : undefined
+  const anchorName = canvasTerminalTabId
+    ? terminalCanvasBodyAnchorName(canvasTerminalTabId)
+    : groupId !== undefined
+      ? tabGroupBodyAnchorName(groupId)
+      : undefined
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const [measuredFallbackRect, setMeasuredFallbackRect] = useState<MeasuredFallbackRect | null>(
     null
@@ -76,24 +91,36 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
     }
   }, [isVisible, shouldMeasureHiddenStartup])
   useLayoutEffect(() => {
-    if (!anchorName || shouldUseCssAnchorPositioning() || !groupId) {
+    const anchorTargetId = canvasTerminalTabId ?? groupId
+    if (!anchorName || shouldUseCssAnchorPositioning() || !anchorTargetId) {
       return
     }
 
     const findBody = (): HTMLElement | null => {
-      for (const candidate of document.querySelectorAll<HTMLElement>('[data-tab-group-body-id]')) {
-        if (candidate.dataset.tabGroupBodyId === groupId) {
+      const selector = canvasTerminalTabId
+        ? '[data-terminal-canvas-body-id]'
+        : '[data-tab-group-body-id]'
+      for (const candidate of document.querySelectorAll<HTMLElement>(selector)) {
+        const candidateId = canvasTerminalTabId
+          ? candidate.dataset.terminalCanvasBodyId
+          : candidate.dataset.tabGroupBodyId
+        if (candidateId === anchorTargetId) {
           return candidate
         }
       }
       return null
     }
 
+    const body = findBody()
+    if (!body) {
+      setMeasuredFallbackRect(null)
+      return
+    }
+
     const updateRect = (): void => {
       const overlay = overlayRef.current
       const parent = overlay?.parentElement
-      const body = findBody()
-      if (!parent || !body) {
+      if (!parent) {
         setMeasuredFallbackRect(null)
         return
       }
@@ -118,21 +145,33 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
     }
 
     updateRect()
-    const body = findBody()
     const parent = overlayRef.current?.parentElement
     const resizeObserver = new ResizeObserver(updateRect)
-    if (body) {
-      resizeObserver.observe(body)
-    }
+    resizeObserver.observe(body)
     if (parent) {
       resizeObserver.observe(parent)
     }
+    const canvasCard = canvasTerminalTabId
+      ? body.closest<HTMLElement>('[data-pane-canvas-terminal-id]')
+      : null
+    const cardStyleObserver = canvasCard ? new MutationObserver(updateRect) : null
+    if (canvasCard && cardStyleObserver) {
+      // Canvas movement changes only the card's inline left/top. ResizeObserver
+      // does not see position changes, so web clients need this targeted style observer.
+      cardStyleObserver.observe(canvasCard, { attributes: true, attributeFilter: ['style'] })
+    }
+    const canvasViewport = canvasTerminalTabId
+      ? body.closest<HTMLElement>('[data-pane-canvas-viewport]')
+      : null
     window.addEventListener('resize', updateRect)
+    canvasViewport?.addEventListener('scroll', updateRect, { passive: true })
     return () => {
       resizeObserver.disconnect()
+      cardStyleObserver?.disconnect()
       window.removeEventListener('resize', updateRect)
+      canvasViewport?.removeEventListener('scroll', updateRect)
     }
-  }, [anchorName, groupId, isVisible])
+  }, [anchorName, canvasTerminalTabId, groupId, isVisible])
 
   useLayoutEffect(() => {
     if (!isVisible || !anchorName) {
@@ -209,10 +248,41 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
     [anchorName, isVisible, measuredFallbackRect, shouldMeasureHiddenStartup]
   )
   const focusGroup = useCallback(() => {
+    if (
+      canvasTerminalTabId !== undefined &&
+      unifiedTabId !== undefined &&
+      groupId !== undefined &&
+      onActivateCanvasTerminal
+    ) {
+      onActivateCanvasTerminal(canvasTerminalTabId, unifiedTabId, groupId)
+      return
+    }
     if (groupId !== undefined && onFocusOwningGroup) {
       onFocusOwningGroup(groupId)
     }
-  }, [groupId, onFocusOwningGroup])
+  }, [canvasTerminalTabId, groupId, onActivateCanvasTerminal, onFocusOwningGroup, unifiedTabId])
+  const focusClickedTerminal = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      focusGroup()
+      const target = event.target
+      const terminalRoot = target instanceof Element ? target.closest('.xterm') : null
+      const terminalInput = terminalRoot?.querySelector<HTMLTextAreaElement>(
+        'textarea.xterm-helper-textarea'
+      )
+      if (!terminalInput) {
+        return
+      }
+      // Why: activating another Canvas group updates the overlay state during
+      // the same pointer event. Reassert focus after that render so the first
+      // keystroke always reaches the terminal that was clicked.
+      requestAnimationFrame(() => {
+        if (terminalInput.isConnected) {
+          terminalInput.focus({ preventScroll: true })
+        }
+      })
+    },
+    [focusGroup]
+  )
 
   const terminalPane = (
     <TerminalPane
@@ -263,9 +333,10 @@ export const TerminalOverlaySlot = memo(function TerminalOverlaySlot({
   return (
     <div
       ref={overlayRef}
+      className={roundBottomCorners ? 'overflow-hidden rounded-b-md' : undefined}
       style={style}
       data-terminal-overlay-tab-id={terminalTabId}
-      onPointerDown={focusGroup}
+      onPointerDown={focusClickedTerminal}
       onFocusCapture={focusGroup}
     >
       {terminalPane}
