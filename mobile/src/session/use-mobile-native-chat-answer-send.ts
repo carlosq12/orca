@@ -7,6 +7,7 @@ import {
   type AskAnswerSelection,
   type AskPrompt
 } from '../../../src/shared/native-chat-ask'
+import { buildGrokAskAnswerKeys } from '../../../src/shared/native-chat-grok-ask-answer'
 import type { RpcClient } from '../transport/rpc-client'
 import { MOBILE_NATIVE_CHAT_QUESTION_STEP_MS } from './mobile-native-chat-answer-stepping'
 import {
@@ -223,8 +224,8 @@ export function useMobileNativeChatAnswerSend(args: {
           }
           return false
         }
-        // Grok commits pasted labels; Claude and Codex need their selector-specific
-        // keystrokes paced so each step renders before the next lands.
+        // Claude, Codex, and Grok need selector-specific keystrokes paced so each
+        // step renders before the next lands; other agents commit pasted labels.
         if (!shouldStepNativeChatAskAnswer(agentRef.current)) {
           // This shape pastes the label into the composer and commits it, so an
           // orphaned image paste would be submitted along with the answer (#10228).
@@ -258,10 +259,13 @@ export function useMobileNativeChatAnswerSend(args: {
           const sent = (await sendTerminal(formatAskAnswer(prompt, selections), true)) || fail()
           return sent && writeTurnsRef.current.get(handle) === turn
         }
+        const transcriptAgent = resolveNativeChatTranscriptAgent(agentRef.current)
         const groups =
-          resolveNativeChatTranscriptAgent(agentRef.current) === 'codex'
+          transcriptAgent === 'codex'
             ? buildCodexAskAnswerKeys(prompt, selections)
-            : buildAskAnswerKeys(prompt, selections)
+            : transcriptAgent === 'grok'
+              ? buildGrokAskAnswerKeys(prompt, selections)
+              : buildAskAnswerKeys(prompt, selections)
         for (let index = 0; index < groups.length; index += 1) {
           if (generationRef.current !== generation) {
             return false
