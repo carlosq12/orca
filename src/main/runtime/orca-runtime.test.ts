@@ -10366,9 +10366,38 @@ describe('OrcaRuntimeService', () => {
       )
     })
 
+    it('clears a stale PTY incarnation when a replacement spawn omits identity', () => {
+      const { runtime } = createSideEffectRuntime()
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID, null, {
+        tabId: 'tab-1',
+        leafId: '11111111-1111-4111-8111-111111111111',
+        incarnationId: 'inc-old'
+      })
+      runtime.onPtyExit('pty-1', 0, 'inc-old')
+
+      runtime.onPtySpawned('pty-1', undefined, { awaitsRegistration: false })
+
+      const pty = (
+        runtime as unknown as {
+          ptysById: Map<string, { incarnationId: string | null }>
+        }
+      ).ptysById.get('pty-1')
+      expect(pty?.incarnationId).toBeNull()
+
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID, null, {
+        tabId: 'tab-1',
+        leafId: '11111111-1111-4111-8111-111111111111',
+        incarnationId: 'inc-next'
+      })
+      runtime.onPtyExit('pty-1', 0, 'inc-next')
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID)
+      expect(pty?.incarnationId).toBeNull()
+    })
+
     it('confirms title-based agent exits against the foreground process', async () => {
       const { runtime, batches } = createSideEffectRuntime()
       syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-agent-exit', { awaitsRegistration: false })
 
       runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
       runtime.onPtyData('pty-1', '\x1b]0;⠋ bichir\x07', 100)
@@ -10404,9 +10433,139 @@ describe('OrcaRuntimeService', () => {
       runtime.onPtyData('pty-1', '\x1b]0;other cwd\x07', 102)
 
       await vi.waitFor(() =>
-        expect(batches.flatMap((batch) => batch.facts)).toContainEqual({ kind: 'agent-exited' })
+        expect(batches.flatMap((batch) => batch.facts)).toContainEqual({
+          kind: 'agent-exited',
+          executionHostConfirmed: true,
+          incarnationId: 'inc-agent-exit'
+        })
       )
       expect(getForegroundProcess).toHaveBeenCalledTimes(2)
+    })
+
+    it('settles a pending title exit when command completion proves the agent returned to shell', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-command-finished-exit', { awaitsRegistration: false })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      runtime.onPtyData('pty-1', '\x1b]0;⠋ bichir\x07', 100)
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      batches.length = 0
+
+      const getForegroundProcess = vi.fn().mockResolvedValue('codex')
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess
+      })
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 101)
+
+      await vi.waitFor(() => expect(getForegroundProcess).toHaveBeenCalledOnce())
+      await vi.waitFor(() =>
+        expect(batches.flatMap((batch) => batch.facts)).toEqual([
+          { kind: 'title', normalizedTitle: 'bichir', rawTitle: 'bichir' }
+        ])
+      )
+
+      runtime.onPtyData('pty-1', '\x1b]133;D;0\x07', 102)
+
+      expect(batches.flatMap((batch) => batch.facts)).toEqual([
+        { kind: 'title', normalizedTitle: 'bichir', rawTitle: 'bichir' },
+        {
+          kind: 'agent-exited',
+          executionHostConfirmed: true,
+          incarnationId: 'inc-command-finished-exit'
+        },
+        { kind: 'command-finished', exitCode: 0 }
+      ])
+    })
+
+    it('settles a pending title exit from a daemon-relayed command completion', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-daemon-command-finished-exit', {
+        awaitsRegistration: false
+      })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      runtime.onPtyData('pty-1', '\x1b]0;⠋ bichir\x07', 100)
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      batches.length = 0
+
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess: vi.fn().mockResolvedValue('codex')
+      })
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 101)
+      await vi.waitFor(() => expect(batches).toHaveLength(1))
+
+      runtime.emitDaemonPtyTransientFact('pty-1', { kind: 'command-finished', exitCode: 0 })
+
+      expect(batches.flatMap((batch) => batch.facts)).toEqual([
+        { kind: 'title', normalizedTitle: 'bichir', rawTitle: 'bichir' },
+        {
+          kind: 'agent-exited',
+          executionHostConfirmed: true,
+          incarnationId: 'inc-daemon-command-finished-exit'
+        },
+        { kind: 'command-finished', exitCode: 0 }
+      ])
+    })
+
+    it('drops a pending title exit when fresh agent-title evidence arrives', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-renewed-agent-title', { awaitsRegistration: false })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      runtime.onPtyData('pty-1', '\x1b]0;⠋ bichir\x07', 100)
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      batches.length = 0
+
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess: vi.fn().mockResolvedValue('codex')
+      })
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 101)
+      await vi.waitFor(() => expect(batches).toHaveLength(1))
+      runtime.onPtyData('pty-1', '\x1b]0;Codex ready\x07', 102)
+      runtime.onPtyData('pty-1', '\x1b]133;D;0\x07', 103)
+
+      expect(batches.flatMap((batch) => batch.facts)).not.toContainEqual(
+        expect.objectContaining({ kind: 'agent-exited' })
+      )
+    })
+
+    it('drops a pending title exit after the PTY incarnation changes', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-pending-exit-old', { awaitsRegistration: false })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      runtime.onPtyData('pty-1', '\x1b]0;⠋ bichir\x07', 100)
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      batches.length = 0
+
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess: vi.fn().mockResolvedValue('codex')
+      })
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 101)
+      await vi.waitFor(() => expect(batches).toHaveLength(1))
+      const pty = (
+        runtime as unknown as {
+          ptysById: Map<string, { incarnationId: string | null }>
+        }
+      ).ptysById.get('pty-1')
+      if (!pty) {
+        throw new Error('missing PTY fixture')
+      }
+      pty.incarnationId = 'inc-pending-exit-new'
+
+      runtime.onPtyData('pty-1', '\x1b]133;D;0\x07', 102)
+
+      expect(batches.flatMap((batch) => batch.facts)).not.toContainEqual(
+        expect.objectContaining({ kind: 'agent-exited' })
+      )
     })
 
     it('does not confirm an agent exit from a foreground read predating its title', async () => {
@@ -10457,6 +10616,145 @@ describe('OrcaRuntimeService', () => {
         expect(batches.flatMap((batch) => batch.facts)).toContainEqual({ kind: 'agent-exited' })
       )
       expect(getForegroundProcess).toHaveBeenCalledOnce()
+    })
+
+    it('does not confirm an agent exit when the SSH host is unverifiable', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID, 'conn-1')
+      syncSinglePty(runtime)
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      const getForegroundProcess = vi.fn(() => {
+        throw new TypeError('getForegroundProcess is unavailable')
+      })
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess
+      })
+
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 100)
+      await vi.waitFor(() => expect(getForegroundProcess).toHaveBeenCalledOnce())
+      await Promise.resolve()
+
+      expect(batches.flatMap((batch) => batch.facts)).not.toContainEqual({ kind: 'agent-exited' })
+    })
+
+    it('does not confirm when the SSH host becomes unverifiable during the foreground read', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID, 'conn-1')
+      syncSinglePty(runtime)
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      let resolveForeground!: (process: string) => void
+      const foregroundRead = new Promise<string>((resolve) => {
+        resolveForeground = resolve
+      })
+      const getForegroundProcess = vi.fn(() => foregroundRead)
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess
+      })
+
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 100)
+      await vi.waitFor(() => expect(getForegroundProcess).toHaveBeenCalledOnce())
+      runtime.markPtyLivenessUnverifiable('pty-1', 'the SSH provider disconnected')
+      resolveForeground('zsh')
+      await Promise.resolve()
+
+      expect(batches.flatMap((batch) => batch.facts)).not.toContainEqual({ kind: 'agent-exited' })
+    })
+
+    it('confirms a host-certified SSH exit that races the foreground read', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID, 'conn-1')
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-ssh-exit', { awaitsRegistration: false })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      let resolveForeground!: (process: string) => void
+      const foregroundRead = new Promise<string>((resolve) => {
+        resolveForeground = resolve
+      })
+      const getForegroundProcess = vi.fn(() => foregroundRead)
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess
+      })
+
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 100)
+      await vi.waitFor(() => expect(getForegroundProcess).toHaveBeenCalledOnce())
+      runtime.onPtyExit('pty-1', -1, 'inc-ssh-exit', { hostExitConfirmed: true })
+      resolveForeground('zsh')
+
+      await vi.waitFor(() =>
+        expect(batches.flatMap((batch) => batch.facts)).toContainEqual({
+          kind: 'agent-exited',
+          executionHostConfirmed: true,
+          incarnationId: 'inc-ssh-exit'
+        })
+      )
+    })
+
+    it('still confirms a local agent exit if the PTY disconnects during the foreground read', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      runtime.registerPty('pty-1', TEST_WORKTREE_ID)
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-local-exit', { awaitsRegistration: false })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      let resolveForeground!: (process: string) => void
+      const foregroundRead = new Promise<string>((resolve) => {
+        resolveForeground = resolve
+      })
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess: vi.fn(() => foregroundRead)
+      })
+
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 100)
+      runtime.onPtyExit('pty-1', 0, 'inc-local-exit')
+      resolveForeground('zsh')
+
+      await vi.waitFor(() =>
+        expect(batches.flatMap((batch) => batch.facts)).toContainEqual({
+          kind: 'agent-exited',
+          executionHostConfirmed: true,
+          incarnationId: 'inc-local-exit'
+        })
+      )
+    })
+
+    it('drops a confirmed exit from a replaced PTY incarnation', async () => {
+      const { runtime, batches } = createSideEffectRuntime()
+      syncSinglePty(runtime)
+      runtime.onPtySpawned('pty-1', 'inc-old', { awaitsRegistration: false })
+      runtime.ingestSyntheticTitleFrame('pty-1', '\x1b]0;Codex ready\x07')
+      let resolveForeground!: (process: string) => void
+      const foregroundRead = new Promise<string>((resolve) => {
+        resolveForeground = resolve
+      })
+      runtime.setPtyController({
+        write: () => true,
+        kill: () => true,
+        getForegroundProcess: vi.fn(() => foregroundRead)
+      })
+
+      runtime.onPtyData('pty-1', '\x1b]0;bichir\x07', 100)
+      const pty = (
+        runtime as unknown as {
+          ptysById: Map<string, { incarnationId: string | null }>
+        }
+      ).ptysById.get('pty-1')
+      if (!pty) {
+        throw new Error('missing PTY fixture')
+      }
+      pty.incarnationId = 'inc-new'
+      resolveForeground('zsh')
+      await Promise.resolve()
+
+      expect(batches.flatMap((batch) => batch.facts)).not.toContainEqual(
+        expect.objectContaining({ kind: 'agent-exited' })
+      )
     })
 
     it('aligns a restored session and pre-response bytes to the provider sequence', async () => {
@@ -15475,7 +15773,7 @@ describe('OrcaRuntimeService', () => {
   })
 
   it('adopts renderer pane identity for remote runtime terminal creates', async () => {
-    const spawn = vi.fn().mockResolvedValue({ id: 'pty-bg' })
+    const spawn = vi.fn().mockResolvedValue({ id: 'pty-bg', incarnationId: 'inc-remote-create' })
     const runtime = new OrcaRuntimeService(store)
     const tabId = 'tab-remote-runtime'
     const leafId = '11111111-1111-4111-8111-111111111111'
@@ -15486,7 +15784,7 @@ describe('OrcaRuntimeService', () => {
       getForegroundProcess: async () => null
     })
 
-    await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`, {
+    const terminal = await runtime.createTerminal(`path:${TEST_WORKTREE_PATH}`, {
       focus: false,
       tabId,
       leafId,
@@ -15500,6 +15798,7 @@ describe('OrcaRuntimeService', () => {
       (spawn.mock.calls[0]?.[0] as { env?: Record<string, string> } | undefined)?.env ?? {}
     expect(spawnedEnv.ORCA_TAB_ID).toBe(tabId)
     expect(spawnedEnv.ORCA_PANE_KEY).toBe(`${tabId}:${leafId}`)
+    expect(terminal.incarnationId).toBe('inc-remote-create')
   })
 
   it('does not adopt web mirror ids as host terminal ids', async () => {
