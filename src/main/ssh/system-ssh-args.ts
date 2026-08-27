@@ -50,9 +50,24 @@ export function buildSshArgs(target: SshTarget, options?: SystemSshBuildArgsOpti
   }
 
   const useConfigHost = shouldUseOpenSshConfigHost(target)
+  const resolvedEndpoint = getResolvedEndpoint(target, options)
+  const configHost = target.configHost || target.host
+  const useStoredEndpoint = shouldUseStoredEndpoint(target, resolvedEndpoint)
+  const endpoint = useStoredEndpoint
+    ? { hostname: target.host, port: target.port, user: target.username }
+    : resolvedEndpoint
 
-  if (!useConfigHost && target.port !== 22) {
-    args.push('-p', String(target.port))
+  if ((!useConfigHost && target.port !== 22) || (endpoint !== undefined && endpoint.port !== 22)) {
+    args.push('-p', String(endpoint?.port ?? target.port))
+  }
+
+  if (endpoint) {
+    if (endpoint.hostname && endpoint.hostname !== configHost) {
+      args.push('-o', `Hostname=${endpoint.hostname}`)
+    }
+    if (endpoint.user && (useStoredEndpoint || endpoint.user !== target.username)) {
+      args.push('-l', endpoint.user)
+    }
   }
 
   if (!useConfigHost && target.identityFile) {
@@ -81,10 +96,13 @@ export function buildSshArgs(target: SshTarget, options?: SystemSshBuildArgsOpti
     args.push('-o', `ProxyCommand=${target.proxyCommand}`)
   }
 
-  const host = target.configHost || target.host
   // Why: OpenSSH owns User for config-backed aliases; imported fallback values
   // must not override a fresh wildcard, Include, or Match result.
-  const userHost = useConfigHost ? host : target.username ? `${target.username}@${host}` : host
+  const userHost = useConfigHost
+    ? configHost
+    : target.username
+      ? `${target.username}@${configHost}`
+      : configHost
   args.push('--', userHost)
 
   return args
@@ -177,6 +195,46 @@ function shouldUseOpenSshConfigHost(target: SshTarget): boolean {
     return false
   }
   return isOpenSshConfigBackedTarget(target)
+}
+
+function getResolvedEndpoint(
+  target: SshTarget,
+  options?: SystemSshBuildArgsOptions
+): SystemSshResolvedConfig | undefined {
+  if (!shouldUseOpenSshConfigHost(target) || !options?.resolvedConfig) {
+    return undefined
+  }
+
+  // Why: ssh -G is the current OpenSSH authority for config-backed targets;
+  // imported fields may contain schema defaults or stale concrete-block values.
+  return options.resolvedConfig
+}
+
+function shouldUseStoredEndpoint(
+  target: SshTarget,
+  resolvedEndpoint: SystemSshResolvedConfig | undefined
+): boolean {
+  if (!resolvedEndpoint || !shouldUseOpenSshConfigHost(target)) {
+    return false
+  }
+
+  const alias = (target.configHost || target.host).trim().toLowerCase()
+  const resolvedHostname = resolvedEndpoint.hostname.trim().toLowerCase()
+  const hasEffectiveProxy =
+    resolvedEndpoint.proxyUseFdpass === true ||
+    resolvedEndpoint.proxyCommand != null ||
+    resolvedEndpoint.proxyJump != null
+  if (!hasEffectiveProxy || resolvedHostname !== alias) {
+    return false
+  }
+
+  // Why: a wildcard proxy can keep system SSH active after the concrete alias
+  // block disappears; in that shape ssh -G returns the alias/default endpoint.
+  return (
+    target.host.trim().toLowerCase() !== resolvedHostname ||
+    target.port !== resolvedEndpoint.port ||
+    target.username.trim() !== (resolvedEndpoint.user?.trim() ?? '')
+  )
 }
 
 export function isOpenSshConfigBackedTarget(
