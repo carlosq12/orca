@@ -296,27 +296,25 @@ export default function TabGroupSplitLayout({
         // so disabling it is the simplest fix.
         autoScroll={false}
       >
-        {/* Why: the 10px drag strip sits ABOVE the split layout — lifted out of
-          each pane — so vertical split resize handles don't extend into the
-          window-drag region at the top. Only the split layout's own panes
-          own the resize handles, while this strip keeps the whole top of the
-          center column draggable regardless of how the splits are arranged.
-          Why 4px specifically: pairs with the 32px tab row below so the
-          total top-band is 36px, matching the sibling `titlebar-left` above
-          the sidebar. Keep this small — it's just enough drag surface above
-          the tabs without opening a visible gap between the window top and
-          the tab chrome. Without this, the tab row's bottom border falls short
-          of the sidebar header's and the seam between columns reads as off.
-          Why `border-l` on the wrapper: paint the single full-height divider
-          between the left sidebar and the terminal area, regardless of split
-          state. The leftmost pane suppresses its own `border-l` via
-          `touchesLeftEdge`, so the seam is always exactly 1px — previously
-          both painted and stacked into a 2px bar below the drag strip. */}
+        {/* Why: this drag strip is lifted ABOVE the split layout so vertical
+          split-resize handles can't extend into the window-drag region; it
+          keeps the whole top draggable regardless of split arrangement.
+          Why split-conditional height: top band totals 36px. Split → 4px strip
+          + 32px rows carries the shared cross-pane seam; unsplit → collapses to
+          0 so the single row is full 36px (no lip above the active tab).
+          Why `bg-worktree-sidebar`: match the sibling `titlebar-left` tint so
+          the visible (split-only) strip reads as one continuous band.
+          Why `border-l` here: paint the single 1px sidebar/terminal divider
+          regardless of split state — the leftmost pane suppresses its own
+          `border-l`, avoiding the previous 2px double seam. */}
         <div
           ref={dragSplit.setDragRootNode}
           className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden border-l border-border"
         >
-          <div className="h-[4px] shrink-0 bg-card" data-terminal-focus-release-surface="true" />
+          <div
+            className={`${hasSplits ? 'h-[4px]' : 'h-0'} shrink-0 bg-worktree-sidebar`}
+            data-terminal-focus-release-surface="true"
+          />
           <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
             <SplitNode
               node={layout}
