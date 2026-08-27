@@ -814,6 +814,7 @@ function WorktreeJumpPaletteContent({
   const hideWorkspacesFromOtherDevices = useAppStore((s) => s.hideWorkspacesFromOtherDevices)
   const showSleepingWorkspaces = useAppStore((s) => s.showSleepingWorkspaces)
   const alwaysShowDefaultBranchWorkspace = useAppStore((s) => s.alwaysShowDefaultBranchWorkspace)
+  const pendingReconnectWorktreeIdList = useAppStore((s) => s.pendingReconnectWorktreeIds)
   const lastVisitedAtByWorktreeId = useAppStore((s) => s.lastVisitedAtByWorktreeId)
   const workspacePortScan = useAppStore((s) => s.workspacePortScan?.result ?? null)
   const openNewBrowserTabInActiveWorkspace = useAppStore(
@@ -1001,6 +1002,11 @@ function WorktreeJumpPaletteContent({
         : EMPTY_PAIRED_DEVICE_IDS_BY_ENVIRONMENT,
     [hideWorkspacesFromOtherDevices, runtimeEnvironments, runtimeStatusByEnvironmentId]
   )
+  // Same startup-reconnect exemption as the sidebar sweep. #16247
+  const pendingReconnectWorktreeIds = useMemo(
+    () => new Set(pendingReconnectWorktreeIdList),
+    [pendingReconnectWorktreeIdList]
+  )
 
   // Why: empty-query mirrors sidebar filters so Search opens on the same quiet list; typed search widens to global non-archived scope.
   const emptyQueryVisibleWorktrees = useMemo(
@@ -1042,7 +1048,8 @@ function WorktreeJumpPaletteContent({
             tabsByWorktree,
             ptyIdsByTabId,
             browserTabsByWorktree,
-            worktreeIdsWithLiveAgent
+            worktreeIdsWithLiveAgent,
+            pendingReconnectWorktreeIds
           )
         ) {
           return false
@@ -1063,7 +1070,8 @@ function WorktreeJumpPaletteContent({
       ptyIdsByTabId,
       showSleepingWorkspaces,
       tabsByWorktree,
-      worktreeIdsWithLiveAgent
+      worktreeIdsWithLiveAgent,
+      pendingReconnectWorktreeIds
     ]
   )
 
