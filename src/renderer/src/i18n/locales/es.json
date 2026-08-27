@@ -12730,7 +12730,7 @@
             "6ed43cb0e0": "tablero.spec.ts",
             "24fedd5a52": "iniciar sesión.spec.ts",
             "8279e9d95b": "Ejecutando 12 pruebas",
-            "6218a9014d": "prueba de dramaturgo pnpm",
+            "6218a9014d": "pnpm playwright test",
             "04d54d50ec": "orca · zsh",
             "1aa8a9a24a": "Terminal divisible",
             "2a7cfc82c8": "Vinculado a GH #1842",
@@ -14048,7 +14048,7 @@
           "6b802ecc99": "Hora",
           "b08ccb4d06": "cada hora",
           "8cc026fd73": "semanalmente",
-          "c3e39e17cf": "costumbre"
+          "c3e39e17cf": "Personalizado"
         },
         "AutomationTimeField": {
           "39ec1383f6": "mañana o tarde",

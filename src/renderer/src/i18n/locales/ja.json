@@ -11758,8 +11758,8 @@
           }
         },
         "PetOverlay": {
-          "de932b0e8f": "@keyframes ペットボブ { 0%,100% { 変換:translateY(0); } 50% { 変換:translateY(-4px); } }",
-          "4712d196c6": "@keyframes pet-{{value0}} { from { 背景位置: {{value1}}px {{value2}}px; } から { 背景位置: {{value3}}px {{value4}}px; } }"
+          "de932b0e8f": "@keyframes pet-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }",
+          "4712d196c6": "@keyframes pet-{{value0}} { from { background-position: {{value1}}px {{value2}}px; } to { background-position: {{value3}}px {{value4}}px; } }"
         }
       },
       "onboarding": {
@@ -11943,7 +11943,7 @@
         },
         "OnboardingTourStep": {
           "3f9586c043": "ツアーに参加する",
-          "60c5576353": "出口ツアー"
+          "60c5576353": "ツアーを終了"
         },
         "RepoStep": {
           "e8fdb36338": "repos をスキャンしています。クリックして停止します。",

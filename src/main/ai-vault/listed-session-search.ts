@@ -38,6 +38,17 @@ export function clearListedAiVaultSessions(): void {
   lastListedSessions = []
 }
 
+type ListedSessionMessageIndexQueue = {
+  pending: readonly AiVaultSession[] | null
+  inflight: Promise<void> | null
+}
+
+const listedSessionMessageIndexByPath = new Map<string, ListedSessionMessageIndexQueue>()
+
+export function resetListedSessionMessageIndexQueue(): void {
+  listedSessionMessageIndexByPath.clear()
+}
+
 export function syncDurableSessionIndex(result: AiVaultListResult): void {
   try {
     getAiVaultSessionFtsStore(join(app.getPath('userData'), 'ai-vault-session-fts.sqlite')).sync(
@@ -49,12 +60,37 @@ export function syncDurableSessionIndex(result: AiVaultListResult): void {
   void indexListedSessionMessages(result.sessions)
 }
 
-async function indexListedSessionMessages(sessions: readonly AiVaultSession[]): Promise<void> {
-  try {
-    const store = await getAiVaultSessionMessageFtsStore(messageFtsDbPath())
-    await store.sync(sessions)
-  } catch (error) {
-    console.warn('[ai-vault] Failed to update message FTS index:', error)
+// Why: list IPC is fire-and-forget; overlapping scans must share one exclusive
+// sync per db path so the cached store never opens two transactions at once.
+export function indexListedSessionMessages(sessions: readonly AiVaultSession[]): Promise<void> {
+  const dbPath = messageFtsDbPath()
+  let queue = listedSessionMessageIndexByPath.get(dbPath)
+  if (!queue) {
+    queue = { pending: null, inflight: null }
+    listedSessionMessageIndexByPath.set(dbPath, queue)
+  }
+  queue.pending = sessions
+  if (!queue.inflight) {
+    queue.inflight = drainListedSessionMessageIndex(dbPath, queue).finally(() => {
+      queue.inflight = null
+    })
+  }
+  return queue.inflight
+}
+
+async function drainListedSessionMessageIndex(
+  dbPath: string,
+  queue: ListedSessionMessageIndexQueue
+): Promise<void> {
+  while (queue.pending) {
+    const batch = queue.pending
+    queue.pending = null
+    try {
+      const store = await getAiVaultSessionMessageFtsStore(dbPath)
+      await store.sync(batch)
+    } catch (error) {
+      console.warn('[ai-vault] Failed to update message FTS index:', error)
+    }
   }
 }
 
