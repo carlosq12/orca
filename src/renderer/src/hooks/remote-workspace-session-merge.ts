@@ -1,6 +1,7 @@
 import type { TerminalTab } from '../../../shared/terminal-tab-types'
 import type { WorkspaceSessionState } from '../../../shared/workspace-session-state-types'
 import type { ExecutionHostId } from '../../../shared/execution-host'
+import { mergeClosedTerminalTabTombstones } from '../../../shared/closed-terminal-tab-tombstones'
 import { worktreeWorkspaceKey } from '../../../shared/workspace-scope'
 import { splitWorktreeId } from '../../../shared/worktree/id'
 import {
@@ -33,6 +34,23 @@ export function mergeDirectSshRemoteWorkspaceSession(
       .flatMap((worktreeId) => liveTabsByWorktree[worktreeId] ?? [])
       .map((tab) => [tab.id, tab])
   )
+  // Why merged first: a tombstone from either side must beat that same side's
+  // stale tab list. A live local tab overrides its own tombstone for THIS
+  // merge pass — the id is a uuid, so a live tab under a tombstoned id means
+  // the tombstone is stale (e.g. a close that was undone before it ever
+  // persisted), not a revival. This is not a durable deletion: it is
+  // recomputed every pass while the tab stays live, because hydration
+  // re-unions the store's own tombstone map back in afterwards.
+  const closedTombstones = Object.fromEntries(
+    Object.entries(
+      mergeClosedTerminalTabTombstones(
+        current.closedTerminalTabTombstonesByTabId,
+        remote.closedTerminalTabTombstonesByTabId,
+        Date.now()
+      )
+    ).filter(([tabId]) => !currentTabsById.has(tabId))
+  )
+  const isTombstoned = (tabId: string): boolean => tabId in closedTombstones
   const locallyPreservedTabIds = new Set<string>()
   const localTabsFor = (worktreeId: string): TerminalTab[] =>
     liveTabsByWorktree[worktreeId] ?? current.tabsByWorktree[worktreeId] ?? []
@@ -92,19 +110,21 @@ export function mergeDirectSshRemoteWorkspaceSession(
   const tabsByWorktree = Object.fromEntries(
     orderedWorktreeIds.map((worktreeId) => {
       const remoteTabs = remote.tabsByWorktree[worktreeId] ?? []
-      const reconciled = remoteTabs.map((tab) => {
-        const local = currentTabsById.get(tab.id)
-        if (
-          !local ||
-          ((local.generation ?? 0) <= (tab.generation ?? 0) &&
-            !local.pendingActivationSpawn &&
-            !preserveLocalTerminalTabIds.has(tab.id))
-        ) {
-          return tab
-        }
-        locallyPreservedTabIds.add(tab.id)
-        return preserveNewerLocalTerminalFields(tab, local)
-      })
+      const reconciled = remoteTabs
+        .filter((tab) => !isTombstoned(tab.id))
+        .map((tab) => {
+          const local = currentTabsById.get(tab.id)
+          if (
+            !local ||
+            ((local.generation ?? 0) <= (tab.generation ?? 0) &&
+              !local.pendingActivationSpawn &&
+              !preserveLocalTerminalTabIds.has(tab.id))
+          ) {
+            return tab
+          }
+          locallyPreservedTabIds.add(tab.id)
+          return preserveNewerLocalTerminalFields(tab, local)
+        })
       for (const tab of reconciled) {
         emittedTabIds.add(tab.id)
       }
@@ -126,6 +146,9 @@ export function mergeDirectSshRemoteWorkspaceSession(
       // been told about the tab, so it is not host-unknown.
       const hostUnknown = localTabsFor(worktreeId).filter((tab) => {
         if (remoteKnownTabIds.has(tab.id) || emittedTabIds.has(tab.id)) {
+          return false
+        }
+        if (isTombstoned(tab.id)) {
           return false
         }
         const localSessionId = current.remoteSessionIdsByTabId?.[tab.id]
@@ -179,7 +202,7 @@ export function mergeDirectSshRemoteWorkspaceSession(
     ),
     ...Object.fromEntries(
       Object.entries(remote.terminalLayoutsByTabId).filter(
-        ([tabId]) => !locallyPreservedTabIds.has(tabId)
+        ([tabId]) => !locallyPreservedTabIds.has(tabId) && !isTombstoned(tabId)
       )
     )
   }
@@ -216,11 +239,28 @@ export function mergeDirectSshRemoteWorkspaceSession(
       : activeWorktreeId
         ? worktreeWorkspaceKey(activeWorktreeId)
         : null,
-    activeTabId: activeOutsideTarget ? current.activeTabId : remote.activeTabId,
-    tabsByWorktree: {
-      ...omitTargetWorktrees(current.tabsByWorktree),
-      ...tabsByWorktree
-    },
+    // Why nulling here is still safe despite the null-deselect contract above:
+    // hydration re-picks a valid tab whenever activeTabId is null, and the
+    // duplicate-tab repair pass already tolerates a null activeTabId — so a
+    // tombstoned id is treated the same as a deliberate deselect rather than
+    // surfacing a dead reference downstream.
+    activeTabId:
+      !activeOutsideTarget && remote.activeTabId != null && isTombstoned(remote.activeTabId)
+        ? null
+        : activeOutsideTarget
+          ? current.activeTabId
+          : remote.activeTabId,
+    // Why sweeping the WHOLE map (not just replaceWorktreeIds) is safe: this
+    // function's sole caller applies the merge through target-scoped
+    // hydration, which replaces only `workspaceKeys` (targetScopedWorkspaceHydrationPatch
+    // in workspace-terminal-hydration-patch.ts) — so an out-of-scope worktree
+    // entry produced here is never consumed, and filtering it too costs nothing.
+    tabsByWorktree: Object.fromEntries(
+      Object.entries({
+        ...omitTargetWorktrees(current.tabsByWorktree),
+        ...tabsByWorktree
+      }).map(([worktreeId, tabs]) => [worktreeId, tabs.filter((tab) => !isTombstoned(tab.id))])
+    ),
     terminalLayoutsByTabId,
     activeWorktreeIdsOnShutdown: [
       ...(current.activeWorktreeIdsOnShutdown ?? []).filter((id) => !replaceWorktreeIds.has(id)),
@@ -236,7 +276,15 @@ export function mergeDirectSshRemoteWorkspaceSession(
           return localActiveTabId == null ? [] : [[worktreeId, localActiveTabId] as const]
         })
       ),
-      ...remote.activeTabIdByWorktree
+      // Why nulling a tombstoned entry is safe here too: same reasoning as
+      // activeTabId above — hydration re-picks a valid tab and the
+      // duplicate-tab repair pass tolerates the null.
+      ...Object.fromEntries(
+        Object.entries(remote.activeTabIdByWorktree ?? {}).map(([worktreeId, tabId]) => [
+          worktreeId,
+          tabId != null && isTombstoned(tabId) ? null : tabId
+        ])
+      )
     },
     remoteSessionIdsByTabId: {
       ...Object.fromEntries(
@@ -246,7 +294,7 @@ export function mergeDirectSshRemoteWorkspaceSession(
       ),
       ...Object.fromEntries(
         Object.entries(remote.remoteSessionIdsByTabId ?? {}).filter(
-          ([tabId]) => !locallyPreservedTabIds.has(tabId)
+          ([tabId]) => !locallyPreservedTabIds.has(tabId) && !isTombstoned(tabId)
         )
       )
     },
@@ -257,7 +305,9 @@ export function mergeDirectSshRemoteWorkspaceSession(
     defaultTerminalTabsAppliedByWorktreeId: {
       ...omitTargetWorktrees(current.defaultTerminalTabsAppliedByWorktreeId),
       ...remote.defaultTerminalTabsAppliedByWorktreeId
-    }
+    },
+    closedTerminalTabTombstonesByTabId:
+      Object.keys(closedTombstones).length > 0 ? closedTombstones : undefined
   }
 }
 
