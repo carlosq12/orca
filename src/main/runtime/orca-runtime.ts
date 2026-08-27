@@ -2261,6 +2261,7 @@ function resolveTerminalPresentation(opts: {
 }
 
 type RuntimeNotifier = {
+  rendererGraphPublished?(windowId: number): void
   worktreesChanged(repoId: string, renamed?: { oldWorktreeId: string; newWorktreeId: string }): void
   worktreeBaseStatus?(event: WorktreeBaseStatusEvent): void
   worktreeRemoteBranchConflict?(event: WorktreeRemoteBranchConflictEvent): void
@@ -3151,6 +3152,10 @@ export class OrcaRuntimeService {
   private headlessGraphFallbackAvailable = false
   private pendingHeadlessPromotionWindowId: number | null = null
   private rendererGeneration: string | null = null
+  // Only a live renderer whose notification frame failed may heal with the last accepted generation.
+  private sameGenerationGraphRecoveryAllowed = false
+  /** Window whose graph was retired when the window closed; only a fresh attachWindow() revives it. */
+  private retiredGraphWindowId: number | null = null
   private readonly graphReloadLifecycle = new RuntimeGraphReloadLifecycle({
     timeoutMs: RUNTIME_GRAPH_RELOAD_TIMEOUT_MS,
     onSettled: ({ revision, windowId, outcome, durationMs }) => {
@@ -7140,10 +7145,13 @@ export class OrcaRuntimeService {
       // headless authority; accepting that late healthy graph is self-healing.
       this.attachWindow(windowId)
     }
-    if (this.authoritativeWindowId === null) {
-      this.authoritativeWindowId = windowId
+    if (windowId === this.retiredGraphWindowId && windowId !== this.authoritativeWindowId) {
+      // Why: the window that owned this graph closed, so a late publish from its
+      // renderer must not re-take the authority the next window has to claim.
+      // An explicit attachWindow() re-binding clears this by restoring authority.
+      throw new Error('Runtime graph publisher belongs to a retired window')
     }
-    if (windowId !== this.authoritativeWindowId) {
+    if (this.authoritativeWindowId !== null && windowId !== this.authoritativeWindowId) {
       throw new Error('Runtime graph publisher does not match the authoritative window')
     }
     const rendererGeneration =
@@ -7155,10 +7163,17 @@ export class OrcaRuntimeService {
     if (
       typeof rendererGeneration === 'string' &&
       rendererGeneration === this.rendererGeneration &&
-      this.graphStatus !== 'ready'
+      this.graphStatus !== 'ready' &&
+      !this.sameGenerationGraphRecoveryAllowed
     ) {
+      // Only an explicit frame-unavailable failure proves the last document may heal;
+      // a reload timeout or process exit must keep its superseded generation fenced.
       throw new Error('Runtime graph publisher belongs to a superseded renderer generation')
     }
+    // Why after the fences: a rejected publication used to keep the authority it
+    // took on the way in, pinning the graph to a window that could never publish.
+    this.authoritativeWindowId = windowId
+    this.sameGenerationGraphRecoveryAllowed = false
     if (windowId === HEADLESS_RUNTIME_WINDOW_ID) {
       this.headlessGraphFallbackAvailable = true
       this.rendererGeneration = null
@@ -7356,6 +7371,9 @@ export class OrcaRuntimeService {
     }
     if (rendererGeneration !== undefined) {
       this.rendererGeneration = rendererGeneration
+    }
+    if (windowId !== HEADLESS_RUNTIME_WINDOW_ID) {
+      this.notifier?.rendererGraphPublished?.(windowId)
     }
     for (const leaf of this.leaves.values()) {
       this.adoptPreAllocatedHandle(leaf)
@@ -31861,6 +31879,7 @@ export class OrcaRuntimeService {
     // Why: the rebuilt graph decides whether an incarnation survived; do not stale proven process identities before that comparison.
     this.rendererGraphEpoch += 1
     this.graphStatus = 'reloading'
+    this.sameGenerationGraphRecoveryAllowed = false
     const revision = this.graphReloadLifecycle.begin(windowId)
     this.setTerminalSideEffectConsumerAvailable(false)
     this.rememberDetachedPreAllocatedLeaves()
@@ -31920,13 +31939,14 @@ export class OrcaRuntimeService {
       this.pendingHeadlessPromotionWindowId = null
     }
     this.graphStatus = 'ready'
+    this.sameGenerationGraphRecoveryAllowed = false
     this.setTerminalSideEffectConsumerAvailable(windowId !== HEADLESS_RUNTIME_WINDOW_ID)
     this.refreshWritableFlags()
   }
 
   markGraphReloadFailed(
     windowId: number,
-    _reason: 'renderer-frame-unavailable' | 'renderer-process-gone'
+    reason: 'renderer-frame-unavailable' | 'renderer-process-gone'
   ): void {
     if (windowId !== this.authoritativeWindowId) {
       return
@@ -31935,6 +31955,7 @@ export class OrcaRuntimeService {
       this.beginGraphReload(windowId)
     }
     this.graphReloadLifecycle.settleActive('failure')
+    this.sameGenerationGraphRecoveryAllowed = reason === 'renderer-frame-unavailable'
     this.transitionGraphReloadToTerminalState(windowId)
   }
 
@@ -31943,12 +31964,17 @@ export class OrcaRuntimeService {
       this.authoritativeWindowId === HEADLESS_RUNTIME_WINDOW_ID &&
       windowId === this.pendingHeadlessPromotionWindowId
     ) {
+      this.retiredGraphWindowId = windowId
       this.pendingHeadlessPromotionWindowId = null
       return
     }
     if (windowId !== this.authoritativeWindowId) {
       return
     }
+    // Why: this runs when the window itself closed, so its renderer is finished
+    // publishing — record that before any branch drops the authority binding.
+    this.retiredGraphWindowId = windowId
+    this.sameGenerationGraphRecoveryAllowed = false
     this.graphReloadLifecycle.settleActive('cancelled')
     if (this.shouldRestoreHeadlessGraph(windowId)) {
       this.pendingHeadlessPromotionWindowId = null
@@ -31977,6 +32003,7 @@ export class OrcaRuntimeService {
     if (windowId !== this.authoritativeWindowId || this.graphStatus !== 'reloading') {
       return
     }
+    this.sameGenerationGraphRecoveryAllowed = false
     this.transitionGraphReloadToTerminalState(windowId)
   }
 
@@ -32007,6 +32034,7 @@ export class OrcaRuntimeService {
     this.authoritativeWindowId = HEADLESS_RUNTIME_WINDOW_ID
     this.graphStatus = 'ready'
     this.rendererGeneration = null
+    this.sameGenerationGraphRecoveryAllowed = false
     this.setTerminalSideEffectConsumerAvailable(false)
     this.tabs.clear()
     this.leaves.clear()
