@@ -904,7 +904,10 @@ import {
 } from '../project-runtime-git-options'
 import { resolveLocalProjectRuntimeForWorktreeId } from '../local-project-runtime-resolution'
 import type { ProjectExecutionRuntimeResolution } from '../../shared/project-execution-runtime'
-import { resolveTerminalOrchestrationCliCommand } from './orchestration/cli-command'
+import {
+  resolveTerminalOrchestrationCliCommand,
+  type OrchestrationCliCommand
+} from './orchestration/cli-command'
 import {
   scanLocalRepoWorktreesForResolution,
   type RuntimeWorktreeScanResult
@@ -4458,6 +4461,9 @@ export class OrcaRuntimeService {
     if (targetChanged) {
       const target = await this.resolveAutomationTarget(updates, current)
       assertAutomationRunContextMatchesRepo(updates.runContext, target.repo)
+      if (!hasRuntimeAutomationUpdateValue(updates, 'runContext')) {
+        assertAutomationRunContextMatchesRepo(current.runContext, target.repo)
+      }
       if (patch.reuseSession === true && target.workspaceMode !== 'existing') {
         throw new Error('Session reuse requires an existing workspace target.')
       }
@@ -14777,7 +14783,7 @@ export class OrcaRuntimeService {
       : undefined
   }
 
-  getTerminalOrchestrationCliCommand(handle: string): 'orca' | 'orca-ide' {
+  getTerminalOrchestrationCliCommand(handle: string): OrchestrationCliCommand {
     let pty: RuntimePtyWorktreeRecord | null = null
     try {
       const ptyId = this.resolveLeafForHandle(handle)?.ptyId
@@ -14794,7 +14800,8 @@ export class OrcaRuntimeService {
       worktreeId: pty.worktreeId,
       projectRuntime: this.store
         ? resolveLocalProjectRuntimeForWorktreeId(this.requireStore(), pty.worktreeId)
-        : undefined
+        : undefined,
+      devMode: !getAppEnvironment().isPackaged()
     })
   }
 
@@ -30704,7 +30711,16 @@ export class OrcaRuntimeService {
           try {
             await this.closeMobileSessionTab(`id:${pty.pty.worktreeId}`, tabId)
           } catch (error) {
-            if (!(error instanceof Error) || error.message !== 'workspace_session_unavailable') {
+            // Why: the PTY stop above already confirmed the exit, and the exit
+            // handler retires the HUB surface before this cleanup runs — a
+            // missing tab here means cleanup already happened, not a live
+            // process. Unlike the pre-kill branch above, this throw must not
+            // fail the close (worker-release regression: release_unknown).
+            if (
+              !(error instanceof Error) ||
+              (error.message !== 'workspace_session_unavailable' &&
+                error.message !== 'tab_not_found')
+            ) {
               throw error
             }
             this.notifier?.closeTerminal(tabId)

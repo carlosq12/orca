@@ -1815,6 +1815,28 @@ describe('OrcaRuntimeService.dedupeWorktreeCreate', () => {
 })
 
 describe('OrcaRuntimeService', () => {
+  it('uses orca-dev for an unpackaged runtime even when custom userData lacks the orca-dev substring', async () => {
+    const previousUserDataPath = process.env.ORCA_USER_DATA_PATH
+    const previousIsPackaged = electronMocks.app.isPackaged
+    process.env.ORCA_USER_DATA_PATH = '/tmp/custom-dev-profile'
+    electronMocks.app.isPackaged = false
+    const runtime = createRuntime()
+    syncSinglePty(runtime, 'pty-1')
+    runtime.registerPty('pty-1', TEST_WORKTREE_ID, null, undefined, false)
+
+    try {
+      const [terminal] = (await runtime.listTerminals()).terminals
+      expect(runtime.getTerminalOrchestrationCliCommand(terminal.handle)).toBe('orca-dev')
+    } finally {
+      electronMocks.app.isPackaged = previousIsPackaged
+      if (previousUserDataPath === undefined) {
+        delete process.env.ORCA_USER_DATA_PATH
+      } else {
+        process.env.ORCA_USER_DATA_PATH = previousUserDataPath
+      }
+    }
+  })
+
   it('projects runtime-backed settings to paired clients', () => {
     const terminalQuickCommands = [
       {
@@ -30241,6 +30263,43 @@ describe('OrcaRuntimeService', () => {
       ptyKilled: true
     })
     expect(kill).toHaveBeenCalledWith('laptop-created-pty')
+    expect(closeTerminal).toHaveBeenCalledWith('laptop-tab')
+  })
+
+  it('treats tab_not_found from post-kill HUB cleanup as already cleaned up', async () => {
+    // Headless PTY-backed mobile surface: published to the HUB snapshot, absent
+    // from this.tabs (renderer never adopted it), so closeTerminal takes the
+    // kill-then-cleanup fallthrough. The stop confirms the PTY exit, whose
+    // retirement removes the tab from the snapshot before the follow-up
+    // closeMobileSessionTab cleanup runs — cleanup must not turn that into a
+    // close failure (worker-release regression: release_unknown/tab_not_found).
+    const spawn = vi.fn().mockResolvedValue({ id: 'laptop-created-pty' })
+    const kill = vi.fn(() => true)
+    const closeTerminal = vi.fn()
+    const runtime = new OrcaRuntimeService(store)
+    runtime.setNotifier({ closeTerminal } as never)
+    runtime.setPtyController({
+      spawn,
+      write: () => true,
+      kill,
+      stopAndWait: async () => {
+        runtime.onPtyExit('laptop-created-pty', 0)
+        return true
+      },
+      getForegroundProcess: async () => null
+    })
+
+    const laptopTerminal = await runtime.createTerminal(`id:${TEST_WORKTREE_ID}`, {
+      tabId: 'laptop-tab',
+      leafId: HEADLESS_LEAF_ID
+    })
+
+    await expect(runtime.closeTerminal(laptopTerminal.handle)).resolves.toEqual({
+      handle: laptopTerminal.handle,
+      tabId: 'laptop-tab',
+      ptyKilled: true
+    })
+    expect(kill).not.toHaveBeenCalled()
     expect(closeTerminal).toHaveBeenCalledWith('laptop-tab')
   })
 

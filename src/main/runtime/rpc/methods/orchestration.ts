@@ -38,6 +38,9 @@ import type { OrcaRuntimeService } from '../../orca-runtime'
 import type { RunRow } from '../../orchestration/types'
 import { encodeFederatedControlMessage } from '../../orchestration/federation-control-message'
 import { bindCoordinatorMutationPayload } from '../../orchestration/dispatch-message-binding'
+import { getCollaborationWorkerCompletionBlock } from '../../collaboration/collaboration-worker-completion'
+import { getCollaborationRuntimeTopology } from '../../collaboration/collaboration-runtime-registry'
+import { buildCollaborationWorkerProtocolForTask } from '../../collaboration/collaboration-worker-protocol'
 import {
   ORCHESTRATION_FEDERATION_CONTROL_MAIL_PROTOCOL_VERSION,
   ORCHESTRATION_FEDERATION_LIFECYCLE_SETTLEMENT_PROTOCOL_VERSION
@@ -113,6 +116,35 @@ function parseMessageTaskId(payload: string | undefined): string | undefined {
         ? (parsed as { taskId: string }).taskId
         : undefined
       : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function parseWorkerDoneCompletionInput(
+  payload: string | undefined
+): { taskId: string; dispatchId: string; outcome: 'succeeded' | 'failed' } | undefined {
+  if (!payload) {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(payload)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return undefined
+    }
+    const report = parsed as Record<string, unknown>
+    if (
+      typeof report.taskId !== 'string' ||
+      typeof report.dispatchId !== 'string' ||
+      !isWorkerReportOutcome(report.outcome)
+    ) {
+      return undefined
+    }
+    return {
+      taskId: report.taskId,
+      dispatchId: report.dispatchId,
+      outcome: report.outcome
+    }
   } catch {
     return undefined
   }
@@ -780,6 +812,25 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
                 reason: authority.reason
               }
             })
+          }
+        }
+        if (msg.type === 'worker_done' && dispatch) {
+          const report = parseWorkerDoneCompletionInput(msg.payload ?? undefined)
+          if (report && report.taskId === dispatch.task_id && report.dispatchId === dispatch.id) {
+            const block = getCollaborationWorkerCompletionBlock(runtime, {
+              runId: dispatch.run_id,
+              taskId: dispatch.task_id,
+              outcome: report.outcome
+            })
+            if (block) {
+              const rejection =
+                db.convertLifecycleMessageToRejection(msg.id, block.code, block.reason) ?? msg
+              runtime.notifyMessageArrived(rejection.to_handle, rejection.type)
+              return withSendWarnings({
+                message: rejection,
+                lifecycle: { action: 'rejected', code: block.code, reason: block.reason }
+              })
+            }
           }
         }
         // Why: reconcile releases the dispatch lock before waking recipients, else a woken coordinator re-dispatches while the lock is still held.
@@ -1623,17 +1674,27 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
           resolveDispatchCreator(runtime, params.from),
           maxDepth
         )
+        const workerHandle = params.to ?? 'worker'
+        const cliCommand = params.to
+          ? runtime.getTerminalOrchestrationCliCommand(params.to)
+          : undefined
+        const preCompletionProtocol = buildCollaborationWorkerProtocolForTask({
+          topology: getCollaborationRuntimeTopology(runtime, run.id),
+          taskId: task.id,
+          workerHandle,
+          devMode: params.devMode,
+          cliCommand
+        })
         const preamble = buildDispatchPreamble({
           taskId: task.id,
           dispatchId: 'ctx_dryrun',
           canDispatchSubWorkers: previewDepth < maxDepth,
           taskSpec: task.spec,
           coordinatorHandle: params.from ?? 'coordinator',
-          workerHandle: params.to ?? 'worker',
+          workerHandle,
           devMode: params.devMode,
-          ...(params.to
-            ? { cliCommand: runtime.getTerminalOrchestrationCliCommand(params.to) }
-            : {})
+          cliCommand,
+          preCompletionProtocol
         })
         return { dispatch: null, injected: false, dryRun: true, preamble }
       }
@@ -1688,6 +1749,15 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
         : undefined
 
       // Why: built after ctx so dispatchId is the real ctx.id, letting heartbeats attribute liveness to a specific dispatch context, not just a task.
+      const cliCommand = runtime.getTerminalOrchestrationCliCommand(to)
+      const preCompletionProtocol = buildCollaborationWorkerProtocolForTask({
+        topology: getCollaborationRuntimeTopology(runtime, run.id),
+        taskId: task.id,
+        workerHandle: to,
+        dispatchCapability,
+        devMode: params.devMode,
+        cliCommand
+      })
       const preamble = buildDispatchPreamble({
         taskId: task.id,
         dispatchId: ctx.id,
@@ -1697,7 +1767,8 @@ export const ORCHESTRATION_METHODS: RpcMethod[] = [
         workerHandle: to,
         dispatchCapability,
         devMode: params.devMode,
-        cliCommand: runtime.getTerminalOrchestrationCliCommand(to)
+        cliCommand,
+        preCompletionProtocol
       })
 
       let injected = false

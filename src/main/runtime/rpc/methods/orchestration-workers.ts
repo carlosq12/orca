@@ -1,4 +1,6 @@
 import type { TuiAgent } from '../../../../shared/tui-agent'
+import { buildCollaborationWorkerProtocolForTask } from '../../collaboration/collaboration-worker-protocol'
+import { getCollaborationRuntimeTopology } from '../../collaboration/collaboration-runtime-registry'
 import { buildDispatchPreamble } from '../../orchestration/preamble'
 import { OrchestrationError } from '../../orchestration/orchestration-error'
 import { defineMethod, type RpcMethod } from '../core'
@@ -233,6 +235,17 @@ export const ORCHESTRATION_WORKER_START_METHODS: RpcMethod[] = [
         })
 
         failedStage = 'dispatch_input'
+        const cliCommand = runtime.getTerminalOrchestrationCliCommand(terminalHandle)
+        // Why: every local Dispatch path derives collaboration instructions from the
+        // same Task topology, so completion gates never outrun the worker preamble.
+        const preCompletionProtocol = buildCollaborationWorkerProtocolForTask({
+          topology: getCollaborationRuntimeTopology(runtime, run.id),
+          taskId: task.id,
+          workerHandle: terminalHandle,
+          dispatchCapability: capability,
+          devMode: params.devMode,
+          cliCommand
+        })
         const preamble = buildDispatchPreamble({
           canDispatchSubWorkers: started.dispatch.depth < runtime.getNestedWorkerMaxDepth(),
           taskId: task.id,
@@ -242,7 +255,8 @@ export const ORCHESTRATION_WORKER_START_METHODS: RpcMethod[] = [
           workerHandle: terminalHandle,
           dispatchCapability: capability,
           devMode: params.devMode,
-          cliCommand: runtime.getTerminalOrchestrationCliCommand(terminalHandle)
+          cliCommand,
+          preCompletionProtocol
         })
         await runtime.sendTerminalAgentPrompt(terminalHandle, preamble)
         effects.push({
