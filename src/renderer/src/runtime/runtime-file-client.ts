@@ -171,6 +171,11 @@ const REMOTE_DOWNLOAD_UPDATE_REQUIRED_MESSAGE =
 
 type RemoteFileDownloadArgs = NonNullable<ReturnType<typeof getRemoteFileArgs>>
 type RuntimeFileMutationTarget = { kind: 'environment'; environmentId: string }
+type RuntimeFileImportSession = {
+  target: RuntimeFileMutationTarget
+  expectedEnvironmentPairingRevision: number | undefined
+  assertCurrent: () => void
+}
 
 async function assertRuntimeFileMutationCapability(
   target: RuntimeFileMutationTarget,
@@ -212,6 +217,19 @@ function createRuntimeImportSessionGuard(
     }
     assertCallerCurrent?.()
   }
+}
+
+function callRuntimeFileImportMutation<TResult>(
+  session: RuntimeFileImportSession,
+  method: string,
+  params: unknown,
+  timeoutMs: number
+): Promise<TResult> {
+  session.assertCurrent()
+  return callRuntimeRpc<TResult>(session.target, method, params, {
+    timeoutMs,
+    expectedEnvironmentPairingRevision: session.expectedEnvironmentPairingRevision
+  })
 }
 
 type RuntimeFileWatchListener = {
@@ -687,18 +705,18 @@ export async function importExternalPathsToRuntime(
     options?.assertCurrent
   )
   await assertRuntimeFileMutationCapability(target, expectedEnvironmentPairingRevision)
-  assertImportSessionCurrent()
+  const importSession: RuntimeFileImportSession = {
+    target,
+    expectedEnvironmentPairingRevision,
+    assertCurrent: assertImportSessionCurrent
+  }
+  importSession.assertCurrent()
   const staged = await window.api.fs.stageExternalPathsForRuntimeUpload({ sourcePaths })
-  assertImportSessionCurrent()
+  importSession.assertCurrent()
   const results: RuntimeImportResult[] = []
   const reservedNames = new Set<string>()
 
-  await ensureRuntimeDirectory(
-    context,
-    destinationDir,
-    assertImportSessionCurrent,
-    expectedEnvironmentPairingRevision
-  )
+  await ensureRuntimeDirectory(context, destinationDir, importSession)
 
   for (const source of staged.sources as StagedRuntimeImportSource[]) {
     if (source.status !== 'staged') {
@@ -712,23 +730,21 @@ export async function importExternalPathsToRuntime(
         destinationDir,
         source.name,
         reservedNames,
-        expectedEnvironmentPairingRevision
+        importSession
       )
       const destPath = joinPath(destinationDir, finalName)
       const destRelativePath = joinRuntimeRelativePath(destinationArgs.relativePath, finalName)
       for (const entry of source.entries) {
         const entryRelativePath = joinRuntimeRelativePath(destRelativePath, entry.relativePath)
         if (entry.kind === 'directory') {
-          assertImportSessionCurrent()
-          await callRuntimeFileMutation(
-            target,
+          await callRuntimeFileImportMutation(
+            importSession,
             'files.createDirNoClobber',
             withSshMutationExpectation(context, {
               worktree: toRuntimeWorktreeSelector(context.worktreeId),
               relativePath: entryRelativePath
             }),
-            15_000,
-            expectedEnvironmentPairingRevision
+            15_000
           )
           if (source.kind === 'directory' && entry.relativePath === '') {
             createdDirectoryImportRoot = entryRelativePath
@@ -736,18 +752,16 @@ export async function importExternalPathsToRuntime(
           continue
         }
         await uploadRuntimeFileWithoutClobber(
-          target,
+          importSession,
           context.worktreeId,
           entryRelativePath,
           entry.contentBase64,
-          assertImportSessionCurrent,
           context.expectedSshConnectionGeneration,
           context.expectedSshTargetId,
           context.expectedExecutionHostId ??
             (context.expectedSshTargetId
               ? `ssh:${encodeURIComponent(context.expectedSshTargetId)}`
-              : 'local'),
-          expectedEnvironmentPairingRevision
+              : 'local')
         )
       }
       reservedNames.add(finalName)
@@ -762,17 +776,15 @@ export async function importExternalPathsToRuntime(
       if (createdDirectoryImportRoot) {
         // Why: match local directory imports by removing the no-clobber root
         // Orca created when a nested runtime upload fails halfway through.
-        assertImportSessionCurrent()
-        await callRuntimeFileMutation(
-          target,
+        await callRuntimeFileImportMutation(
+          importSession,
           'files.delete',
           withSshMutationExpectation(context, {
             worktree: toRuntimeWorktreeSelector(context.worktreeId),
             relativePath: createdDirectoryImportRoot,
             recursive: true
           }),
-          15_000,
-          expectedEnvironmentPairingRevision
+          15_000
         ).catch(() => {})
       }
       results.push({
@@ -787,32 +799,27 @@ export async function importExternalPathsToRuntime(
 }
 
 async function uploadRuntimeFileWithoutClobber(
-  target: { kind: 'environment'; environmentId: string },
+  session: RuntimeFileImportSession,
   worktreeId: string,
   relativePath: string,
   contentBase64: string,
-  assertCurrent?: () => void,
   expectedSshConnectionGeneration?: number,
   expectedSshTargetId?: string,
-  expectedExecutionHostId?: 'local' | `ssh:${string}`,
-  expectedEnvironmentPairingRevision?: number
+  expectedExecutionHostId?: 'local' | `ssh:${string}`
 ): Promise<void> {
   const tempRelativePath = makeRuntimeUploadTempPath(relativePath)
   try {
     await writeRuntimeBase64File(
-      target,
+      session,
       worktreeId,
       tempRelativePath,
       contentBase64,
-      assertCurrent,
       expectedSshConnectionGeneration,
       expectedSshTargetId,
-      expectedExecutionHostId,
-      expectedEnvironmentPairingRevision
+      expectedExecutionHostId
     )
-    assertCurrent?.()
-    await callRuntimeFileMutation(
-      target,
+    await callRuntimeFileImportMutation(
+      session,
       'files.commitUpload',
       {
         worktree: toRuntimeWorktreeSelector(worktreeId),
@@ -822,13 +829,11 @@ async function uploadRuntimeFileWithoutClobber(
         expectedSshConnectionGeneration,
         expectedExecutionHostId
       },
-      30_000,
-      expectedEnvironmentPairingRevision
+      30_000
     )
   } finally {
-    assertCurrent?.()
-    await callRuntimeFileMutation(
-      target,
+    await callRuntimeFileImportMutation(
+      session,
       'files.delete',
       {
         worktree: toRuntimeWorktreeSelector(worktreeId),
@@ -838,27 +843,23 @@ async function uploadRuntimeFileWithoutClobber(
         expectedSshConnectionGeneration,
         expectedExecutionHostId
       },
-      15_000,
-      expectedEnvironmentPairingRevision
+      15_000
     ).catch(() => {})
   }
 }
 
 async function writeRuntimeBase64File(
-  target: { kind: 'environment'; environmentId: string },
+  session: RuntimeFileImportSession,
   worktreeId: string,
   relativePath: string,
   contentBase64: string,
-  assertCurrent?: () => void,
   expectedSshConnectionGeneration?: number,
   expectedSshTargetId?: string,
-  expectedExecutionHostId?: 'local' | `ssh:${string}`,
-  expectedEnvironmentPairingRevision?: number
+  expectedExecutionHostId?: 'local' | `ssh:${string}`
 ): Promise<void> {
   if (contentBase64.length <= REMOTE_UPLOAD_BASE64_CHUNK_CHARS) {
-    assertCurrent?.()
-    await callRuntimeFileMutation(
-      target,
+    await callRuntimeFileImportMutation(
+      session,
       'files.writeBase64',
       {
         worktree: toRuntimeWorktreeSelector(worktreeId),
@@ -868,16 +869,14 @@ async function writeRuntimeBase64File(
         expectedSshConnectionGeneration,
         expectedExecutionHostId
       },
-      30_000,
-      expectedEnvironmentPairingRevision
+      30_000
     )
     return
   }
 
   for (let offset = 0; offset < contentBase64.length; offset += REMOTE_UPLOAD_BASE64_CHUNK_CHARS) {
-    assertCurrent?.()
-    await callRuntimeFileMutation(
-      target,
+    await callRuntimeFileImportMutation(
+      session,
       'files.writeBase64Chunk',
       {
         worktree: toRuntimeWorktreeSelector(worktreeId),
@@ -888,8 +887,7 @@ async function writeRuntimeBase64File(
         expectedSshConnectionGeneration,
         expectedExecutionHostId
       },
-      30_000,
-      expectedEnvironmentPairingRevision
+      30_000
     )
   }
 }
@@ -906,8 +904,7 @@ function makeRuntimeUploadTempPath(relativePath: string): string {
 async function ensureRuntimeDirectory(
   context: RuntimeFileOperationArgs,
   destinationDir: string,
-  assertCurrent: () => void,
-  expectedEnvironmentPairingRevision: number | undefined
+  session: RuntimeFileImportSession
 ): Promise<void> {
   const destinationArgs = getRemoteFileArgs(context, destinationDir)
   if (!destinationArgs) {
@@ -920,20 +917,20 @@ async function ensureRuntimeDirectory(
   for (const part of parts) {
     current = joinRuntimeRelativePath(current, part)
     const absolutePath = joinPath(context.worktreePath ?? '', current)
-    assertCurrent()
-    if (await runtimePathExists(context, absolutePath, expectedEnvironmentPairingRevision)) {
+    session.assertCurrent()
+    if (
+      await runtimePathExists(context, absolutePath, session.expectedEnvironmentPairingRevision)
+    ) {
       continue
     }
-    assertCurrent?.()
-    await callRuntimeFileMutation(
-      destinationArgs.target,
+    await callRuntimeFileImportMutation(
+      session,
       'files.createDir',
       withSshMutationExpectation(context, {
         worktree: destinationArgs.worktreeSelector,
         relativePath: current
       }),
-      15_000,
-      expectedEnvironmentPairingRevision
+      15_000
     )
   }
 }
@@ -1458,13 +1455,14 @@ async function deconflictRuntimeImportName(
   destinationDir: string,
   originalName: string,
   reservedNames: Set<string>,
-  expectedEnvironmentPairingRevision?: number
+  session: RuntimeFileImportSession
 ): Promise<string> {
+  session.assertCurrent()
   if (
     !(await runtimePathExists(
       context,
       joinPath(destinationDir, originalName),
-      expectedEnvironmentPairingRevision
+      session.expectedEnvironmentPairingRevision
     )) &&
     !reservedNames.has(originalName)
   ) {
@@ -1476,11 +1474,12 @@ async function deconflictRuntimeImportName(
   const stem = hasMeaningfulExt ? originalName.slice(0, dotIndex) : originalName
   const ext = hasMeaningfulExt ? originalName.slice(dotIndex) : ''
   let candidate = `${stem} copy${ext}`
+  session.assertCurrent()
   if (
     !(await runtimePathExists(
       context,
       joinPath(destinationDir, candidate),
-      expectedEnvironmentPairingRevision
+      session.expectedEnvironmentPairingRevision
     )) &&
     !reservedNames.has(candidate)
   ) {
@@ -1490,11 +1489,12 @@ async function deconflictRuntimeImportName(
   let counter = 2
   while (counter < 10000) {
     candidate = `${stem} copy ${counter}${ext}`
+    session.assertCurrent()
     if (
       !(await runtimePathExists(
         context,
         joinPath(destinationDir, candidate),
-        expectedEnvironmentPairingRevision
+        session.expectedEnvironmentPairingRevision
       )) &&
       !reservedNames.has(candidate)
     ) {
