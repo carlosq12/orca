@@ -1100,7 +1100,10 @@
         "8f0d5c92a1": "Codex setup changed",
         "3ea91b5c07": "This Codex session is using an outdated configuration",
         "e6b7139d2a": "Restart this session to load your current Codex configuration.",
-        "7b1d20f4c8": "Keep current session"
+        "7b1d20f4c8": "Keep current session",
+        "9132779820": "Dismiss",
+        "e9b2c7d1a5": "Restart this session to use {{value0}}. Collapse to keep working with the current account.",
+        "f1a6c8e3b4": "Collapse"
       },
       "FirstLaunchBanner": {
         "b9e1b966c7": "Dismiss notice",
@@ -1313,7 +1316,12 @@
         "8812225174": "Reopen",
         "09d67a0f9b": "Failed to close pull request",
         "88809e79db": "Failed to reopen pull request",
-        "00f55cc17b": "Repository access is unavailable for this pull request."
+        "00f55cc17b": "Repository access is unavailable for this pull request.",
+        "d23bbb6416": "{{value0}} skipped",
+        "18f80e1329": "{{value0}} pending",
+        "b1ac991806": "{{value0}} failing",
+        "311d0cee55": "{{value0}} passing",
+        "5dddefdf58": "Open in GitHub"
       },
       "GitLabItemDialog": {
         "65e784c1f1": "Reopen",
@@ -1815,7 +1823,12 @@
         "4b8ae7303f": "Failed to load diff.",
         "closePullRequestFailed": "Failed to close pull request",
         "reopenPullRequestFailed": "Failed to reopen pull request",
-        "diffLoadTimedOut": "Timed out loading this diff."
+        "diffLoadTimedOut": "Timed out loading this diff.",
+        "e6ad0a8d06": "{{value0}} skipped",
+        "88267924d5": "{{value0}} pending",
+        "ae2a34c7b8": "{{value0}} failing",
+        "7c5035931a": "{{value0}} passing",
+        "b8c6cbb8c4": "Failed to {{value0}} PR"
       },
       "QuickOpen": {
         "1dbd3f59ff": "Move",
@@ -2914,6 +2927,15 @@
         },
         "sheet": {
           "1189e9fe0a": "Close"
+        },
+        "team": {
+          "multi": {
+            "combobox": {
+              "de83523bf9": "No teams match your search.",
+              "301f2a796e": "All teams",
+              "18ec58881e": "Search teams..."
+            }
+          }
         }
       },
       "terminal": {
@@ -3340,7 +3362,8 @@
             "d7d496a451": "Browser page no longer exists",
             "7726ce9970": "Mobile emulator tab no longer exists",
             "chooseAction": "Choose an action.",
-            "searchProvider": "Search {{value0}}"
+            "searchProvider": "Search {{value0}}",
+            "39676a184c": "Open any file, URL, agent, ..."
           },
           "TabBarQuickCommandsButton": {
             "a2c7a33831": "Command",
@@ -3383,7 +3406,8 @@
                   "90eb94dc48": "Enter an http:// or https:// URL.",
                   "5553b283ce": "Enter a URL or file path.",
                   "queryTooLarge": "Search text is too large.",
-                  "absolutePathRemoteBlocked": "Absolute paths require a local workspace."
+                  "absolutePathRemoteBlocked": "Absolute paths require a local workspace.",
+                  "5a9c83c04b": "Open any file, URL, agent, ..."
                 }
               },
               "menu": {
@@ -3525,7 +3549,10 @@
             "b8f4a2c1d0e3": "{{value0}} orphans",
             "c7e3b1a0d9f2": "Kill {{value0}} orphan terminal",
             "d8f4c2b1e0a3": "Kill {{value0}} orphan terminals",
-            "e9a5d3c2b1f0": "Kill {{value0}}?"
+            "e9a5d3c2b1f0": "Kill {{value0}}?",
+            "56b6888304": "Local resource usage hidden for runtime servers.",
+            "14ff448686": "Unavailable for runtime servers",
+            "6a822b06a7": "Resource Manager"
           },
           "SshStatusSegment": {
             "3ad70e0365": "Manage Remote Hosts…",
@@ -5085,7 +5112,9 @@
           "b79b39d865": "Remove Project",
           "removeDescriptionSsh": "This only removes {{name}} from Orca. Its files stay on {{host}} — re-add that SSH host to recover it.",
           "removeDescriptionLocal": "This only removes {{name}} from Orca. It is still on your disk.",
-          "removeDescriptionVmRecipe": "This removes {{name}} from Orca. Its VM recipe determines whether the environment and its files are permanently deleted."
+          "removeDescriptionVmRecipe": "This removes {{name}} from Orca. Its VM recipe determines whether the environment and its files are permanently deleted.",
+          "8c097ef04e": "from Orca. It is still on your disk.",
+          "e62415c3d0": "This only removes"
         },
         "ScrollToCurrentWorkspaceToolbarButton": {
           "23989bb663": "Reveal active workspace"
@@ -5865,7 +5894,8 @@
           "toastInstallCliDescription": "Install the Orca CLI to enable your agents to read and edit Linear tasks.",
           "toastInstallSkillDescription": "Install the Linear skill to enable your agents to read and edit Linear tasks through the Orca CLI.",
           "toastRemoteDescription": "{{value0}} Remote agent environments may need their own setup.",
-          "toastWslDescription": "{{value0}} This setup runs in the selected WSL agent runtime."
+          "toastWslDescription": "{{value0}} This setup runs in the selected WSL agent runtime.",
+          "notNow": "Not now"
         },
         "FolderWorkspaceComposerDialog": {
           "connectFailed": "Failed to connect to project.",
@@ -6138,6 +6168,19 @@
           "projectOnly": "Added in this project only.",
           "useGlobalFor": "Use global for {{value0}}",
           "useGlobal": "Use global"
+        },
+        "SshDisconnectedDialog": {
+          "ca4a7892af": "Connecting...",
+          "89385db176": "Dismiss",
+          "656368f3a2": "Reconnection failed",
+          "376bed88e5": "The connection to the remote host encountered an error.",
+          "4afcca1d24": "Reconnect",
+          "11552bf786": "SSH Disconnected",
+          "cb5938ae79": "Reconnecting...",
+          "disconnected": "This SSH host is not connected.",
+          "reconnecting": "Reconnecting to the remote host...",
+          "reconnectionFailed": "Reconnection to the remote host failed.",
+          "authFailed": "Authentication to the remote host failed."
         }
       },
       "shared": {
@@ -6331,7 +6374,8 @@
           "codexConfigSyncMissingSource": "Codex is still using the settings it last synced because {{value0}} is missing. Restore that file to resume syncing.",
           "codexConfigSyncBlankSource": "Codex is still using the settings it last synced because {{value0}} is empty. That is expected while a synced folder finishes downloading.",
           "codexConfigSyncManagedHomeUnavailable": "Orca could not read this account’s Codex files just now, so settings may not be syncing. This usually clears on its own — antivirus or a backup tool briefly locks them.",
-          "codexConfigSyncUnreadableSource": "Codex is still using the settings it last synced because {{value0}} could not be read. Check that file's permissions."
+          "codexConfigSyncUnreadableSource": "Codex is still using the settings it last synced because {{value0}} could not be read. Check that file's permissions.",
+          "99c8f9e498": "Orca will delete the managed Codex home for this saved account. If it is currently active, Orca falls back to the system default Codex login."
         },
         "AdvancedPane": {
           "40b29e0bf3": "Restart",
@@ -7121,7 +7165,15 @@
           "compareAgainstUpstreamTitle": "Default Compare Base",
           "compareAgainstUpstreamDescription": "Choose which base Source Control uses by default for committed-change comparisons. Branch upstream follows the current branch automatically and falls back to the repository default branch when no upstream exists. You can still change the compare base per worktree from that worktree's Git panel. Pull Request and rebase targets don't change.",
           "compareBaseRepositoryDefault": "Repository default",
-          "compareBaseBranchUpstream": "Branch upstream"
+          "compareBaseBranchUpstream": "Branch upstream",
+          "d2eede4c54": "Add Orca attribution to commits, PRs, and issues.",
+          "e02ea23a32": "Orca Attribution",
+          "e71ce09c42": "orca",
+          "b9b5771bb1": "attribution",
+          "b5f534717a": "coauthored",
+          "9838c921ed": "co-author",
+          "afada55042": "issue",
+          "b4ef5428a7": "pr"
         },
         "HiddenExperimentalGroup": {
           "d0f914a528": "Placeholder toggle",
@@ -7756,7 +7808,8 @@
           "show": "Show",
           "hide": "Hide",
           "externalWorktreesGlobal": "Global default: {{value0}}",
-          "useGlobal": "Use global"
+          "useGlobal": "Use global",
+          "170624bdfb": "Remove this project from Orca."
         },
         "RepositorySourceControlAiActionRows": {
           "548a6e1281": "Command template",
@@ -7911,7 +7964,8 @@
           "troubleshootStepRegenerate": "Generate a new access link and use only the newest link here.",
           "troubleshootTunnel": "Using an SSH local forward? Return to Connect to a host, paste the loopback link, then enable “I am using an SSH tunnel” under Advanced.",
           "cloudVmWorkflow": "Cloud VM",
-          "cloudVmWorkflowHelp": "Manage recipe-created cloud machines"
+          "cloudVmWorkflowHelp": "Manage recipe-created cloud machines",
+          "a5b58465b6": "Connected to {{value0}}."
         },
         "RuntimePairingGeneratedUrlRows": {
           "0495f68959": "Copy {{value0}}"
@@ -8302,7 +8356,14 @@
           "integrationsHint": "Credentials for all providers also live under",
           "integrationsLink": "Integrations",
           "skillHint": ". After Linear is connected, usage examples stay under Settings → Linear.",
-          "incompleteBannerBodyWithLinear": "Hide providers you do not use, or expand a card and finish its steps. For Linear: API access, the agent skill, and Show in Tasks."
+          "incompleteBannerBodyWithLinear": "Hide providers you do not use, or expand a card and finish its steps. For Linear: API access, the agent skill, and Show in Tasks.",
+          "3a72b9745e": "Choose which task providers appear in the Tasks page and sidebar shortcuts.",
+          "71644aba56": "Choose which task providers appear in the Tasks page source picker and sidebar shortcuts. At least one provider must stay visible.",
+          "93e72ef659": "Task Sources",
+          "8e1305fcc6": "Show Jira in the Tasks source picker and sidebar shortcuts.",
+          "e4170c9615": "Show Linear in the Tasks source picker and sidebar shortcuts.",
+          "dd67a1b6e1": "Show GitLab in the Tasks source picker and sidebar shortcuts.",
+          "1db47236cd": "Show GitHub in the Tasks source picker and sidebar shortcuts."
         },
         "TerminalAppearanceSection": {
           "a14a427ae4": "Thickness of the pane divider line.",
@@ -8555,7 +8616,8 @@
           "cf37ff69f6": "Base",
           "8abdab9f7c": "Restart now",
           "907131d741": "Restarting…",
-          "605a35d600": "Not applied by the terminal renderer yet — xterm.js has no bold color slot. A saved value is preserved."
+          "605a35d600": "Not applied by the terminal renderer yet — xterm.js has no bold color slot. A saved value is preserved.",
+          "fb8c6f1967": "Color for bold text. Falls back to the normal color if not set."
         },
         "UIZoomControl": {
           "c2c64b24d0": "Reset"
@@ -9445,7 +9507,15 @@
             "upstream": "upstream",
             "localChanges": "local changes",
             "originMaster": "origin/master",
-            "committedChanges": "committed changes"
+            "committedChanges": "committed changes",
+            "61eab13403": "orca",
+            "1b93c1143c": "attribution",
+            "8461c908ae": "coauthored",
+            "61f9f5d1fc": "co-author",
+            "af0a144bfb": "issue",
+            "6bdea421bb": "pr",
+            "118c23484b": "Add Orca attribution to commits, PRs, and issues.",
+            "bc7d9f69ce": "Orca Attribution"
           }
         },
         "input": {
@@ -9965,7 +10035,8 @@
             "setup": "setup",
             "apiKey": "api key",
             "skill": "skill",
-            "connect": "connect"
+            "connect": "connect",
+            "765f0c544d": "Choose which task providers appear in the Tasks page and sidebar shortcuts."
           }
         },
         "terminal": {
@@ -10186,7 +10257,8 @@
               "title": "Theme Mode",
               "keyword_target": "target",
               "keyword_editing": "editing"
-            }
+            },
+            "82b63d07fe": "ghostty"
           },
           "windows": {
             "search": {
@@ -10434,7 +10506,8 @@
           "readyDescription": "Agents can inspect and operate app windows when you ask.",
           "permissionsTitle": "Finish setup to use local apps.",
           "permissionsRequired_one": "1 permission required before agents can operate app windows.",
-          "permissionsRequired_other": "{{value0}} permissions required before agents can operate app windows."
+          "permissionsRequired_other": "{{value0}} permissions required before agents can operate app windows.",
+          "permissionsRequired": "{{value0}} permission{{value1}} required before agents can operate app windows."
         },
         "providerAccountScope": {
           "remoteServer": "Remote server: {{value0}}",
@@ -11470,6 +11543,13 @@
         },
         "shortcutDefinitionCatalog": {
           "missionControlConflict": "Blocked by Mission Control. Remap here or change it in System Settings."
+        },
+        "OrchestrationExamplesDialog": {
+          "3d1aa105e3": "Copy prompt",
+          "9b4c004998": "Done",
+          "969cec9739": "Copy {{value0}} example prompt",
+          "4e46da1889": "Failed to copy prompt.",
+          "80c6f2feb8": "Copied example prompt."
         }
       },
       "right": {
@@ -11529,7 +11609,8 @@
             },
             "7e4b2a19c0": "Could not resolve the GitHub PR to reply on.",
             "430f1a62d4": "Could not resolve the selected thread on the host.",
-            "updateReactionFailed": "Failed to update reaction."
+            "updateReactionFailed": "Failed to update reaction.",
+            "ed3f79c031": "Review the prompt before starting an agent. Selected threads are marked resolved after launch."
           },
           "CreatePullRequestDialog": {
             "2bc1b4345e": "Cancel",
@@ -11987,7 +12068,8 @@
             "c7d4e2f801": "Change base ref: {{value0}}",
             "f3a1b8c204": "upstream",
             "createPrIntentEmptyGeneratedBody": "Generated review details did not include a description. Retry Create PR.",
-            "createPrIntentGenerateDetailsFailed": "Could not generate review details. Retry Create PR."
+            "createPrIntentGenerateDetailsFailed": "Could not generate review details. Retry Create PR.",
+            "e9c2a5d416": "Even with {{value0}}"
           },
           "SourceControlAgentActionDialog": {
             "8e856842d1": "Could not start the selected agent.",
@@ -12142,7 +12224,8 @@
                 "actionRequiredHint": "This check needs a manual action on GitHub (for example, approving the workflow run) before merging is unblocked.",
                 "b3195cba33": "Unmark author as bot",
                 "f588b46a6c": "Mark author as bot",
-                "e45324fbed": "Failed to load check details."
+                "e45324fbed": "Failed to load check details.",
+                "2524d1fb83": "Log tail available in full details."
               },
               "empty": {
                 "state": {
@@ -12634,6 +12717,9 @@
               }
             }
           },
+          "AiVaultSearchField": {
+            "65b6a40200": "Pick an agent in Settings -> Git -> Source Control AI."
+          },
           "AiVaultPanel": {
             "resumeCommandCopied": "Resume command copied",
             "valueCopied": "{{value0}} copied",
@@ -12663,7 +12749,25 @@
             "localSessionSshWorkspaceUnsupported": "This session's history is stored on this machine, so it can't resume in an SSH workspace. Open a local workspace instead.",
             "prepareSessionResumeFailed": "Could not prepare this session for resume.",
             "sessionDeleted": "Session deleted",
-            "sessionDeleteFailed": "Couldn't delete the session"
+            "sessionDeleteFailed": "Couldn't delete the session",
+            "askPastSessions": "Ask about past sessions",
+            "aiSearch": "AI search",
+            "aiRankedSessions": "AI ranked these sessions",
+            "aiSearchHint": "Press Enter to rank with the auto-rename agent",
+            "searchSessionsWithAi": "Search sessions with AI",
+            "searchingSessions": "Searching…",
+            "enterQueryToSearchWithAi": "Enter a query to search sessions with AI.",
+            "searchWithAi": "Search with AI",
+            "searchingTranscripts": "Searching transcripts…",
+            "transcriptHits": "{{count}} transcript hit",
+            "searchScopeFull": "Full text",
+            "searchScopeTitle": "Title",
+            "searchScopeSummary": "Summary",
+            "searchScopeWithoutTools": "Without tools",
+            "searchScopeUser": "User",
+            "searchScopeAssistant": "Assistant",
+            "searchScopeErrors": "Errors",
+            "searchIn": "Search in"
           },
           "AiVaultPanelControls": {
             "scanningSessions": "Scanning sessions",
@@ -12696,7 +12800,15 @@
             "currentProjectLower": "current project",
             "project": "Project",
             "hostScopeAriaLabel": "Session History host: {{value0}}",
-            "host": "Host"
+            "host": "Host",
+            "updated": "Updated",
+            "anyTime": "Any time",
+            "last24Hours": "Last 24 hours",
+            "last7Days": "Last 7 days",
+            "last30Days": "Last 30 days",
+            "wslHost": "WSL",
+            "localHost": "Local",
+            "searchIn": "Search in"
           },
           "AiVaultSessionDetails": {
             "originalAsk": "Original ask",
@@ -12791,6 +12903,7 @@
             "agentRole": "Agent",
             "toolRole": "Tool",
             "systemRole": "System",
+            "errorRole": "Error",
             "sessionRole": "Session",
             "jumpToOriginalPane": "Jump to Original Pane",
             "jumpToWorktree": "Jump to Worktree",
@@ -13015,6 +13128,10 @@
             "a84d5677ff": "OpenCode",
             "2528586aa7": "Claudino"
           }
+        },
+        "PetOverlay": {
+          "de932b0e8f": "@keyframes pet-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }",
+          "4712d196c6": "@keyframes pet-{{value0}} { from { background-position: {{value1}}px {{value2}}px; } to { background-position: {{value3}}px {{value4}}px; } }"
         }
       },
       "onboarding": {
@@ -13142,7 +13259,9 @@
         "use": {
           "onboarding": {
             "flow": {
-              "52acfbef51": "Could not save progress"
+              "52acfbef51": "Could not save progress",
+              "dce4bdce5b": "Could not open SSH settings",
+              "fd74e7558e": "Clone failed"
             }
           }
         },
@@ -13182,6 +13301,51 @@
               }
             }
           }
+        },
+        "FeatureSetupChecklist": {
+          "77f74946f5": "Agents can message each other, take tasks, and coordinate handoffs.",
+          "399cf885c0": "Agent Orchestration",
+          "c5292c409d": "Agents can inspect app windows and operate local apps when you ask.",
+          "1ecfb490ac": "Computer Use",
+          "01426f3a23": "Agents can navigate sites, inspect pages, and work through browser tasks.",
+          "ea85d9e628": "Agent Browser Use",
+          "linearTicketsTitle": "Linear agent skill",
+          "linearTicketsDescription": "Agents can use linked Linear tasks for richer ticket-aware handoffs.",
+          "linearTicketsSetupSummary": "Recommended for Linear workspaces; does not affect Linear connection setup."
+        },
+        "OnboardingTourStep": {
+          "3f9586c043": "Take the tour",
+          "60c5576353": "Exit tour"
+        },
+        "RepoStep": {
+          "e8fdb36338": "Scanning repositories. Click to stop.",
+          "b7c4da0504": "SSH? Set hosts up in Settings",
+          "c33b190ca3": "Host paths only",
+          "7b679207e4": "Workspace",
+          "24c7c8696c": "Clone into host path",
+          "7932e95f68": "Clone",
+          "955134915e": "git@github.com:org/repo.git",
+          "288d8444b7": "Paste an HTTPS or SSH URL.",
+          "132425a3e3": "Clone a repo",
+          "6558d50c69": "Want to import many repos at once? Select the parent folder.",
+          "831524961f": "Choose any local directory, git repo or not.",
+          "f4e9c8dcf8": "Browse for a folder",
+          "e8214aa632": "Open as Folder",
+          "3863747c56": "Add Git Project",
+          "2ebbc26343": "/home/user/project",
+          "466108ab89": "Enter a path that exists on the selected host.",
+          "8cab104e3c": "Open a project on this host",
+          "2d20200346": "Import repositories",
+          "27ca610db1": "Back",
+          "cecd6593fa": "Scanned folder:",
+          "c7af322fc3": "Stop scanning",
+          "c3d9d44ca2": "Stop scan",
+          "cf23006ba7": "Selected host",
+          "7ec3f48820": "/home/user",
+          "2e6438dd34": "{{value0}}Found {{value1}} {{value2}} in this folder."
+        },
+        "AgentFeatureSetupStep": {
+          "97dcdc010f": "Enable capabilities"
         }
       },
       "new": {
@@ -13262,12 +13426,17 @@
             "label": "Project",
             "browse": "Browse projects",
             "listLabel": "Projects",
-            "noProjects": "No projects yet."
+            "noProjects": "No projects yet.",
+            "search": "Search projects..."
           },
           "RunTargetCombobox": {
             "listLabel": "Run targets",
             "label": "Run on",
             "browse": "Browse run targets"
+          },
+          "ProjectHostSetupCombobox": {
+            "empty": "No hosts are ready for this project.",
+            "placeholder": "Choose host"
           }
         }
       },
@@ -13332,7 +13501,8 @@
           "directAddressHint": "Optional. Pick the Wi‑Fi or Tailscale address your phone should use when nearby — usually faster than Relay. Relay still works when you’re away.",
           "androidHelp": {
             "guide": "Install guide"
-          }
+          },
+          "901c98bb93": "Pair this"
         },
         "MobilePage": {
           "e17393c6a3": "Phone preview",
@@ -13952,6 +14122,48 @@
             "0d6efe9cf4": "Recommended on macOS when projects or worktrees live in protected folders.",
             "dac08ec03e": "Opening...",
             "6e3d62b816": "Open Full Disk Access"
+          },
+          "FeatureTourPreview": {
+            "1170621527": ">",
+            "304ad0dfc1": "Thinking...",
+            "ef8b164dd1": "review src/auth",
+            "952d3ddd9a": "session started",
+            "771d8881c2": "claude",
+            "6ed43cb0e0": "dashboard.spec.ts",
+            "24fedd5a52": "login.spec.ts",
+            "8279e9d95b": "Running 12 tests",
+            "6218a9014d": "pnpm playwright test",
+            "04d54d50ec": "orca · zsh",
+            "1aa8a9a24a": "Splittable terminal",
+            "2a7cfc82c8": "Linked to GH #1842",
+            "3822d8d14b": "fix/worktree-picker-truncates",
+            "d54aefe09e": "LIN-329",
+            "40bbd92ef4": "Start",
+            "c1f28c03b2": "Worktree picker truncates",
+            "fc0cc0b267": "GH #1842",
+            "0688842445": "GH #1799",
+            "bee6b4088d": "GitHub & Linear tasks",
+            "5171768676": "orchestrating 3 agents",
+            "cebc7769cd": "redesign auth flow",
+            "e44269e97d": "Agent orchestration",
+            "ec4a73f5e6": "PR 3/3",
+            "cfdfd4d6b4": "PR 2/3",
+            "b1f17bcc74": "PR 1/3",
+            "e38112b289": "refactor billing webhook",
+            "9c812e0d7c": "speed up CI pipeline",
+            "3c4adfd821": "fix login race condition",
+            "56a0271428": "Isolated workspaces",
+            "ef737dcee1": "GitHub & Linear tasks",
+            "ac51c061e2": "codex",
+            "47f16ecf34": "Ship several things at once. Each workspace keeps its branch, terminal, and agent activity together.",
+            "70aa182266": "Hand off a goal and walk away. A coordinator agent fans out and ships parallel PRs.",
+            "f10c14dd9d": "Skip the tab-switching. Pick from your GitHub or Linear backlog and start a workspace in one click.",
+            "5d6ee181b6": "Open any workspace to return to its terminal, then split panes for tests, logs, and agents."
+          },
+          "FeatureTourWorkspaceCard": {
+            "a23ed9da7f": "codex",
+            "2f33dc932b": "claude",
+            "9220794f6a": "working"
           }
         },
         "tips": {
@@ -15314,7 +15526,12 @@
           "f0202f3a89": "Daily",
           "57e83307d0": "Weekdays",
           "837d902bba": "Weekly",
-          "ddba78647e": "Custom cron"
+          "ddba78647e": "Custom cron",
+          "22359b186a": "AM or PM",
+          "6b802ecc99": "Hour",
+          "b08ccb4d06": "hourly",
+          "8cc026fd73": "weekly",
+          "c3e39e17cf": "custom"
         },
         "AutomationTimeField": {
           "39ec1383f6": "AM or PM",

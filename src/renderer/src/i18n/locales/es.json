@@ -847,7 +847,10 @@
         "a4c8e1b2f7": "Codex sigue conectado como {{value0}}",
         "d3e8a1f4b2": "Cuenta cambiada",
         "9375620cc3": "Reinicia esta sesión para usar {{value0}}. Se mantiene en la cuenta anterior hasta que lo hagas.",
-        "6133594b12": "Mantener cuenta anterior"
+        "6133594b12": "Mantener cuenta anterior",
+        "9132779820": "Despedir",
+        "e9b2c7d1a5": "Reinicia esta sesión para usar {{value0}}. Contrae para seguir trabajando con la cuenta actual.",
+        "f1a6c8e3b4": "Contraer"
       },
       "FirstLaunchBanner": {
         "b9e1b966c7": "Descartar aviso",
@@ -1049,7 +1052,12 @@
           "activity": "Actividad",
           "noActivity": "Sin actividad aún."
         },
-        "checkActionRequiredHint": "Esta verificación necesita una acción manual en GitHub (por ejemplo, aprobar la ejecución del workflow) antes de que se desbloquee la fusión."
+        "checkActionRequiredHint": "Esta verificación necesita una acción manual en GitHub (por ejemplo, aprobar la ejecución del workflow) antes de que se desbloquee la fusión.",
+        "d23bbb6416": "{{value0}} omitido",
+        "18f80e1329": "{{value0}} pendiente",
+        "b1ac991806": "{{value0}} fallando",
+        "311d0cee55": "{{value0}} pasando",
+        "5dddefdf58": "Abrir en GitHub"
       },
       "GitLabItemDialog": {
         "65e784c1f1": "Reabrir",
@@ -1544,7 +1552,12 @@
         "4b8ae7303f": "No se pudo cargar la diferencia.",
         "closePullRequestFailed": "No se pudo cerrar el pull request",
         "reopenPullRequestFailed": "No se pudo reabrir el pull request",
-        "diffLoadTimedOut": "Se agotó el tiempo de espera al cargar esta diferencia."
+        "diffLoadTimedOut": "Se agotó el tiempo de espera al cargar esta diferencia.",
+        "e6ad0a8d06": "{{value0}} omitido",
+        "88267924d5": "{{value0}} pendiente",
+        "ae2a34c7b8": "{{value0}} fallando",
+        "7c5035931a": "{{value0}} pasando",
+        "b8c6cbb8c4": "No se pudo {{value0}} PR"
       },
       "QuickOpen": {
         "1dbd3f59ff": "Mover",
@@ -2033,7 +2046,9 @@
         "pluginCommandFailed": "No se pudo ejecutar el comando del plugin.",
         "27f10cca63": "Busca chats, terminales, worktrees, ajustes y acciones...",
         "2770f02910": "Busca chats, terminales, worktrees, ajustes y acciones",
-        "recentChatsTerminalsHeader": "Chats y terminales recientes"
+        "recentChatsTerminalsHeader": "Chats y terminales recientes",
+        "1ebe225fee": "Busque árboles de trabajo, configuraciones, pestañas y acciones...",
+        "4e4ff044d5": "Buscar árboles de trabajo, configuraciones, pestañas y acciones"
       },
       "github": {
         "pr": {
@@ -2622,6 +2637,15 @@
         },
         "sheet": {
           "1189e9fe0a": "Cerrar"
+        },
+        "team": {
+          "multi": {
+            "combobox": {
+              "de83523bf9": "Ningún equipo coincide con tu búsqueda.",
+              "301f2a796e": "Todos los equipos",
+              "18ec58881e": "Equipos de búsqueda..."
+            }
+          }
         }
       },
       "terminal": {
@@ -3016,7 +3040,8 @@
             "d7d496a451": "La página del navegador ya no existe",
             "7726ce9970": "La pestaña del emulador móvil ya no existe",
             "chooseAction": "Elige una acción.",
-            "searchProvider": "Buscar con {{value0}}"
+            "searchProvider": "Buscar con {{value0}}",
+            "39676a184c": "Abra cualquier archivo, URL, agente, ..."
           },
           "TabBarQuickCommandsButton": {
             "a2c7a33831": "Comando",
@@ -3059,7 +3084,8 @@
                   "90eb94dc48": "Introduce una URL http:// o https://.",
                   "5553b283ce": "Introduce una URL o ruta de archivo.",
                   "queryTooLarge": "El texto de búsqueda es demasiado grande.",
-                  "absolutePathRemoteBlocked": "Las rutas absolutas requieren un espacio de trabajo local."
+                  "absolutePathRemoteBlocked": "Las rutas absolutas requieren un espacio de trabajo local.",
+                  "5a9c83c04b": "Abra cualquier archivo, URL, agente, ..."
                 }
               },
               "menu": {
@@ -3193,7 +3219,10 @@
             "b8f4a2c1d0e3": "{{value0}} huérfanos",
             "c7e3b1a0d9f2": "Terminar {{value0}} terminal huérfano",
             "d8f4c2b1e0a3": "Terminar {{value0}} terminales huérfanos",
-            "e9a5d3c2b1f0": "¿Terminar {{value0}}?"
+            "e9a5d3c2b1f0": "¿Terminar {{value0}}?",
+            "56b6888304": "Uso de recursos locales oculto para servidores de ejecución.",
+            "14ff448686": "No disponible para servidores de ejecución",
+            "6a822b06a7": "Administrador de recursos"
           },
           "SshStatusSegment": {
             "3ad70e0365": "Administrar hosts remotos…",
@@ -4314,7 +4343,9 @@
           "d36883e046": "Cancelar",
           "b79b39d865": "Quitar proyecto",
           "removeDescriptionSsh": "Esto solo elimina {{name}} de Orca. Sus archivos permanecen en {{host}}; vuelve a añadir ese host SSH para recuperarlo.",
-          "removeDescriptionLocal": "Esto solo elimina {{name}} de Orca. Sigue estando en tu disco."
+          "removeDescriptionLocal": "Esto solo elimina {{name}} de Orca. Sigue estando en tu disco.",
+          "8c097ef04e": "de Orca. Todavía está en tu disco.",
+          "e62415c3d0": "Esto sólo elimina"
         },
         "ScrollToCurrentWorkspaceToolbarButton": {
           "23989bb663": "Mostrar espacio de trabajo activo"
@@ -5057,7 +5088,8 @@
           "toastInstallCliDescription": "Instala la CLI de Orca para permitir que tus Agents lean y editen tareas de Linear.",
           "toastInstallSkillDescription": "Instala el skill de Linear para permitir que tus Agents lean y editen tareas de Linear a través de la CLI de Orca.",
           "toastRemoteDescription": "{{value0}} Los entornos de Agents remotos pueden necesitar setup propio.",
-          "toastWslDescription": "{{value0}} Este setup se ejecuta en el entorno de Agent WSL seleccionado."
+          "toastWslDescription": "{{value0}} Este setup se ejecuta en el entorno de Agent WSL seleccionado.",
+          "notNow": "Ahora no"
         },
         "FolderWorkspaceComposerDialog": {
           "connectFailed": "No se pudo conectar al proyecto.",
@@ -5262,6 +5294,19 @@
           "3b7ea51793": "Borrar búsqueda",
           "7f1c2e94a5": "El texto de búsqueda es demasiado largo: el tablero no está filtrado",
           "9a4d0f6b21": "Demasiado largo"
+        },
+        "SshDisconnectedDialog": {
+          "ca4a7892af": "Conectando...",
+          "89385db176": "Despedir",
+          "656368f3a2": "Error de reconexión",
+          "376bed88e5": "La conexión al host remoto encontró un error.",
+          "4afcca1d24": "Reconectar",
+          "11552bf786": "SSH desconectado",
+          "cb5938ae79": "Reconectando...",
+          "disconnected": "This remote repository is not connected.",
+          "reconnecting": "Reconectando con el host remoto...",
+          "reconnectionFailed": "Falló la reconexión con el host remoto.",
+          "authFailed": "Falló la autenticación con el host remoto."
         }
       },
       "shared": {
@@ -5455,7 +5500,8 @@
           "codexConfigSyncMissingSource": "Codex is still using the settings it last synced because {{value0}} is missing. Restore that file to resume syncing.",
           "codexConfigSyncBlankSource": "Codex is still using the settings it last synced because {{value0}} is empty. That is expected while a synced folder finishes downloading.",
           "codexConfigSyncManagedHomeUnavailable": "Orca no pudo leer los archivos de Codex de esta cuenta en este momento, por lo que es posible que la configuración no se esté sincronizando. Normalmente se resuelve solo: un antivirus o una herramienta de copia de seguridad puede bloquearlos brevemente.",
-          "codexConfigSyncUnreadableSource": "Codex is still using the settings it last synced because {{value0}} could not be read. Check that file's permissions."
+          "codexConfigSyncUnreadableSource": "Codex is still using the settings it last synced because {{value0}} could not be read. Check that file's permissions.",
+          "99c8f9e498": "Orca eliminará el hogar del Codex administrado para esta cuenta guardada. Si está actualmente activo, Orca recurre al inicio de sesión predeterminado del Codex del sistema."
         },
         "AdvancedPane": {
           "40b29e0bf3": "Reiniciar",
@@ -6164,7 +6210,15 @@
           "compareAgainstUpstreamTitle": "Base de comparación predeterminada",
           "compareAgainstUpstreamDescription": "Elige qué base usa Control de código fuente de forma predeterminada para las comparaciones de cambios confirmados. El upstream de la rama sigue automáticamente la rama actual y recurre a la rama predeterminada del repositorio cuando no hay upstream. Aun así, puedes cambiar la base de comparación por worktree desde el panel Git de ese worktree. Los objetivos de Pull Request y rebase no cambian.",
           "compareBaseRepositoryDefault": "Predeterminada del repositorio",
-          "compareBaseBranchUpstream": "Upstream de la rama"
+          "compareBaseBranchUpstream": "Upstream de la rama",
+          "d2eede4c54": "Agregue la atribución de Orca a commits, relaciones públicas y problemas.",
+          "e02ea23a32": "Atribución de Orca",
+          "e71ce09c42": "orca",
+          "b9b5771bb1": "atribución",
+          "b5f534717a": "coautor",
+          "9838c921ed": "coautor",
+          "afada55042": "asunto",
+          "b4ef5428a7": "pr"
         },
         "HiddenExperimentalGroup": {
           "d0f914a528": "Alternar marcador de posición",
@@ -6773,7 +6827,8 @@
           "show": "Mostrar",
           "hide": "Ocultar",
           "externalWorktreesGlobal": "Valor global predeterminado: {{value0}}",
-          "useGlobal": "Usar valor global"
+          "useGlobal": "Usar valor global",
+          "170624bdfb": "Eliminar este proyecto de Orca."
         },
         "RepositorySourceControlAiActionRows": {
           "548a6e1281": "Plantilla de comando",
@@ -6928,7 +6983,8 @@
           "troubleshootStepRegenerate": "Genera un enlace de acceso nuevo y usa aquí solo el más reciente.",
           "troubleshootTunnel": "¿Usas un reenvío local SSH? Vuelve a Conectarse a un host, pega el enlace de bucle local y activa «Estoy usando un túnel SSH» en Avanzado.",
           "cloudVmWorkflow": "VM en la nube",
-          "cloudVmWorkflowHelp": "Gestionar máquinas en la nube creadas mediante recetas"
+          "cloudVmWorkflowHelp": "Gestionar máquinas en la nube creadas mediante recetas",
+          "a5b58465b6": "Conectado a {{value0}}."
         },
         "RuntimePairingGeneratedUrlRows": {
           "0495f68959": "Copiar {{value0}}"
@@ -7319,7 +7375,14 @@
           "integrationsHint": "Las credenciales de todos los proveedores también están en",
           "integrationsLink": "Integraciones",
           "skillHint": ". Después de conectar Linear, los ejemplos de uso están en Ajustes → Linear.",
-          "incompleteBannerBodyWithLinear": "Oculta los proveedores que no uses o expande una tarjeta y completa sus pasos. Para Linear: acceso a la API, la habilidad del agente y Mostrar en Tareas."
+          "incompleteBannerBodyWithLinear": "Oculta los proveedores que no uses o expande una tarjeta y completa sus pasos. Para Linear: acceso a la API, la habilidad del agente y Mostrar en Tareas.",
+          "3a72b9745e": "Elija qué proveedores de tareas aparecen en la página Tareas y en los accesos directos de la barra lateral.",
+          "71644aba56": "Elija qué proveedores de tareas aparecen en el selector de fuente de la página Tareas y en los accesos directos de la barra lateral. Al menos un proveedor debe permanecer visible.",
+          "93e72ef659": "Fuentes de tareas",
+          "8e1305fcc6": "Muestre Jira en el selector de fuente de Tareas y en los accesos directos de la barra lateral.",
+          "e4170c9615": "Muestre Linear en el selector de fuente de Tareas y en los accesos directos de la barra lateral.",
+          "dd67a1b6e1": "Muestre GitLab en el selector de fuente de Tareas y en los accesos directos de la barra lateral.",
+          "1db47236cd": "Muestre GitHub en el selector de fuente de Tareas y en los accesos directos de la barra lateral."
         },
         "TerminalAppearanceSection": {
           "a14a427ae4": "Grosor de la línea divisoria del panel.",
@@ -7568,7 +7631,8 @@
           "cf37ff69f6": "Base",
           "8abdab9f7c": "Reiniciar ahora",
           "907131d741": "Reiniciando…",
-          "605a35d600": "Not applied by the terminal renderer yet — xterm.js has no bold color slot. A saved value is preserved."
+          "605a35d600": "Not applied by the terminal renderer yet — xterm.js has no bold color slot. A saved value is preserved.",
+          "fb8c6f1967": "Color para texto en negrita. Vuelve al color normal si no se establece."
         },
         "UIZoomControl": {
           "c2c64b24d0": "Restablecer"
@@ -8450,7 +8514,15 @@
             "defaultCompareBase": "base de comparación predeterminada",
             "defaultBranch": "rama predeterminada",
             "repositoryDefault": "predeterminada del repositorio",
-            "branchUpstream": "upstream de la rama"
+            "branchUpstream": "upstream de la rama",
+            "61eab13403": "orca",
+            "1b93c1143c": "atribución",
+            "8461c908ae": "coautor",
+            "61f9f5d1fc": "coautor",
+            "af0a144bfb": "asunto",
+            "6bdea421bb": "pr",
+            "118c23484b": "Agregue la atribución de Orca a commits, relaciones públicas y problemas.",
+            "bc7d9f69ce": "Atribución de Orca"
           }
         },
         "input": {
@@ -8968,7 +9040,8 @@
             "setup": "configuración",
             "apiKey": "clave de API",
             "skill": "habilidad",
-            "connect": "conectar"
+            "connect": "conectar",
+            "765f0c544d": "Elija qué proveedores de tareas aparecen en la página Tareas y en los accesos directos de la barra lateral."
           }
         },
         "terminal": {
@@ -9189,7 +9262,8 @@
               "title": "Modo del tema",
               "keyword_target": "destino",
               "keyword_editing": "edición"
-            }
+            },
+            "82b63d07fe": "fantasmal"
           },
           "windows": {
             "search": {
@@ -9444,7 +9518,8 @@
           "unavailableDescription": "Los permisos de Computer Use no están disponibles porque {{value0}}.",
           "readyTitle": "Computer Use está listo.",
           "readyDescription": "Los agentes pueden inspeccionar y operar ventanas de apps cuando se lo pidas.",
-          "permissionsTitle": "Completa la configuración para usar apps locales."
+          "permissionsTitle": "Completa la configuración para usar apps locales.",
+          "permissionsRequired": "{{value0}} permission{{value1}} required before agents can operate app windows."
         },
         "computerUseSkillRuntime": {
           "thisDevice": "Este dispositivo"
@@ -10272,6 +10347,13 @@
           "saveFailed": "No se pudieron guardar los valores predeterminados de visibilidad.",
           "updateServer": "Actualiza este servidor para configurar los valores predeterminados de las fuentes.",
           "updateServerDefaults": "Actualiza este servidor para configurar los valores predeterminados de visibilidad."
+        },
+        "OrchestrationExamplesDialog": {
+          "3d1aa105e3": "Copiar mensaje",
+          "9b4c004998": "Hecho",
+          "969cec9739": "Copiar mensaje de ejemplo {{value0}}",
+          "4e46da1889": "No se pudo copiar el mensaje.",
+          "80c6f2feb8": "Mensaje de ejemplo copiado."
         }
       },
       "right": {
@@ -10330,7 +10412,8 @@
               "branch": "Sync Branch"
             },
             "7e4b2a19c0": "No se pudo resolver el PR de GitHub para responder.",
-            "430f1a62d4": "No se pudo resolver el hilo seleccionado en el host."
+            "430f1a62d4": "No se pudo resolver el hilo seleccionado en el host.",
+            "ed3f79c031": "Revisa el prompt antes de iniciar un agente. Los hilos seleccionados se marcan como resueltos después del inicio."
           },
           "CreatePullRequestDialog": {
             "2bc1b4345e": "Cancelar",
@@ -10780,7 +10863,8 @@
             "c7d4e2f801": "Cambiar ref base: {{value0}}",
             "f3a1b8c204": "upstream",
             "createPrIntentEmptyGeneratedBody": "Los detalles de revisión generados no incluyeron una descripción. Reintentar Crear PR.",
-            "createPrIntentGenerateDetailsFailed": "No se pudieron generar los detalles de revisión. Reintentar Crear PR."
+            "createPrIntentGenerateDetailsFailed": "No se pudieron generar los detalles de revisión. Reintentar Crear PR.",
+            "e9c2a5d416": "A la par con {{value0}}"
           },
           "SourceControlAgentActionDialog": {
             "8e856842d1": "No se pudo iniciar el agente seleccionado.",
@@ -10932,7 +11016,8 @@
                 "actionRequiredHint": "Este check requiere una acción manual en GitHub (por ejemplo, aprobar la ejecución del workflow) antes de que el merge quede desbloqueado.",
                 "b3195cba33": "Desmarcar autor como bot",
                 "f588b46a6c": "Marcar autor como bot",
-                "e45324fbed": "No se pudieron cargar los detalles del check."
+                "e45324fbed": "No se pudieron cargar los detalles del check.",
+                "2524d1fb83": "Cola de registro disponible con todos los detalles."
               },
               "empty": {
                 "state": {
@@ -11325,6 +11410,9 @@
               }
             }
           },
+          "AiVaultSearchField": {
+            "65b6a40200": "Pick an agent in Settings -> Git -> Source Control AI."
+          },
           "AiVaultPanel": {
             "resumeCommandCopied": "Comando para reanudar copiado",
             "valueCopied": "{{value0}} copiado",
@@ -11354,7 +11442,25 @@
             "sessionHostMismatchUnsupported": "Esta sesión pertenece a un host diferente. Abre un espacio de trabajo en el mismo host para reanudarla.",
             "prepareSessionResumeFailed": "Could not prepare this session for resume.",
             "sessionDeleted": "Sesión eliminada",
-            "sessionDeleteFailed": "No se pudo eliminar la sesión"
+            "sessionDeleteFailed": "No se pudo eliminar la sesión",
+            "askPastSessions": "Ask about past sessions",
+            "aiSearch": "AI search",
+            "aiRankedSessions": "AI ranked these sessions",
+            "aiSearchHint": "Press Enter to rank with the auto-rename agent",
+            "searchSessionsWithAi": "Search sessions with AI",
+            "searchingSessions": "Searching…",
+            "enterQueryToSearchWithAi": "Enter a query to search sessions with AI.",
+            "searchWithAi": "Search with AI",
+            "searchingTranscripts": "Searching transcripts…",
+            "transcriptHits": "{{count}} transcript hit",
+            "searchScopeFull": "Full text",
+            "searchScopeTitle": "Title",
+            "searchScopeSummary": "Summary",
+            "searchScopeWithoutTools": "Without tools",
+            "searchScopeUser": "User",
+            "searchScopeAssistant": "Assistant",
+            "searchScopeErrors": "Errors",
+            "searchIn": "Search in"
           },
           "AiVaultPanelControls": {
             "scanningSessions": "Buscando sesiones",
@@ -11387,7 +11493,15 @@
             "currentProjectLower": "proyecto actual",
             "project": "Proyecto",
             "hostScopeAriaLabel": "Host del historial de sesiones: {{value0}}",
-            "host": "Host"
+            "host": "Host",
+            "updated": "Updated",
+            "anyTime": "Any time",
+            "last24Hours": "Last 24 hours",
+            "last7Days": "Last 7 days",
+            "last30Days": "Last 30 days",
+            "wslHost": "WSL",
+            "localHost": "Local",
+            "searchIn": "Search in"
           },
           "AiVaultSessionDetails": {
             "updated": "Actualizado",
@@ -11481,6 +11595,7 @@
             "agentRole": "Agente",
             "toolRole": "Herramienta",
             "systemRole": "Sistema",
+            "errorRole": "Error",
             "sessionRole": "Sesión",
             "jumpToOriginalPane": "Saltar al panel original",
             "jumpToWorktree": "Saltar al worktree",
@@ -11650,6 +11765,10 @@
             "a84d5677ff": "OpenCode",
             "2528586aa7": "Claudino"
           }
+        },
+        "PetOverlay": {
+          "de932b0e8f": "@keyframes pet-bob { 0%,100% { transformar: traducirY(0); } 50% { transformar: traducirY(-4px); } }",
+          "4712d196c6": "@keyframes pet-{{value0}} { desde { posición-fondo: {{value1}}px {{value2}}px; } a { posición de fondo: {{value3}}px {{value4}}px; } }"
         }
       },
       "onboarding": {
@@ -11777,7 +11896,9 @@
         "use": {
           "onboarding": {
             "flow": {
-              "52acfbef51": "No se pudo guardar el progreso"
+              "52acfbef51": "No se pudo guardar el progreso",
+              "dce4bdce5b": "No se pudo abrir la configuración de SSH",
+              "fd74e7558e": "Clon falló"
             }
           }
         },
@@ -11817,6 +11938,51 @@
               }
             }
           }
+        },
+        "FeatureSetupChecklist": {
+          "77f74946f5": "Los Agents pueden enviarse mensajes entre sí, realizar tareas y coordinar traspasos.",
+          "399cf885c0": "Orquestación de Agents",
+          "c5292c409d": "Los Agents pueden inspeccionar las ventanas de las aplicaciones y operar aplicaciones locales cuando usted lo solicite.",
+          "1ecfb490ac": "Uso de la computadora",
+          "01426f3a23": "Los Agents pueden navegar por sitios, inspeccionar páginas y realizar tareas del navegador.",
+          "ea85d9e628": "Uso del navegador del Agent",
+          "linearTicketsTitle": "Habilidad de Agent de Linear",
+          "linearTicketsDescription": "Los Agents pueden usar tareas Linear enlazadas para traspasos más completos y conscientes del ticket.",
+          "linearTicketsSetupSummary": "Recomendado para espacios de trabajo Linear; no afecta la configuración de conexión de Linear."
+        },
+        "OnboardingTourStep": {
+          "3f9586c043": "Haz el recorrido",
+          "60c5576353": "Salir del recorrido"
+        },
+        "RepoStep": {
+          "e8fdb36338": "Escaneo de repositorios. Haga clic para detener.",
+          "b7c4da0504": "SSH? Configurar hosts en Configuración",
+          "c33b190ca3": "Sólo rutas de servidor",
+          "7b679207e4": "Espacio de trabajo",
+          "24c7c8696c": "Clonar en la ruta del servidor",
+          "7932e95f68": "Clon",
+          "955134915e": "git@github.com:org/repo.git",
+          "288d8444b7": "Pegue una URL HTTPS o SSH.",
+          "132425a3e3": "Clonar un repo",
+          "6558d50c69": "¿Quieres importar muchos repos a la vez? Seleccione la carpeta principal.",
+          "831524961f": "Elija cualquier directorio local, repo git o no.",
+          "f4e9c8dcf8": "Buscar una carpeta",
+          "e8214aa632": "Abrir como carpeta",
+          "3863747c56": "Agregar proyecto Git",
+          "2ebbc26343": "/inicio/usuario/proyecto",
+          "466108ab89": "Introduzca una ruta que exista en el servidor de ejecución.",
+          "8cab104e3c": "Abrir un proyecto de servidor",
+          "2d20200346": "Importar repositorios",
+          "27ca610db1": "Atrás",
+          "cecd6593fa": "Carpeta escaneada:",
+          "c7af322fc3": "Dejar de escanear",
+          "c3d9d44ca2": "Detener escaneo",
+          "cf23006ba7": "Servidor de ejecución",
+          "7ec3f48820": "/casa/usuario",
+          "2e6438dd34": "{{value0}}Encontrado {{value1}} {{value2}} en esta carpeta."
+        },
+        "AgentFeatureSetupStep": {
+          "97dcdc010f": "Instalar CLI y habilidades"
         }
       },
       "new": {
@@ -11887,12 +12053,17 @@
             "label": "Project",
             "browse": "Browse projects",
             "listLabel": "Projects",
-            "noProjects": "No projects yet."
+            "noProjects": "No projects yet.",
+            "search": "Search projects..."
           },
           "RunTargetCombobox": {
             "listLabel": "Run targets",
             "label": "Run on",
             "browse": "Browse run targets"
+          },
+          "ProjectHostSetupCombobox": {
+            "empty": "No hosts are ready for this project.",
+            "placeholder": "Choose host"
           }
         }
       },
@@ -11945,7 +12116,8 @@
           "relayDegradedNotice": "No se pudo contactar con Relay: este código solo funciona en tu LAN o Tailscale.",
           "pairingQrError": "Este código de emparejamiento no se pudo representar como código QR. Cópialo en Orca Mobile.",
           "directAddressDisclosure": "También usar una ruta local más rápida",
-          "directAddressHint": "Opcional. Elige la dirección Wi‑Fi o Tailscale que el teléfono usará cuando esté cerca — suele ser más rápido que Relay. Relay sigue funcionando cuando estás fuera."
+          "directAddressHint": "Opcional. Elige la dirección Wi‑Fi o Tailscale que el teléfono usará cuando esté cerca — suele ser más rápido que Relay. Relay sigue funcionando cuando estás fuera.",
+          "901c98bb93": "Empareja esto"
         },
         "MobilePage": {
           "e17393c6a3": "Vista previa del teléfono",
@@ -12548,6 +12720,48 @@
             "0d6efe9cf4": "Recomendado en macOS cuando los proyectos o worktrees están en carpetas protegidas.",
             "dac08ec03e": "Abriendo...",
             "6e3d62b816": "Abrir Acceso total al disco"
+          },
+          "FeatureTourPreview": {
+            "1170621527": ">",
+            "304ad0dfc1": "Pensamiento...",
+            "ef8b164dd1": "revisar src/autenticación",
+            "952d3ddd9a": "sesión iniciada",
+            "771d8881c2": "claude",
+            "6ed43cb0e0": "tablero.spec.ts",
+            "24fedd5a52": "iniciar sesión.spec.ts",
+            "8279e9d95b": "Ejecutando 12 pruebas",
+            "6218a9014d": "pnpm playwright test",
+            "04d54d50ec": "orca · zsh",
+            "1aa8a9a24a": "Terminal divisible",
+            "2a7cfc82c8": "Vinculado a GH #1842",
+            "3822d8d14b": "fix/worktree-picker-trunca",
+            "d54aefe09e": "LIN-329",
+            "40bbd92ef4": "Comenzar",
+            "c1f28c03b2": "El selector de árbol de trabajo se trunca",
+            "fc0cc0b267": "#1842",
+            "0688842445": "GH #1799",
+            "bee6b4088d": "GitHub y tareas Lineares",
+            "5171768676": "orquestando 3 agents",
+            "cebc7769cd": "rediseñar el flujo de autenticación",
+            "e44269e97d": "Orquestación de Agents",
+            "ec4a73f5e6": "PR 3/3",
+            "cfdfd4d6b4": "PR 2/3",
+            "b1f17bcc74": "PR 1/3",
+            "e38112b289": "refactorizar el webhook de facturación",
+            "9c812e0d7c": "acelerar el proceso de CI",
+            "3c4adfd821": "arreglar la condición de carrera de inicio de sesión",
+            "56a0271428": "Espacios de trabajo aislados",
+            "ef737dcee1": "GitHub y tareas Lineares",
+            "ac51c061e2": "codex",
+            "47f16ecf34": "Ship several things at once. Each workspace keeps its branch, terminal, and agent activity together.",
+            "70aa182266": "Hand off a goal and walk away. A coordinator agent fans out and ships parallel PRs.",
+            "f10c14dd9d": "Skip the tab-switching. Pick from your GitHub or Linear backlog and start a workspace in one click.",
+            "5d6ee181b6": "Open any workspace to return to its terminal, then split panes for tests, logs, and agents."
+          },
+          "FeatureTourWorkspaceCard": {
+            "a23ed9da7f": "codex",
+            "2f33dc932b": "claude",
+            "9220794f6a": "laboral"
           }
         },
         "tips": {
@@ -13829,7 +14043,12 @@
           "f0202f3a89": "Diario",
           "57e83307d0": "Días laborables",
           "837d902bba": "Semanal",
-          "ddba78647e": "Cron personalizado"
+          "ddba78647e": "Cron personalizado",
+          "22359b186a": "mañana o tarde",
+          "6b802ecc99": "Hora",
+          "b08ccb4d06": "cada hora",
+          "8cc026fd73": "semanalmente",
+          "c3e39e17cf": "Personalizado"
         },
         "AutomationTimeField": {
           "39ec1383f6": "mañana o tarde",

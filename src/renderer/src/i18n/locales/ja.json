@@ -847,7 +847,10 @@
         "a4c8e1b2f7": "Codex はまだ {{value0}} としてサインインしています",
         "d3e8a1f4b2": "アカウントを切り替えました",
         "9375620cc3": "このセッションを再起動して {{value0}} を使用してください。それまでは前のアカウントのままです。",
-        "6133594b12": "以前のアカウントを保持"
+        "6133594b12": "以前のアカウントを保持",
+        "9132779820": "閉じる",
+        "e9b2c7d1a5": "{{value0}} を使用するにはこのセッションを再起動してください。現在のアカウントで作業を続けるには折りたたんでください。",
+        "f1a6c8e3b4": "折りたたむ"
       },
       "FirstLaunchBanner": {
         "b9e1b966c7": "通知を閉じる",
@@ -1049,7 +1052,12 @@
           "activity": "アクティビティ",
           "noActivity": "まだアクティビティはありません。"
         },
-        "checkActionRequiredHint": "マージのブロックが解除されるまでに、このチェックには GitHub 上での手動操作（例: ワークフロー実行の承認）が必要です。"
+        "checkActionRequiredHint": "マージのブロックが解除されるまでに、このチェックには GitHub 上での手動操作（例: ワークフロー実行の承認）が必要です。",
+        "d23bbb6416": "{{value0}} はスキップされました",
+        "18f80e1329": "{{value0}} 保留中",
+        "b1ac991806": "{{value0}} は失敗しました",
+        "311d0cee55": "{{value0}} 通過",
+        "5dddefdf58": "GitHub で開く"
       },
       "GitLabItemDialog": {
         "65e784c1f1": "再度開く",
@@ -1544,7 +1552,12 @@
         "4b8ae7303f": "差分の読み込みに失敗しました。",
         "closePullRequestFailed": "PR のクローズに失敗しました",
         "reopenPullRequestFailed": "PR の再オープンに失敗しました",
-        "diffLoadTimedOut": "この差分の読み込みがタイムアウトしました。"
+        "diffLoadTimedOut": "この差分の読み込みがタイムアウトしました。",
+        "e6ad0a8d06": "{{value0}} はスキップされました",
+        "88267924d5": "{{value0}} 保留中",
+        "ae2a34c7b8": "{{value0}} は失敗しました",
+        "7c5035931a": "{{value0}} 通過",
+        "b8c6cbb8c4": "{{value0}} PR に失敗しました"
       },
       "QuickOpen": {
         "1dbd3f59ff": "移動",
@@ -2033,7 +2046,9 @@
         "pluginCommandFailed": "プラグインのコマンドを実行できませんでした。",
         "27f10cca63": "チャット、ターミナル、ワークツリー、設定、操作を検索します…",
         "2770f02910": "チャット、ターミナル、ワークツリー、設定、操作を検索します",
-        "recentChatsTerminalsHeader": "最近のチャットとターミナル"
+        "recentChatsTerminalsHeader": "最近のチャットとターミナル",
+        "1ebe225fee": "ワークツリー、設定、タブ、操作を検索します...",
+        "4e4ff044d5": "ワークツリー、設定、タブ、操作を検索する"
       },
       "github": {
         "pr": {
@@ -2622,6 +2637,15 @@
         },
         "sheet": {
           "1189e9fe0a": "閉じる"
+        },
+        "team": {
+          "multi": {
+            "combobox": {
+              "de83523bf9": "検索に一致するチームはありません。",
+              "301f2a796e": "全チーム",
+              "18ec58881e": "チームを検索..."
+            }
+          }
         }
       },
       "terminal": {
@@ -3016,7 +3040,8 @@
             "d7d496a451": "ブラウザページは存在しません",
             "7726ce9970": "モバイルエミュレータのタブは存在しません",
             "chooseAction": "アクションを選択してください。",
-            "searchProvider": "{{value0}} で検索"
+            "searchProvider": "{{value0}} で検索",
+            "39676a184c": "任意のファイル、URL、agent などを開きます..."
           },
           "TabBarQuickCommandsButton": {
             "a2c7a33831": "コマンド",
@@ -3059,7 +3084,8 @@
                   "90eb94dc48": "http:// または https:// URL を入力します。",
                   "5553b283ce": "URL またはファイルパスを入力します。",
                   "queryTooLarge": "検索テキストが大きすぎます。",
-                  "absolutePathRemoteBlocked": "絶対パスにはローカルワークスペースが必要です。"
+                  "absolutePathRemoteBlocked": "絶対パスにはローカルワークスペースが必要です。",
+                  "5a9c83c04b": "任意のファイル、URL、agent などを開きます..."
                 }
               },
               "menu": {
@@ -3193,7 +3219,10 @@
             "b8f4a2c1d0e3": "{{value0}} 件の孤立",
             "c7e3b1a0d9f2": "孤立したターミナル {{value0}} 件を終了",
             "d8f4c2b1e0a3": "孤立したターミナル {{value0}} 件を終了",
-            "e9a5d3c2b1f0": "{{value0}} を終了しますか？"
+            "e9a5d3c2b1f0": "{{value0}} を終了しますか？",
+            "56b6888304": "ランタイム サーバーではローカル リソースの使用量が非表示になります。",
+            "14ff448686": "ランタイムサーバーでは使用できません",
+            "6a822b06a7": "リソースマネージャー"
           },
           "SshStatusSegment": {
             "3ad70e0365": "リモートホストを管理…",
@@ -4286,7 +4315,9 @@
           "d36883e046": "キャンセル",
           "b79b39d865": "プロジェクトの削除",
           "removeDescriptionSsh": "この操作は {{name}} を Orca から削除するだけです。ファイルは {{host}} に残っており、その SSH ホストを再追加すれば復元できます。",
-          "removeDescriptionLocal": "この操作は {{name}} を Orca から削除するだけです。ファイルはディスクに残っています。"
+          "removeDescriptionLocal": "この操作は {{name}} を Orca から削除するだけです。ファイルはディスクに残っています。",
+          "8c097ef04e": "Orca から。それはまだディスク上にあります。",
+          "e62415c3d0": "これは削除するだけです"
         },
         "ScrollToCurrentWorkspaceToolbarButton": {
           "23989bb663": "アクティブなワークスペースを表示する"
@@ -5048,7 +5079,8 @@
           "toastInstallCliDescription": "Orca CLI をインストールして、Agent が Linear タスクを読み書きできるようにします。",
           "toastInstallSkillDescription": "Linear スキルをインストールして、Agent が Orca CLI を通じて Linear タスクを読み書きできるようにします。",
           "toastRemoteDescription": "{{value0}} リモート Agent 環境では独自の設定が必要な場合があります。",
-          "toastWslDescription": "{{value0}} この設定は選択した WSL Agent ランタイムで実行されます。"
+          "toastWslDescription": "{{value0}} この設定は選択した WSL Agent ランタイムで実行されます。",
+          "notNow": "後で"
         },
         "FolderWorkspaceComposerDialog": {
           "connectFailed": "プロジェクトへの接続に失敗しました。",
@@ -5253,6 +5285,19 @@
           "3b7ea51793": "検索をクリア",
           "7f1c2e94a5": "検索テキストが長すぎます — ボードは絞り込まれていません",
           "9a4d0f6b21": "長すぎます"
+        },
+        "SshDisconnectedDialog": {
+          "ca4a7892af": "接続中...",
+          "89385db176": "閉じる",
+          "656368f3a2": "再接続に失敗しました",
+          "376bed88e5": "リモート ホストへの接続でエラーが発生しました。",
+          "4afcca1d24": "再接続",
+          "11552bf786": "SSH が切断されました",
+          "cb5938ae79": "再接続中...",
+          "disconnected": "This remote repository is not connected.",
+          "reconnecting": "リモートホストに再接続中...",
+          "reconnectionFailed": "リモートホストへの再接続に失敗しました。",
+          "authFailed": "リモートホストへの認証に失敗しました。"
         }
       },
       "shared": {
@@ -5431,7 +5476,8 @@
           "codexConfigSyncMissingSource": "{{value0}} が見つからないため、Codex は最後に同期した設定を使い続けています。同期を再開するには、そのファイルを復元してください。",
           "codexConfigSyncBlankSource": "{{value0}} が空のため、Codex は最後に同期した設定を使い続けています。同期フォルダーのダウンロードが完了するまでは正常な状態です。",
           "codexConfigSyncManagedHomeUnavailable": "Orca は現在このアカウントの Codex ファイルを読み取れないため、設定が同期されていない可能性があります。ウイルス対策ソフトやバックアップツールによる一時的なロックが原因で、通常は自動的に解消されます。",
-          "codexConfigSyncUnreadableSource": "{{value0}} を読み取れなかったため、Codex は最後に同期した設定を使い続けています。そのファイルの権限を確認してください。"
+          "codexConfigSyncUnreadableSource": "{{value0}} を読み取れなかったため、Codex は最後に同期した設定を使い続けています。そのファイルの権限を確認してください。",
+          "99c8f9e498": "Orca は、この保存されたアカウントの管理対象 Codex ホームを削除します。現在アクティブな場合、Orca はシステムのデフォルトの Codex ログインに戻ります。"
         },
         "AdvancedPane": {
           "40b29e0bf3": "再起動",
@@ -6177,7 +6223,15 @@
           "compareAgainstUpstreamTitle": "既定の比較ベース",
           "compareAgainstUpstreamDescription": "ソース管理がコミット済み変更の比較に既定で使うベースを選択します。ブランチの upstream は現在のブランチに自動的に追従し、upstream がない場合はリポジトリの既定ブランチにフォールバックします。比較ベースは各ワークツリーの Git パネルからワークツリーごとに変更できます。Pull Request やリベースの対象は変更されません。",
           "compareBaseRepositoryDefault": "リポジトリ既定",
-          "compareBaseBranchUpstream": "ブランチの upstream"
+          "compareBaseBranchUpstream": "ブランチの upstream",
+          "d2eede4c54": "Orca の帰属を commits、PR、Issue に追加します。",
+          "e02ea23a32": "Orca の帰属",
+          "e71ce09c42": "orca",
+          "b9b5771bb1": "帰属",
+          "b5f534717a": "共著",
+          "9838c921ed": "共著者",
+          "afada55042": "Issue",
+          "b4ef5428a7": "PR"
         },
         "HiddenExperimentalGroup": {
           "d0f914a528": "プレースホルダーの切り替え",
@@ -6786,7 +6840,8 @@
           "show": "表示",
           "hide": "非表示",
           "externalWorktreesGlobal": "グローバルデフォルト: {{value0}}",
-          "useGlobal": "グローバル設定を使用"
+          "useGlobal": "グローバル設定を使用",
+          "170624bdfb": "このプロジェクトを Orca から削除します。"
         },
         "RepositorySourceControlAiActionRows": {
           "548a6e1281": "コマンドテンプレート",
@@ -6941,7 +6996,8 @@
           "troubleshootStepRegenerate": "新規アクセスリンクを生成し、ここでは最新のリンクだけを使います。",
           "troubleshootTunnel": "SSH ローカルフォワードを使う場合は、「ホストに接続」に戻ってループバックリンクを貼り付け、「詳細」で「SSH トンネルを使用しています」を有効にします。",
           "cloudVmWorkflow": "クラウド VM",
-          "cloudVmWorkflowHelp": "レシピで作成したクラウドマシンを管理"
+          "cloudVmWorkflowHelp": "レシピで作成したクラウドマシンを管理",
+          "a5b58465b6": "{{value0}} に接続されています。"
         },
         "RuntimePairingGeneratedUrlRows": {
           "0495f68959": "{{value0}}をコピー"
@@ -7332,7 +7388,14 @@
           "integrationsHint": "すべてのプロバイダーの認証情報は次の場所でも管理できます：",
           "integrationsLink": "連携",
           "skillHint": "。Linear の接続後、使用例は設定 → Linear で確認できます。",
-          "incompleteBannerBodyWithLinear": "使用しないプロバイダーを非表示にするか、カードを展開して手順を完了してください。Linear では API アクセス、Agent スキル、タスクへの表示が必要です。"
+          "incompleteBannerBodyWithLinear": "使用しないプロバイダーを非表示にするか、カードを展開して手順を完了してください。Linear では API アクセス、Agent スキル、タスクへの表示が必要です。",
+          "3a72b9745e": "[タスク] ページとサイドバーのショートカットに表示するタスク プロバイダーを選択します。",
+          "71644aba56": "[タスク] ページのソース ピッカーとサイドバーのショートカットに表示するタスク プロバイダーを選択します。少なくとも 1 つのプロバイダーが表示されたままでなければなりません。",
+          "93e72ef659": "タスクソース",
+          "8e1305fcc6": "タスクのソース ピッカーとサイドバーのショートカットに Jira を表示します。",
+          "e4170c9615": "タスクのソース ピッカーとサイドバーのショートカットに Linear を表示します。",
+          "dd67a1b6e1": "タスクのソース ピッカーとサイドバーのショートカットに GitLab を表示します。",
+          "1db47236cd": "タスクのソース ピッカーとサイドバーのショートカットに GitHub を表示します。"
         },
         "TerminalAppearanceSection": {
           "a14a427ae4": "ペイン分割線の太さ。",
@@ -7581,7 +7644,8 @@
           "cf37ff69f6": "ベース",
           "8abdab9f7c": "今すぐ再起動",
           "907131d741": "再起動中…",
-          "605a35d600": "ターミナルのレンダラーではまだ適用されません。xterm.js に太字用の色スロットがないためです。保存した値は保持されます。"
+          "605a35d600": "ターミナルのレンダラーではまだ適用されません。xterm.js に太字用の色スロットがないためです。保存した値は保持されます。",
+          "fb8c6f1967": "太字のテキストの色。設定されていない場合は、通常の色に戻ります。"
         },
         "UIZoomControl": {
           "c2c64b24d0": "リセット"
@@ -8463,7 +8527,15 @@
             "defaultCompareBase": "既定の比較ベース",
             "defaultBranch": "デフォルトブランチ",
             "repositoryDefault": "リポジトリ既定",
-            "branchUpstream": "ブランチ upstream"
+            "branchUpstream": "ブランチ upstream",
+            "61eab13403": "orca",
+            "1b93c1143c": "帰属",
+            "8461c908ae": "共著",
+            "61f9f5d1fc": "共著者",
+            "af0a144bfb": "Issue",
+            "6bdea421bb": "PR",
+            "118c23484b": "Orca の帰属を commits、PR、Issue に追加します。",
+            "bc7d9f69ce": "Orca の帰属"
           }
         },
         "input": {
@@ -8981,7 +9053,8 @@
             "setup": "セットアップ",
             "apiKey": "APIキー",
             "skill": "スキル",
-            "connect": "接続"
+            "connect": "接続",
+            "765f0c544d": "[タスク] ページとサイドバーのショートカットに表示するタスク プロバイダーを選択します。"
           }
         },
         "terminal": {
@@ -9202,7 +9275,8 @@
               "title": "テーマモード",
               "keyword_target": "対象",
               "keyword_editing": "編集"
-            }
+            },
+            "82b63d07fe": "ghostty"
           },
           "windows": {
             "search": {
@@ -9435,7 +9509,8 @@
           "unavailableDescription": "{{value0}} のため、コンピュータ操作の権限を利用できません。",
           "readyTitle": "コンピュータ操作を利用できます。",
           "readyDescription": "指示すると、Agent がアプリのウィンドウを調べたり操作したりできます。",
-          "permissionsTitle": "ローカルアプリを使用するには、セットアップを完了してください。"
+          "permissionsTitle": "ローカルアプリを使用するには、セットアップを完了してください。",
+          "permissionsRequired": "{{value0}} permission{{value1}} required before agents can operate app windows."
         },
         "computerUseSkillRuntime": {
           "thisDevice": "このデバイス"
@@ -10263,6 +10338,13 @@
           "saveFailed": "表示設定のデフォルトを保存できませんでした。",
           "updateServer": "ソースのデフォルトを設定するには、このサーバーを更新してください。",
           "updateServerDefaults": "表示のデフォルトを設定するには、このサーバーを更新してください。"
+        },
+        "OrchestrationExamplesDialog": {
+          "3d1aa105e3": "プロンプトのコピー",
+          "9b4c004998": "完了",
+          "969cec9739": "{{value0}} プロンプトの例をコピーします",
+          "4e46da1889": "プロンプトのコピーに失敗しました。",
+          "80c6f2feb8": "プロンプトの例をコピーしました。"
         }
       },
       "right": {
@@ -10321,7 +10403,8 @@
               "branch": "ブランチを同期"
             },
             "7e4b2a19c0": "返信先の GitHub PR を特定できませんでした。",
-            "430f1a62d4": "選択したスレッドをホスト上で解決できませんでした。"
+            "430f1a62d4": "選択したスレッドをホスト上で解決できませんでした。",
+            "ed3f79c031": "agent を開始する前にプロンプトを確認してください。選択したスレッドは開始後に解決済みにマークされます。"
           },
           "CreatePullRequestDialog": {
             "2bc1b4345e": "キャンセル",
@@ -10771,7 +10854,8 @@
             "c7d4e2f801": "ベース ref を変更: {{value0}}",
             "f3a1b8c204": "upstream",
             "createPrIntentEmptyGeneratedBody": "生成されたレビューの詳細に説明が含まれていませんでした。PR の作成を再試行してください。",
-            "createPrIntentGenerateDetailsFailed": "レビューの詳細を生成できませんでした。PR の作成を再試行してください。"
+            "createPrIntentGenerateDetailsFailed": "レビューの詳細を生成できませんでした。PR の作成を再試行してください。",
+            "e9c2a5d416": "{{value0}}と同じ状態"
           },
           "SourceControlAgentActionDialog": {
             "8e856842d1": "選択した Agent を開始できませんでした。",
@@ -10923,7 +11007,8 @@
                 "actionRequiredHint": "マージのブロックが解除されるまでに、このチェックには GitHub 上での手動操作（例: ワークフロー実行の承認）が必要です。",
                 "b3195cba33": "作成者のボット指定を解除",
                 "f588b46a6c": "作成者をボットとして指定",
-                "e45324fbed": "チェック詳細の読み込みに失敗しました。"
+                "e45324fbed": "チェック詳細の読み込みに失敗しました。",
+                "2524d1fb83": "ログテールで詳細を確認できます。"
               },
               "empty": {
                 "state": {
@@ -11316,6 +11401,9 @@
               }
             }
           },
+          "AiVaultSearchField": {
+            "65b6a40200": "Pick an agent in Settings -> Git -> Source Control AI."
+          },
           "AiVaultPanel": {
             "resumeCommandCopied": "再開コマンドをコピーしました",
             "valueCopied": "{{value0}} をコピーしました",
@@ -11345,7 +11433,25 @@
             "sessionHostMismatchUnsupported": "このセッションは別のホストに属しています。再開するには同じホスト上のワークスペースを開いてください。",
             "prepareSessionResumeFailed": "このセッションを再開用に準備できませんでした。",
             "sessionDeleted": "セッションを削除しました",
-            "sessionDeleteFailed": "セッションを削除できませんでした"
+            "sessionDeleteFailed": "セッションを削除できませんでした",
+            "askPastSessions": "Ask about past sessions",
+            "aiSearch": "AI search",
+            "aiRankedSessions": "AI ranked these sessions",
+            "aiSearchHint": "Press Enter to rank with the auto-rename agent",
+            "searchSessionsWithAi": "Search sessions with AI",
+            "searchingSessions": "Searching…",
+            "enterQueryToSearchWithAi": "Enter a query to search sessions with AI.",
+            "searchWithAi": "Search with AI",
+            "searchingTranscripts": "Searching transcripts…",
+            "transcriptHits": "{{count}} transcript hit",
+            "searchScopeFull": "Full text",
+            "searchScopeTitle": "Title",
+            "searchScopeSummary": "Summary",
+            "searchScopeWithoutTools": "Without tools",
+            "searchScopeUser": "User",
+            "searchScopeAssistant": "Assistant",
+            "searchScopeErrors": "Errors",
+            "searchIn": "Search in"
           },
           "AiVaultPanelControls": {
             "scanningSessions": "セッションをスキャンしています",
@@ -11378,7 +11484,15 @@
             "currentProjectLower": "現在のプロジェクト",
             "project": "プロジェクト",
             "hostScopeAriaLabel": "セッション履歴のホスト: {{value0}}",
-            "host": "ホスト"
+            "host": "ホスト",
+            "updated": "Updated",
+            "anyTime": "Any time",
+            "last24Hours": "Last 24 hours",
+            "last7Days": "Last 7 days",
+            "last30Days": "Last 30 days",
+            "wslHost": "WSL",
+            "localHost": "Local",
+            "searchIn": "Search in"
           },
           "AiVaultSessionDetails": {
             "updated": "更新済み",
@@ -11472,6 +11586,7 @@
             "agentRole": "Agent",
             "toolRole": "ツール",
             "systemRole": "システム",
+            "errorRole": "エラー",
             "sessionRole": "セッション",
             "jumpToOriginalPane": "元のペインにジャンプ",
             "jumpToWorktree": "ワークツリーにジャンプ",
@@ -11641,6 +11756,10 @@
             "a84d5677ff": "OpenCode",
             "2528586aa7": "クラウディーノ"
           }
+        },
+        "PetOverlay": {
+          "de932b0e8f": "@keyframes pet-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }",
+          "4712d196c6": "@keyframes pet-{{value0}} { from { background-position: {{value1}}px {{value2}}px; } to { background-position: {{value3}}px {{value4}}px; } }"
         }
       },
       "onboarding": {
@@ -11768,7 +11887,9 @@
         "use": {
           "onboarding": {
             "flow": {
-              "52acfbef51": "進行状況を保存できませんでした"
+              "52acfbef51": "進行状況を保存できませんでした",
+              "dce4bdce5b": "SSH 設定を開けませんでした",
+              "fd74e7558e": "クローン作成に失敗しました"
             }
           }
         },
@@ -11808,6 +11929,51 @@
               }
             }
           }
+        },
+        "FeatureSetupChecklist": {
+          "77f74946f5": "Agents は相互にメッセージを送信し、タスクを実行し、引き継ぎを調整できます。",
+          "399cf885c0": "Agent オーケストレーション",
+          "c5292c409d": "Agents は、要求に応じてアプリ ウィンドウを検査し、ローカル アプリを操作できます。",
+          "1ecfb490ac": "コンピュータ操作",
+          "01426f3a23": "Agents はサイトを移動し、ページを検査し、ブラウザーのタスクを実行できます。",
+          "ea85d9e628": "Agent ブラウザの使用",
+          "linearTicketsTitle": "Linear agent スキル",
+          "linearTicketsDescription": "Agents はリンクされた Linear タスクを使って、チケットを踏まえたより詳しい引き継ぎができます。",
+          "linearTicketsSetupSummary": "Linear ワークスペースに推奨。Linear 接続設定には影響しません。"
+        },
+        "OnboardingTourStep": {
+          "3f9586c043": "ツアーに参加する",
+          "60c5576353": "ツアーを終了"
+        },
+        "RepoStep": {
+          "e8fdb36338": "repos をスキャンしています。クリックして停止します。",
+          "b7c4da0504": "SSH? 「設定」でホストをセットアップする",
+          "c33b190ca3": "サーバーパスのみ",
+          "7b679207e4": "ワークスペース",
+          "24c7c8696c": "サーバーパスにクローンを作成します",
+          "7932e95f68": "クローン",
+          "955134915e": "git@github.com:org/repo.git",
+          "288d8444b7": "HTTPS または SSH URL を貼り付けます。",
+          "132425a3e3": "repo のクローンを作成する",
+          "6558d50c69": "一度に多くの repos をインポートしたいですか?親フォルダーを選択します。",
+          "831524961f": "git repo かどうかに関係なく、任意のローカル ディレクトリを選択します。",
+          "f4e9c8dcf8": "フォルダーを参照する",
+          "e8214aa632": "フォルダーとして開く",
+          "3863747c56": "Gitプロジェクトの追加",
+          "2ebbc26343": "/home/user/project",
+          "466108ab89": "ランタイムサーバー上に存在するパスを入力します。",
+          "8cab104e3c": "サーバープロジェクトを開く",
+          "2d20200346": "repos のインポート",
+          "27ca610db1": "戻る",
+          "cecd6593fa": "スキャンしたフォルダー:",
+          "c7af322fc3": "スキャンを停止する",
+          "c3d9d44ca2": "スキャンの停止",
+          "cf23006ba7": "ランタイムサーバー",
+          "7ec3f48820": "/home/user",
+          "2e6438dd34": "{{value0}}このフォルダー内で {{value1}} {{value2}} が見つかりました。"
+        },
+        "AgentFeatureSetupStep": {
+          "97dcdc010f": "CLI とスキルをインストール"
         }
       },
       "new": {
@@ -11878,12 +12044,17 @@
             "label": "プロジェクト",
             "browse": "プロジェクトを参照",
             "listLabel": "プロジェクト",
-            "noProjects": "まだプロジェクトがありません。"
+            "noProjects": "まだプロジェクトがありません。",
+            "search": "Search projects..."
           },
           "RunTargetCombobox": {
             "listLabel": "実行ターゲット",
             "label": "実行先",
             "browse": "実行ターゲットを参照"
+          },
+          "ProjectHostSetupCombobox": {
+            "empty": "No hosts are ready for this project.",
+            "placeholder": "Choose host"
           }
         }
       },
@@ -11936,7 +12107,8 @@
           "relayDegradedNotice": "Relay に接続できませんでした — このコードは LAN または Tailscale でのみ動作します。",
           "pairingQrError": "このペアリングコードを QR コードとして表示できませんでした。代わりに Orca Mobile にコピーしてください。",
           "directAddressDisclosure": "より速いローカル経路も使う",
-          "directAddressHint": "任意。近く（同じ Wi‑Fi または Tailscale）にいるときにスマホが使うアドレスを選びます。通常は Relay より高速です。外出中は引き続き Relay が使われます。"
+          "directAddressHint": "任意。近く（同じ Wi‑Fi または Tailscale）にいるときにスマホが使うアドレスを選びます。通常は Relay より高速です。外出中は引き続き Relay が使われます。",
+          "901c98bb93": "これをペアリングします"
         },
         "MobilePage": {
           "e17393c6a3": "スマートフォンプレビュー",
@@ -12539,6 +12711,48 @@
             "0d6efe9cf4": "プロジェクトやワークツリーが保護されたフォルダーにある場合、macOS で推奨されます。",
             "dac08ec03e": "開いています…",
             "6e3d62b816": "フルディスクアクセスを開く"
+          },
+          "FeatureTourPreview": {
+            "1170621527": ">",
+            "304ad0dfc1": "考え...",
+            "ef8b164dd1": "ソース/認証を確認する",
+            "952d3ddd9a": "セッションが開始されました",
+            "771d8881c2": "claude",
+            "6ed43cb0e0": "ダッシュボードの仕様",
+            "24fedd5a52": "ログイン.spec.ts",
+            "8279e9d95b": "12 個のテストを実行する",
+            "6218a9014d": "pnpm プレイライト テスト",
+            "04d54d50ec": "orca · zsh",
+            "1aa8a9a24a": "分割可能な terminal",
+            "2a7cfc82c8": "GH #1842 にリンク",
+            "3822d8d14b": "fix/worktree-picker-truncates",
+            "d54aefe09e": "LIN-329",
+            "40bbd92ef4": "始める",
+            "c1f28c03b2": "ワークツリーピッカーが切り捨てる",
+            "fc0cc0b267": "GH #1842",
+            "0688842445": "GH #1799",
+            "bee6b4088d": "GitHub と Linear タスク",
+            "5171768676": "3 つの agents を調整する",
+            "cebc7769cd": "認証フローを再設計する",
+            "e44269e97d": "Agent のオーケストレーション",
+            "ec4a73f5e6": "PR 3/3",
+            "cfdfd4d6b4": "PR 2/3",
+            "b1f17bcc74": "PR 1/3",
+            "e38112b289": "請求 Webhook をリファクタリングする",
+            "9c812e0d7c": "CIパイプラインを高速化する",
+            "3c4adfd821": "ログイン競合状態を修正",
+            "56a0271428": "隔離されたワークスペース",
+            "ef737dcee1": "GitHub と Linear タスク",
+            "ac51c061e2": "codex",
+            "47f16ecf34": "Ship several things at once. Each workspace keeps its branch, terminal, and agent activity together.",
+            "70aa182266": "Hand off a goal and walk away. A coordinator agent fans out and ships parallel PRs.",
+            "f10c14dd9d": "Skip the tab-switching. Pick from your GitHub or Linear backlog and start a workspace in one click.",
+            "5d6ee181b6": "Open any workspace to return to its terminal, then split panes for tests, logs, and agents."
+          },
+          "FeatureTourWorkspaceCard": {
+            "a23ed9da7f": "codex",
+            "2f33dc932b": "claude",
+            "9220794f6a": "実行中"
           }
         },
         "tips": {
@@ -13820,7 +14034,12 @@
           "f0202f3a89": "毎日",
           "57e83307d0": "平日",
           "837d902bba": "毎週",
-          "ddba78647e": "カスタム cron"
+          "ddba78647e": "カスタム cron",
+          "22359b186a": "午前または午後",
+          "6b802ecc99": "時間",
+          "b08ccb4d06": "毎時",
+          "8cc026fd73": "毎週",
+          "c3e39e17cf": "カスタム"
         },
         "AutomationTimeField": {
           "39ec1383f6": "午前または午後",
