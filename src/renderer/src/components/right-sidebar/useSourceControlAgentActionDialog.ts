@@ -9,6 +9,7 @@ import { useRepoById } from '@/store/selectors'
 import { renderSourceControlActionCommandTemplate } from '../../../../shared/source-control-ai-actions'
 import { isTuiAgentEnabled } from '../../../../shared/tui-agent-selection'
 import type { TuiAgent } from '../../../../shared/tui-agent'
+import { resolveTuiAgentLaunchArgs } from '../../../../shared/tui-agent-launch-defaults'
 import type { SourceControlAgentActionDialogProps } from './SourceControlAgentActionDialog'
 import type { UseSourceControlAgentActionDialogResult } from './source-control-agent-action-dialog-result'
 import { useSavedSourceControlAgentActionAutoStart } from './useSavedSourceControlAgentActionAutoStart'
@@ -21,6 +22,14 @@ import { useSourceControlAgentActionStart } from './useSourceControlAgentActionS
 
 const DEFAULT_SAVE_TARGET_VALUE = 'global'
 
+/**
+ * Custom hook that manages the state and launch arguments for the Source Control Agent Action Dialog.
+ * It resolves initial and fallback agents, handles custom agent launch arguments (defaulting to YOLO mode
+ * for Gemini when no custom arguments are set), and coordinates starting the agent action.
+ *
+ * @param props - Configuration properties for the dialog.
+ * @returns The structured dialog state and event handlers.
+ */
 export function useSourceControlAgentActionDialog({
   open,
   onOpenChange,
@@ -58,8 +67,11 @@ export function useSourceControlAgentActionDialog({
   const [commandTemplate, setCommandTemplate] = useState(
     savedCommandInputTemplate ?? '{basePrompt}'
   )
-  const [agentArgs, setAgentArgs] = useState(savedAgentArgs ?? '')
   const [selectedAgent, setSelectedAgent] = useState<TuiAgent | null>(savedAgentId ?? null)
+  const [agentArgs, setAgentArgs] = useState(
+    savedAgentArgs ??
+      (savedAgentId ? resolveTuiAgentLaunchArgs(savedAgentId, settings?.agentDefaultArgs) : '')
+  )
   const [detectedAgents, setDetectedAgents] = useState<TuiAgent[]>([])
   const [detecting, setDetecting] = useState(false)
   const openCycleRef = useRef(0)
@@ -105,8 +117,11 @@ export function useSourceControlAgentActionDialog({
     wasOpenRef.current = true
     setDetectedOpenCycle(null)
     setCommandTemplate(savedCommandInputTemplate ?? '{basePrompt}')
-    setAgentArgs(savedAgentArgs ?? '')
     setSelectedAgent(savedAgentId ?? null)
+    setAgentArgs(
+      savedAgentArgs ??
+        (savedAgentId ? resolveTuiAgentLaunchArgs(savedAgentId, settings?.agentDefaultArgs) : '')
+    )
     setSaveLaunchRecipe(true)
     setSaveTargetValue(defaultSaveTargetValue)
     let stale = false
@@ -114,16 +129,14 @@ export function useSourceControlAgentActionDialog({
       if (stale || openCycleRef.current !== cycle) {
         return
       }
-      setSelectedAgent(
-        (current) =>
-          current ??
-          pickSourceControlLaunchAgent({
-            savedAgent: savedAgentId,
-            defaultAgent: settings?.defaultTuiAgent,
-            detectedAgents: nextAgents,
-            disabledAgents
-          })
-      )
+      const fallbackAgent = pickSourceControlLaunchAgent({
+        savedAgent: savedAgentId,
+        defaultAgent: settings?.defaultTuiAgent,
+        detectedAgents: nextAgents,
+        disabledAgents
+      })
+      const finalAgent = fallbackAgent ?? savedAgentId ?? null
+      setSelectedAgent(finalAgent)
       setDetectedOpenCycle(cycle)
     })
     return () => {
@@ -140,6 +153,17 @@ export function useSourceControlAgentActionDialog({
     repoId,
     settings?.defaultTuiAgent
   ])
+
+  useEffect(() => {
+    if (!open) return
+    if (savedAgentArgs === null || savedAgentArgs === undefined) {
+      if (selectedAgent) {
+        setAgentArgs(resolveTuiAgentLaunchArgs(selectedAgent, settings?.agentDefaultArgs))
+      } else {
+        setAgentArgs('')
+      }
+    }
+  }, [open, selectedAgent, savedAgentArgs, settings?.agentDefaultArgs])
 
   const closeDialog = useCallback(() => onOpenChange(false), [onOpenChange])
 
@@ -260,7 +284,29 @@ export function useSourceControlAgentActionDialog({
       },
     [resetDeliveryPlan]
   )
-  const onSelectedAgentChange = useMemo(() => resetPlanAfter(setSelectedAgent), [resetPlanAfter])
+  /**
+   * Updates the selected agent and resolves the appropriate launch arguments.
+   * If saved arguments are not present, resolves the per-agent defaults from the saved settings.
+   *
+   * @param nextAgent - The newly selected TUI agent, or null if no agent is selected.
+   */
+  const handleSelectedAgentChange = useCallback(
+    (nextAgent: TuiAgent | null) => {
+      setSelectedAgent(nextAgent)
+      if (savedAgentArgs === null || savedAgentArgs === undefined) {
+        if (nextAgent) {
+          setAgentArgs(resolveTuiAgentLaunchArgs(nextAgent, settings?.agentDefaultArgs))
+        } else {
+          setAgentArgs('')
+        }
+      }
+    },
+    [savedAgentArgs, settings?.agentDefaultArgs]
+  )
+  const onSelectedAgentChange = useMemo(
+    () => resetPlanAfter(handleSelectedAgentChange),
+    [resetPlanAfter, handleSelectedAgentChange]
+  )
   const onAgentArgsChange = useMemo(() => resetPlanAfter(setAgentArgs), [resetPlanAfter])
   const onCommandTemplateChange = useMemo(
     () => resetPlanAfter(setCommandTemplate),

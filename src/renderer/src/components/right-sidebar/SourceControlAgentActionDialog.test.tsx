@@ -4,6 +4,7 @@ import path from 'node:path'
 import React, { type ReactNode, useState, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent } from '@testing-library/react'
 import { getDefaultSettings } from '../../../../shared/constants'
 import type { SourceControlActionRecipe } from '../../../../shared/source-control-ai-actions'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
@@ -309,5 +310,85 @@ describe('SourceControlAgentActionDialog', () => {
     await flushEffects()
     expect(mocks.onStart).toHaveBeenCalledTimes(1)
     expect(mocks.onLaunched).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to default agent arguments (like --yolo for gemini) when savedAgentArgs is null', async () => {
+    mocks.ensureDetectedAgents.mockResolvedValue(['gemini'])
+    mocks.ensureRemoteDetectedAgents.mockResolvedValue(['gemini'])
+    resetStore(
+      settingsWithGlobalRecipe({
+        agentId: 'gemini',
+        commandInputTemplate: '{basePrompt}',
+        agentArgs: undefined
+      })
+    )
+    renderControlledDialog({
+      savedAgentId: 'gemini',
+      savedAgentArgs: null
+    })
+    expect(container.textContent).not.toContain('Launch agent')
+    await vi.waitFor(() => expect(mocks.onStart).toHaveBeenCalledTimes(1))
+    expect(mocks.onStart).toHaveBeenCalledWith({
+      agent: 'gemini',
+      commandInput: 'Resolve conflicts.',
+      agentArgs: '--yolo'
+    })
+  })
+
+  it('falls back to an enabled fallback agent when the saved agent is disabled or stale', async () => {
+    mocks.ensureDetectedAgents.mockResolvedValue(['gemini'])
+    mocks.ensureRemoteDetectedAgents.mockResolvedValue(['gemini'])
+    resetStore(
+      settingsWithGlobalRecipe({
+        agentId: 'codex',
+        commandInputTemplate: '{basePrompt}',
+        agentArgs: ''
+      })
+    )
+    renderControlledDialog({
+      savedAgentId: 'codex',
+      savedAgentArgs: null
+    })
+    await vi.waitFor(() => expect(mocks.ensureDetectedAgents).toHaveBeenCalledTimes(1))
+    await flushEffects()
+
+    expect(mocks.onStart).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Launch agent')
+    expect(container.querySelector('[data-agent-value]')?.getAttribute('data-agent-value')).toBe(
+      'gemini'
+    )
+  })
+
+  it('does not overwrite user-edited agentArgs during deferred detection', async () => {
+    let resolveDetection: (value: TuiAgent[]) => void = () => {}
+    const detectionPromise = new Promise<TuiAgent[]>((resolve) => {
+      resolveDetection = resolve
+    })
+    mocks.ensureDetectedAgents.mockReturnValue(detectionPromise)
+    mocks.ensureRemoteDetectedAgents.mockReturnValue(detectionPromise)
+
+    resetStore(settingsWithGlobalRecipe(null))
+
+    renderControlledDialog({
+      savedAgentId: 'gemini',
+      savedAgentArgs: null
+    })
+
+    await vi.waitFor(() => expect(container.textContent).toContain('Launch agent'))
+    const input = container.querySelector('#source-control-agent-cli-args') as HTMLInputElement
+    expect(input).not.toBeNull()
+    expect(input.value).toBe('--yolo')
+
+    act(() => {
+      fireEvent.change(input, { target: { value: '--verbose' } })
+    })
+    expect(input.value).toBe('--verbose')
+
+    act(() => {
+      resolveDetection(['gemini', 'codex'])
+    })
+    await flushEffects()
+
+    expect(input.value).toBe('--verbose')
   })
 })
