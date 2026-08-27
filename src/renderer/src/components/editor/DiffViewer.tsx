@@ -16,7 +16,11 @@ import {
 import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-options'
 import type { DiffComment } from '../../../../shared/diff-comment-types'
 import { isDiffComment } from '@/lib/diff-comment-compat'
-import { installEditorSaveShortcut, installMonacoEditorFindShortcut } from './editor-shortcuts'
+import {
+  installEditorSaveShortcut,
+  installMonacoEditorCommandPaletteShortcut,
+  installMonacoEditorFindShortcut
+} from './editor-shortcuts'
 import { diffEditorScrollbarOptions } from './diff-editor-scrollbar-options'
 import { LargeDiffFallback } from './LargeDiffFallback'
 import { getLargeDiffRenderLimit } from './large-diff-render-limit'
@@ -294,6 +298,10 @@ export default function DiffViewer({
 
       const originalEditor = diffEditor.getOriginalEditor()
       const modifiedEditor = diffEditor.getModifiedEditor()
+      const cleanupOriginalCommandPaletteShortcut =
+        installMonacoEditorCommandPaletteShortcut(originalEditor)
+      const cleanupModifiedCommandPaletteShortcut =
+        installMonacoEditorCommandPaletteShortcut(modifiedEditor)
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
 
       setupCopy(originalEditor, monaco, filePath, propsRef)
@@ -336,6 +344,8 @@ export default function DiffViewer({
 
       // Why: clear modifiedEditor on dispose so decorator effects don't call into a disposed Monaco editor.
       diffEditor.onDidDispose(() => {
+        cleanupOriginalCommandPaletteShortcut()
+        cleanupModifiedCommandPaletteShortcut()
         lineNumberOptionsSubRef.current?.dispose()
         lineNumberOptionsSubRef.current = null
         diffEditorRef.current = null

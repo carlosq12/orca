@@ -85,6 +85,7 @@ export type KeybindingActionId =
   | 'browser.hardReload'
   | 'browser.focusAddressBar'
   | 'browser.grabElement'
+  | 'editor.commandPalette'
   | 'editor.find'
   | 'editor.replace'
   | 'editor.save'
@@ -803,6 +804,15 @@ export const KEYBINDING_DEFINITIONS: readonly KeybindingDefinition[] = [
     scope: 'browser',
     searchKeywords: ['shortcut', 'browser', 'grab', 'copy', 'element'],
     defaultBindings: platformBindings(['Mod+C'])
+  },
+  {
+    id: 'editor.commandPalette',
+    title: 'Command Palette',
+    group: 'Editors',
+    scope: 'editor',
+    searchKeywords: ['shortcut', 'editor', 'command', 'palette', 'f1', 'action'],
+    defaultBindings: platformBindings(['F1']),
+    allowBareKeybindings: true
   },
   {
     id: 'editor.find',

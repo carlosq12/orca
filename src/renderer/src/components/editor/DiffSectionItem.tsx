@@ -15,7 +15,11 @@ import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-opti
 import { DiffSectionHeader } from './DiffSectionHeader'
 import type { DiffComment } from '../../../../shared/diff-comment-types'
 import { isDiffComment } from '@/lib/diff-comment-compat'
-import { installEditorSaveShortcut, installMonacoEditorFindShortcut } from './editor-shortcuts'
+import {
+  installEditorSaveShortcut,
+  installMonacoEditorCommandPaletteShortcut,
+  installMonacoEditorFindShortcut
+} from './editor-shortcuts'
 import { DiffSectionBody } from './DiffSectionBody'
 import { useDiffSectionLayoutMetrics } from './useDiffSectionLayoutMetrics'
 import { getLiveDiffSectionRenderLimit } from './diff-section-live-render-limit'
@@ -250,12 +254,19 @@ export function DiffSectionItem({
     }
 
     setModifiedEditor(modified)
+    const original = editor.getOriginalEditor()
+    const cleanupOriginalCommandPaletteShortcut =
+      installMonacoEditorCommandPaletteShortcut(original)
+    const cleanupModifiedCommandPaletteShortcut =
+      installMonacoEditorCommandPaletteShortcut(modified)
     // Why: Monaco disposes inner editors when the DiffEditor container is
     // unmounted (e.g. section collapse, tab change). Clearing the state
     // prevents decorator effects and scroll subscriptions from invoking
     // methods on a disposed editor instance, and avoids `popover` pointing
     // at a line in an editor that no longer exists.
     modified.onDidDispose(() => {
+      cleanupOriginalCommandPaletteShortcut()
+      cleanupModifiedCommandPaletteShortcut()
       contentSizeSub.dispose()
       diffUpdateSub.dispose()
       if (pendingHeightFrame !== null) {
@@ -277,7 +288,6 @@ export function DiffSectionItem({
     }
 
     modifiedEditorsRef.current.set(index, modified)
-    const original = editor.getOriginalEditor()
     const cleanupSaveShortcut = installEditorSaveShortcut(modified.getContainerDomNode(), () =>
       handleSectionSaveRef.current(index)
     )
