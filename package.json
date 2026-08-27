@@ -233,6 +233,7 @@
     "marked": "^17.0.1",
     "mermaid": "^11.16.1",
     "monaco-editor": "^0.55.1",
+    "monaco-vim": "^0.4.4",
     "oxfmt": "^0.52.0",
     "oxlint": "^1.77.0",
     "oxlint-plugin-react-doctor": "0.9.1",

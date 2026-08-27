@@ -11470,6 +11470,12 @@
         },
         "shortcutDefinitionCatalog": {
           "missionControlConflict": "Blocked by Mission Control. Remap here or change it in System Settings."
+        },
+        "EditorKeybindingsSetting": {
+          "78648745bc": "Editor Keybindings",
+          "1b23c01cc6": "Default",
+          "77674e2d1e": "Vim",
+          "a30ca600ee": "Use Vim modal keybindings in the code editor instead of standard editing."
         }
       },
       "right": {
