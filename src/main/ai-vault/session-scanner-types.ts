@@ -34,6 +34,7 @@ export type AiVaultScanOptions = {
   droidSessionsDir?: string
   droidProjectsDir?: string
   kimiSessionsDir?: string
+  zeroclawStateDir?: string
   limit?: number
   unlimited?: boolean
   limitPerAgent?: number

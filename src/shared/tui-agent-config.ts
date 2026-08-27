@@ -1,56 +1,20 @@
 import type { TuiAgent } from './tui-agent'
 import { getOrcaCliCommandNameForPlatform } from './orca-cli-command-name'
+import type { TuiAgentConfig } from './tui-agent-config-types'
 
-export type AgentPromptInjectionMode =
-  | 'argv'
-  | 'flag-prompt'
-  | 'flag-prompt-interactive'
-  | 'flag-interactive'
-  | 'hermes-query'
-  | 'stdin-after-start'
+export type {
+  AgentPromptInjectionMode,
+  DraftPasteReadySignal,
+  TuiAgentDetectionRuntime,
+  TuiAgentConfig
+} from './tui-agent-config-types'
 
-export type DraftPasteReadySignal =
-  | 'render-quiet-after-bracketed-paste'
-  | 'codex-composer-prompt'
-  | 'render-cursor-after-bracketed-paste'
-  | 'grok-composer-prompt'
-
-export type TuiAgentDetectionRuntime = NodeJS.Platform | 'wsl'
-
-export type TuiAgentConfig = {
-  detectCmd: string
-  /** Additional executable names that identify the same agent on PATH. */
-  detectCmdAliases?: readonly string[]
-  /** Other commands that must also be present before this agent counts as installed. */
-  detectRequiredCommands?: readonly string[]
-  /** Detection runtimes where this launch mode is not available as a detected agent. */
-  detectUnsupportedRuntimes?: readonly TuiAgentDetectionRuntime[]
-  launchCmd: string
-  /** Platform-specific launch command when the public binary name differs. */
-  launchCmdByPlatform?: Partial<Record<NodeJS.Platform, string>>
-  expectedProcess: string
-  promptInjectionMode: AgentPromptInjectionMode
-  /** Option terminator required before positional prompts that may look like CLI syntax. */
-  argvPromptSeparator?: '--'
-  /** Native CLI flag that seeds the input without submitting (e.g. Claude's `--prefill <text>`); preferred over the paste-after-ready path. */
-  draftPromptFlag?: string
-  /** Startup env var that seeds the input without submitting, for agents with no `--prefill`-style flag (e.g. pi); avoids the paste-after-ready race. */
-  draftPromptEnvVar?: string
-  /** Pre-write a trust artifact so the agent's first-launch "trust this folder?" menu doesn't consume the bracketed paste (see agent-trust-presets.ts). */
-  preflightTrust?: 'cursor' | 'copilot' | 'codex'
-  /** Agent-specific signal that the composer is ready for paste, stronger than the default quiet-render window. */
-  draftPasteReadySignal?: DraftPasteReadySignal
-  /** Hard deadline for the agent's composer readiness signal. */
-  draftPasteReadyTimeoutMs?: number
-  /** Delay before one extra blind submit Enter, for agents that render their composer before Enter is live (codex); a no-op if the first Enter landed. */
-  submitRetryDelayMs?: number
-  /** Windows Shift+Enter encoding override; omitted agents keep the legacy Esc+CR path. */
-  windowsShiftEnterEncoding?: 'csi-u'
-  /** Paste newlines for TUIs that read Windows console input records instead of VT paste frames. */
-  windowsInputRecordPasteNewline?: 'alt-enter' | 'csi-u'
-  /** Ctrl+Enter encoding for agents that consume CSI-u without active kitty flags. */
-  ctrlEnterEncoding?: 'csi-u'
-}
+const stdinAgent = (cmd: string): TuiAgentConfig => ({
+  detectCmd: cmd,
+  launchCmd: cmd,
+  expectedProcess: cmd,
+  promptInjectionMode: 'stdin-after-start'
+})
 
 export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
   claude: {
@@ -95,12 +59,7 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     draftPasteReadyTimeoutMs: 20_000,
     submitRetryDelayMs: 1200
   },
-  autohand: {
-    detectCmd: 'autohand',
-    launchCmd: 'autohand',
-    expectedProcess: 'autohand',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  autohand: stdinAgent('autohand'),
   ante: {
     detectCmd: 'ante',
     launchCmd: 'ante',
@@ -179,30 +138,10 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     expectedProcess: 'agy',
     promptInjectionMode: 'flag-prompt-interactive'
   },
-  aider: {
-    detectCmd: 'aider',
-    launchCmd: 'aider',
-    expectedProcess: 'aider',
-    promptInjectionMode: 'stdin-after-start'
-  },
-  goose: {
-    detectCmd: 'goose',
-    launchCmd: 'goose',
-    expectedProcess: 'goose',
-    promptInjectionMode: 'stdin-after-start'
-  },
-  amp: {
-    detectCmd: 'amp',
-    launchCmd: 'amp',
-    expectedProcess: 'amp',
-    promptInjectionMode: 'stdin-after-start'
-  },
-  kilo: {
-    detectCmd: 'kilo',
-    launchCmd: 'kilo',
-    expectedProcess: 'kilo',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  aider: stdinAgent('aider'),
+  goose: stdinAgent('goose'),
+  amp: stdinAgent('amp'),
+  kilo: stdinAgent('kilo'),
   kiro: {
     // Why: the Kiro installer (https://cli.kiro.dev/install) ships `kiro-cli`, not `kiro`; keep id 'kiro' for stored prefs.
     detectCmd: 'kiro-cli',
@@ -211,12 +150,7 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     expectedProcess: 'kiro-cli',
     promptInjectionMode: 'stdin-after-start'
   },
-  crush: {
-    detectCmd: 'crush',
-    launchCmd: 'crush',
-    expectedProcess: 'crush',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  crush: stdinAgent('crush'),
   aug: {
     // Why: @augmentcode/auggie installs a binary named `auggie`, not `aug`; keep id 'aug' for stored prefs.
     detectCmd: 'auggie',
@@ -224,18 +158,8 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     expectedProcess: 'auggie',
     promptInjectionMode: 'stdin-after-start'
   },
-  cline: {
-    detectCmd: 'cline',
-    launchCmd: 'cline',
-    expectedProcess: 'cline',
-    promptInjectionMode: 'stdin-after-start'
-  },
-  codebuff: {
-    detectCmd: 'codebuff',
-    launchCmd: 'codebuff',
-    expectedProcess: 'codebuff',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  cline: stdinAgent('cline'),
+  codebuff: stdinAgent('codebuff'),
   'command-code': {
     // Why: use the full name (not its `cmd` alias) so detection doesn't collide with Windows' built-in cmd.exe.
     detectCmd: 'command-code',
@@ -268,12 +192,7 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     windowsShiftEnterEncoding: 'csi-u',
     ctrlEnterEncoding: 'csi-u'
   },
-  kimi: {
-    detectCmd: 'kimi',
-    launchCmd: 'kimi',
-    expectedProcess: 'kimi',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  kimi: stdinAgent('kimi'),
   'mistral-vibe': {
     // Why: installer exposes binary `vibe` though the package is mistral-vibe; keep old name as alias for wrapped installs.
     detectCmd: 'vibe',
@@ -289,12 +208,7 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     expectedProcess: 'qwen',
     promptInjectionMode: 'stdin-after-start'
   },
-  rovo: {
-    detectCmd: 'rovo',
-    launchCmd: 'rovo',
-    expectedProcess: 'rovo',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  rovo: stdinAgent('rovo'),
   hermes: {
     detectCmd: 'hermes',
     // Why: bare `hermes` opens the classic REPL; `--tui` starts the full-screen agent UI Orca hosts.
@@ -303,12 +217,7 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     // Why: Hermes delivers the prompt via its startup-query contract, submitting only after the composer is ready.
     promptInjectionMode: 'hermes-query'
   },
-  openclaw: {
-    detectCmd: 'openclaw',
-    launchCmd: 'openclaw',
-    expectedProcess: 'openclaw',
-    promptInjectionMode: 'stdin-after-start'
-  },
+  openclaw: stdinAgent('openclaw'),
   copilot: {
     detectCmd: 'copilot',
     launchCmd: 'copilot',
@@ -338,7 +247,8 @@ export const TUI_AGENT_CONFIG: Record<TuiAgent, TuiAgentConfig> = {
     expectedProcess: 'devin',
     // Why: `devin -- <prompt>` auto-submits immediately (docs.devin.ai/cli), so start the REPL with no argv prompt.
     promptInjectionMode: 'stdin-after-start'
-  }
+  },
+  zeroclaw: stdinAgent('zeroclaw')
 }
 
 export function isTuiAgent(value: unknown): value is TuiAgent {
