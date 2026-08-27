@@ -30,6 +30,7 @@ export function BrowserNavigationControlRow({
   onAddressBarChange,
   onSubmitAddressBar,
   addressBarInputRef,
+  addressBarDisabled,
   dismissSuggestionsRef,
   addressBarEditSession,
   reloadControl,
@@ -42,6 +43,7 @@ export function BrowserNavigationControlRow({
   onAddressBarChange: (value: string) => void
   onSubmitAddressBar: () => void
   addressBarInputRef: React.RefObject<HTMLInputElement | null>
+  addressBarDisabled?: boolean
   dismissSuggestionsRef?: React.MutableRefObject<(() => void) | null>
   /** Set by panes React remounts mid-edit; see BrowserAddressBar's `editSession`. */
   addressBarEditSession?: BrowserAddressBarEditSessionBinding | null
@@ -94,6 +96,7 @@ export function BrowserNavigationControlRow({
       )}
 
       <BrowserAddressBar
+        disabled={addressBarDisabled}
         value={addressBarValue}
         onChange={onAddressBarChange}
         onSubmit={onSubmitAddressBar}

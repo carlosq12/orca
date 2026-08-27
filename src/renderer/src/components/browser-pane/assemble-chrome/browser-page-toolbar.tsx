@@ -38,6 +38,7 @@ export function BrowserPageToolbar({
   sessionProfileId,
   viewportPresetId,
   isActive,
+  inputLocked,
   canGoBack,
   canGoForward,
   loading,
@@ -74,6 +75,7 @@ export function BrowserPageToolbar({
   sessionProfileId: string | null
   viewportPresetId: BrowserViewportPresetId | null
   isActive: boolean
+  inputLocked: boolean
   canGoBack: boolean
   canGoForward: boolean
   loading: boolean
@@ -119,6 +121,7 @@ export function BrowserPageToolbar({
       onAddressBarChange={setAddressBarValue}
       onSubmitAddressBar={submitAddressBar}
       addressBarInputRef={addressBarInputRef}
+      addressBarDisabled={inputLocked}
       dismissSuggestionsRef={dismissAddressBarSuggestionsRef}
       addressBarLeadingIcon={<SshEgressIndicator worktreeId={worktreeId} />}
       reloadControl={

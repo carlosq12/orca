@@ -5,12 +5,21 @@ import { useRef } from 'react'
 
 const mocks = vi.hoisted(() => ({
   addressBar: {
-    current: null as { onSubmit: () => void; onNavigate: (url: string) => void } | null
+    current: null as {
+      disabled?: boolean
+      onSubmit: () => void
+      onNavigate: (url: string) => void
+    } | null
   }
 }))
 
 vi.mock('./BrowserAddressBar', () => ({
-  default: (props: { value: string; onSubmit: () => void; onNavigate: (url: string) => void }) => {
+  default: (props: {
+    disabled?: boolean
+    value: string
+    onSubmit: () => void
+    onNavigate: (url: string) => void
+  }) => {
     mocks.addressBar.current = props
     return <input aria-label="Address" value={props.value} readOnly />
   }
@@ -21,7 +30,10 @@ import {
   type BrowserNavigationControls
 } from './browser-navigation-control-row'
 
-function renderRow(overrides: Partial<BrowserNavigationControls> = {}): BrowserNavigationControls {
+function renderRow(
+  overrides: Partial<BrowserNavigationControls> = {},
+  addressBarDisabled = false
+): BrowserNavigationControls {
   const controls: BrowserNavigationControls = {
     canGoBack: true,
     canGoForward: true,
@@ -41,6 +53,7 @@ function renderRow(overrides: Partial<BrowserNavigationControls> = {}): BrowserN
         onAddressBarChange={vi.fn()}
         onSubmitAddressBar={vi.fn()}
         addressBarInputRef={inputRef}
+        addressBarDisabled={addressBarDisabled}
       />
     )
   }
@@ -71,6 +84,11 @@ describe('BrowserNavigationControlRow', () => {
     const controls = renderRow()
     mocks.addressBar.current?.onNavigate('https://picked.example/')
     expect(controls.navigate).toHaveBeenCalledWith('https://picked.example/')
+  })
+
+  it('forwards the pane input lock to the address bar', () => {
+    renderRow({}, true)
+    expect(mocks.addressBar.current?.disabled).toBe(true)
   })
 
   it('anchors the contextual tour on whichever backend renders the row', () => {
