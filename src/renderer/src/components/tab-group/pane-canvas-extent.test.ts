@@ -4,8 +4,22 @@ import { collectVisiblePaneCanvasTerminalIds, paneCanvasExtent } from './pane-ca
 describe('pane canvas extent', () => {
   it('grows beyond the viewport to retain off-screen cards', () => {
     expect(
-      paneCanvasExtent({ far: { x: 1400, y: 900, width: 480, height: 320 } }, 1280, 800)
+      paneCanvasExtent(['far'], { far: { x: 1400, y: 900, width: 480, height: 320 } }, 1280, 800)
     ).toEqual({ width: 1888, height: 1228 })
+  })
+
+  it('ignores retained bounds for sessions outside the current scope', () => {
+    expect(
+      paneCanvasExtent(
+        ['active'],
+        {
+          active: { x: 20, y: 20, width: 480, height: 320 },
+          dormant: { x: 5000, y: 4000, width: 480, height: 320 }
+        },
+        1280,
+        800
+      )
+    ).toEqual({ width: 1280, height: 800 })
   })
 
   it('reports only cards intersecting the viewport margin', () => {

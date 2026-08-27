@@ -16322,8 +16322,8 @@
             "active": "Active agents",
             "all": "All live sessions",
             "pinned": "Pinned",
-            "visibleCount": "{{value0}} visible",
-            "visibleCountCompact": "{{value0}}",
+            "sessionCount": "Sessions in this view: {{value0}}",
+            "sessionCountCompact": "{{value0}}",
             "noPinned": "No pinned sessions yet",
             "noAgents": "No agents match this view",
             "emptyHelp": "Active shows recognized agents. All adds ordinary live terminals. Recognized subagents stay folded into their parent count."

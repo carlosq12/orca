@@ -34,15 +34,21 @@ export function collectVisiblePaneCanvasTerminalIds(
 }
 
 export function paneCanvasExtent(
+  terminalTabIds: readonly string[],
   boundsByTerminalTabId: Readonly<Record<string, PaneCanvasBounds>>,
   minimumWidth: number,
   minimumHeight: number
 ): { width: number; height: number } {
-  return Object.values(boundsByTerminalTabId).reduce(
-    (extent, bounds) => ({
-      width: Math.max(extent.width, bounds.x + bounds.width + PANE_CANVAS_GAP),
-      height: Math.max(extent.height, bounds.y + bounds.height + PANE_CANVAS_GAP)
-    }),
+  return terminalTabIds.reduce(
+    (extent, terminalTabId) => {
+      const bounds = boundsByTerminalTabId[terminalTabId]
+      return bounds
+        ? {
+            width: Math.max(extent.width, bounds.x + bounds.width + PANE_CANVAS_GAP),
+            height: Math.max(extent.height, bounds.y + bounds.height + PANE_CANVAS_GAP)
+          }
+        : extent
+    },
     { width: minimumWidth, height: minimumHeight }
   )
 }

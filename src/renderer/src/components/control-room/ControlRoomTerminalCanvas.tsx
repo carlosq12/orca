@@ -259,13 +259,13 @@ export default function ControlRoomTerminalCanvas({
           <span
             className="min-w-4 text-center text-[10px] tabular-nums text-muted-foreground"
             aria-label={translate(
-              'auto.components.control.room.ControlRoomTerminalCanvas.visibleCount',
-              '{{value0}} visible',
+              'auto.components.control.room.ControlRoomTerminalCanvas.sessionCount',
+              'Sessions in this view: {{value0}}',
               { value0: terminalItems.length }
             )}
           >
             {translate(
-              'auto.components.control.room.ControlRoomTerminalCanvas.visibleCountCompact',
+              'auto.components.control.room.ControlRoomTerminalCanvas.sessionCountCompact',
               '{{value0}}',
               { value0: terminalItems.length }
             )}

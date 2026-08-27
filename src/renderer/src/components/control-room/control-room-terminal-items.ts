@@ -7,7 +7,7 @@ import type {
 } from '../../../../shared/dashboard-snapshot'
 import { dashboardCardDisplayState } from '../../../../shared/dashboard-snapshot'
 import type { Tab } from '../../../../shared/tab-types'
-import { resolveUnifiedTabLabel } from '../../../../shared/tab-title-resolution'
+import { resolveCanvasTerminalLabel } from '../../../../shared/tab-title-resolution'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import type { ControlRoomScope } from './control-room-preferences'
 
@@ -147,15 +147,7 @@ export function buildControlRoomTerminalItems({
         worktreeId,
         executionHostId,
         sessionKey,
-        label: resolveUnifiedTabLabel(
-          {
-            ...unifiedTab,
-            generatedLabel: unifiedTab.generatedLabel ?? terminal.generatedTitle,
-            quickCommandLabel: unifiedTab.quickCommandLabel ?? terminal.quickCommandLabel
-          },
-          generatedTabTitlesEnabled,
-          terminal.defaultTitle ?? terminal.title ?? 'Terminal'
-        ),
+        label: resolveCanvasTerminalLabel(unifiedTab, terminal, generatedTabTitlesEnabled),
         color: unifiedTab.color ?? terminal.color,
         ownerLabel: fallbackOwner,
         ...(state ? { agentState: state as AgentDotState } : {}),

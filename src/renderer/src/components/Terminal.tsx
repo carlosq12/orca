@@ -40,7 +40,7 @@ import { preventUnloadAndScheduleShutdownCheckpointReset } from '@/lib/shutdown-
 import EditorAutosaveController from './editor/EditorAutosaveController'
 import type { Tab, TabGroupLayoutNode } from '../../../shared/tab-types'
 import type { TerminalTab } from '../../../shared/terminal-tab-types'
-import { resolveUnifiedTabLabel } from '../../../shared/tab-title-resolution'
+import { resolveCanvasTerminalLabel } from '../../../shared/tab-title-resolution'
 import type { TuiAgent } from '../../../shared/tui-agent'
 import { hasFeatureInteraction } from '../../../shared/feature-interactions'
 import BrowserPane from './browser-pane/BrowserPane'
@@ -2920,18 +2920,6 @@ function Terminal(): React.JSX.Element | null {
 
 // Why: overlay pins each once-rendered pane (keyed by pane id) to its group's CSS anchor, so cross-group moves avoid terminal remount / webview reload.
 // React.memo: Terminal.tsx re-renders on unrelated store updates; memoize so this surface only re-renders on its own prop changes.
-function haveSameTerminalIds(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  if (left.size !== right.size) {
-    return false
-  }
-  for (const terminalTabId of left) {
-    if (!right.has(terminalTabId)) {
-      return false
-    }
-  }
-  return true
-}
-
 const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
   worktreeId,
   worktreePath,
@@ -3015,15 +3003,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
           terminalTabId: terminal.id,
           unifiedTabId: tab.id,
           groupId,
-          label: resolveUnifiedTabLabel(
-            {
-              ...tab,
-              generatedLabel: tab.generatedLabel ?? terminal.generatedTitle,
-              quickCommandLabel: tab.quickCommandLabel ?? terminal.quickCommandLabel
-            },
-            generatedTabTitlesEnabled,
-            terminal.defaultTitle ?? terminal.title ?? 'Terminal'
-          ),
+          label: resolveCanvasTerminalLabel(tab, terminal, generatedTabTitlesEnabled),
           color: tab.color ?? terminal.color
         })
       }
@@ -3048,7 +3028,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
     useState<ReadonlySet<string> | null>(null)
   const handleVisibleCanvasTerminalTabIdsChange = useCallback((next: ReadonlySet<string>) => {
     setVisibleCanvasTerminalTabIds((current) =>
-      current && haveSameTerminalIds(current, next) ? current : next
+      current && haveSameIdSet(current, next) ? current : next
     )
   }, [])
   const focusedTerminalTabId = useMemo(() => {

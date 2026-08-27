@@ -69,7 +69,7 @@ export default function TabGroupCanvasLayout({
     [terminalItems]
   )
   const boundsByTerminalTabId = canvasState.boundsByTerminalTabId
-  const extent = paneCanvasExtent(boundsByTerminalTabId, 1280, 800)
+  const extent = paneCanvasExtent(terminalTabIds, boundsByTerminalTabId, 1280, 800)
   const viewportRef = usePaneCanvasViewportVisibility({
     terminalTabIds,
     boundsByTerminalTabId,
