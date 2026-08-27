@@ -117,6 +117,7 @@ import {
 } from '../../../../src/terminal/terminal-accessory-layout'
 import { createTerminalLiveAccessoryInput } from '../../../../src/terminal/terminal-live-accessory-input'
 import { sendTerminalLiveAccessoryRawBytes } from '../../../../src/terminal/terminal-live-accessory-raw-send'
+import { useTerminalDoubleTapTab } from '../../../../src/terminal/use-terminal-double-tap-tab'
 import {
   clearTerminalLiveInputFocusTimer,
   isTerminalLiveInputWithinByteLimit,
@@ -813,6 +814,11 @@ export default function SessionScreen() {
     toggleTerminalLiveInput
   } = useTerminalLiveInputModePreference({ hostId, worktreeId })
   const [activeHandle, setActiveHandle] = useState<string | null>(null)
+  const terminalInputLifecycleKey = JSON.stringify([hostId, worktreeId, connState])
+  const { cancelPendingTap, shouldSendTabForTap } = useTerminalDoubleTapTab(
+    activeHandle,
+    terminalInputLifecycleKey
+  )
   // Reactive teardown signal for the native-chat covered stream; see unsubscribeTerminal.
   const [coveredStreamRevision, setCoveredStreamRevision] = useState(0)
   const [activeSessionTabId, setActiveSessionTabId] = useState<string | null>(null)
@@ -992,7 +998,7 @@ export default function SessionScreen() {
     inputRef: liveInputRef,
     keyboardHeight,
     lifecycleIdentity: client,
-    lifecycleKey: JSON.stringify([hostId, worktreeId, connState]),
+    lifecycleKey: terminalInputLifecycleKey,
     liveInputEnabled,
     timerRef: liveInputFocusTimerRef
   })
@@ -3012,7 +3018,9 @@ export default function SessionScreen() {
       deviceToken: deviceTokenRef.current
     })
   }
-
+  // Why: the ref keeps double-tap and repeat callbacks current across terminal switches/reconnects.
+  const handleAccessoryKeyRef = useRef(handleAccessoryKey)
+  handleAccessoryKeyRef.current = handleAccessoryKey
   const sendLiveTerminalInput = useCallback(
     async (handle: string, bytes: string): Promise<boolean> => {
       const text = normalizeTerminalTextInput(bytes)
@@ -3126,6 +3134,15 @@ export default function SessionScreen() {
       liveInput: liveInputRef.current
     })
   }, [])
+
+  const handleTerminalPlainTap = useCallback(
+    (handle: string) => {
+      if (handle === activeHandleRef.current && shouldSendTabForTap(handle)) {
+        void handleAccessoryKeyRef.current({ bytes: '\t' })
+      }
+    },
+    [shouldSendTabForTap]
+  )
 
   // Tap a terminal or chat file path → resolve on host, open as file tab/preview.
   const { handleFileTap, handleNativeChatFileTap } = useMobileFileTapHandlers<MobileSessionTab>({
@@ -3402,9 +3419,6 @@ export default function SessionScreen() {
   // Why: hold-to-repeat matches iOS cadence (400ms then 45ms); non-repeatable keys fire once (holding is destructive).
   const repeatTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const repeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  // Why: ref keeps repeat firing the current callback; else a mid-hold tab switch/reconnect routes bytes to a stale terminal.
-  const handleAccessoryKeyRef = useRef(handleAccessoryKey)
-  handleAccessoryKeyRef.current = handleAccessoryKey
   const stopAccessoryRepeat = useCallback(() => {
     if (repeatTimeoutRef.current) {
       clearTimeout(repeatTimeoutRef.current)
@@ -4688,6 +4702,8 @@ export default function SessionScreen() {
                     onTerminalInput={handleTerminalInput}
                     onTerminalQueryReply={handleTerminalQueryReply}
                     onTerminalTap={handleTerminalTap}
+                    onTerminalPlainTap={handleTerminalPlainTap}
+                    onTerminalPlainTapCancelled={cancelPendingTap}
                     onFileTap={handleFileTap}
                     onOpenUrl={handleTerminalOpenUrl}
                   />
