@@ -99,6 +99,7 @@ export type KeybindingActionId =
   | 'fileExplorer.redo'
   | 'fileExplorer.copyPath'
   | 'fileExplorer.copyRelativePath'
+  | 'fileExplorer.rename'
   | 'fileExplorer.delete'
   | 'settings.search'
   | 'terminal.copySelection'
@@ -945,6 +946,20 @@ export const KEYBINDING_DEFINITIONS: readonly KeybindingDefinition[] = [
     scope: 'fileExplorer',
     searchKeywords: ['shortcut', 'file explorer', 'copy', 'relative', 'path'],
     defaultBindings: platformBindings(['Mod+Alt+Shift+C'])
+  },
+  {
+    id: 'fileExplorer.rename',
+    title: 'Rename file',
+    group: 'File Explorer',
+    scope: 'fileExplorer',
+    searchKeywords: ['shortcut', 'file explorer', 'rename', 'f2'],
+    // Why: F2 mirrors VS Code/JetBrains on Windows/Linux; Enter stays bound everywhere to keep the long-standing Enter-to-rename behavior.
+    defaultBindings: {
+      darwin: ['Enter', 'F2'],
+      linux: ['F2', 'Enter'],
+      win32: ['F2', 'Enter']
+    },
+    allowBareKeybindings: true
   },
   {
     id: 'fileExplorer.delete',
