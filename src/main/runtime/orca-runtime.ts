@@ -1620,6 +1620,11 @@ type TerminalCreateOptions = {
   // CLI is `cursor-agent`). Callers that know the agent name it here instead of
   // guessing a command, and the runtime builds the configured launch.
   startupAgent?: TuiAgent
+  // Why: only meaningful with startupAgent. The prompt is embedded in the
+  // agent's launch (argv/flag per promptInjectionMode) so the first turn
+  // starts with the process — no paste, no submission verification. Agents
+  // whose plan would defer the prompt to a post-start paste are refused.
+  agentPrompt?: string
   launchPreferences?: AgentLaunchPreferences
   terminalColorQueryReplies?: TerminalOscColorQueryReplyColors
   viewMode?: 'terminal' | 'chat'
@@ -14799,6 +14804,20 @@ export class OrcaRuntimeService {
     })
   }
 
+  // Why: argv-injected prompts are built BEFORE a terminal exists, so the CLI
+  // name must come from the target workspace rather than a pane handle. This
+  // preserves `orca-ide` for WSL worktrees and bare `orca` for SSH/native.
+  async getWorktreeOrchestrationCliCommand(worktreeId: string): Promise<'orca' | 'orca-ide'> {
+    const workspace = await this.resolveTerminalWorkspaceLaunchScope(`id:${worktreeId}`)
+    return resolveTerminalOrchestrationCliCommand({
+      connectionId: workspace.connectionId,
+      isWsl: null,
+      worktreeId: workspace.id,
+      worktreePath: workspace.path,
+      projectRuntime: this.resolveProjectRuntimeForWorktree(workspace.id)
+    })
+  }
+
   hasRecentTerminalOutputPath(handle: string, pathText: string, absolutePath: string): boolean {
     // Why: safety net for any query path that never saw a mobile onReady —
     // lazily backfill so the answer matches pre-gate behavior.
@@ -25130,6 +25149,9 @@ export class OrcaRuntimeService {
     startupAgent?: TuiAgent
     startupLaunchPreferences?: AgentLaunchPreferences
     startupPrompt?: string
+    startupPromptFactory?: (worktreeId: string) => Promise<string>
+    startupLaunchToken?: string
+    startupPreAllocatedHandle?: string
     pendingFirstAgentMessageRename?: boolean
     automationProvenance?: AutomationWorkspaceProvenance
     cliProvenance?: CliWorkspaceProvenance
@@ -25161,7 +25183,7 @@ export class OrcaRuntimeService {
       throw new Error('Selected agent is disabled. Choose an enabled agent before creating.')
     }
     const agentStartup =
-      !args.startup && args.startupAgent
+      !args.startup && args.startupAgent && !args.startupPromptFactory
         ? this.buildStartupForAgent(
             repo,
             args.startupAgent,
@@ -25173,14 +25195,28 @@ export class OrcaRuntimeService {
       !args.startup && !agentStartup && args.startupDraft
         ? await this.buildStartupForDraft(repo, args.startupDraft, requestedAgent)
         : null
-    const effectiveStartup = args.startup ?? agentStartup?.startup ?? draftStartup?.startup
-    const effectiveStartupFollowup = agentStartup?.followup
+    let effectiveStartup = args.startup ?? agentStartup?.startup ?? draftStartup?.startup
+    let effectiveStartupFollowup = agentStartup?.followup
     const effectiveCreatedWithAgent = args.startup
       ? args.createdWithAgent
       : (agentStartup?.agent ??
         draftStartup?.agent ??
         (requestedAgentEnabled ? requestedAgent : undefined))
     const effectiveDraftPaste = args.startupDraftPaste ?? draftStartup?.draftPaste
+    const resolveDeferredStartup = async (worktreeId: string): Promise<void> => {
+      if (!args.startupPromptFactory || !args.startupAgent || effectiveStartup) {
+        return
+      }
+      const startupPrompt = await args.startupPromptFactory(worktreeId)
+      const startup = this.buildStartupForAgent(
+        repo,
+        args.startupAgent,
+        startupPrompt,
+        args.startupLaunchPreferences
+      )
+      effectiveStartup = startup.startup
+      effectiveStartupFollowup = startup.followup
+    }
     if (isFolderRepo(repo)) {
       const now = Date.now()
       const settings = createSettings
@@ -25233,6 +25269,8 @@ export class OrcaRuntimeService {
         ...(args.workspaceStatus !== undefined ? { workspaceStatus: args.workspaceStatus } : {})
       })
       const worktree = mergeRuntimeFolderWorkspace(repo, worktreeId, meta)
+      this.invalidateResolvedWorktreeCache()
+      await resolveDeferredStartup(worktree.id)
       this.invalidateResolvedWorktreeCache()
       this.notifyWorktreesChanged(repo.id)
       this.emitWorktreeLifecycle({
@@ -25334,6 +25372,13 @@ export class OrcaRuntimeService {
         ...(effectiveStartup ? { startup: effectiveStartup } : {}),
         ...(effectiveStartupFollowup ? { startupFollowup: effectiveStartupFollowup } : {}),
         ...(effectiveCreatedWithAgent ? { createdWithAgent: effectiveCreatedWithAgent } : {}),
+        ...(args.startupPromptFactory
+          ? {
+              startupAgent: args.startupAgent,
+              startupLaunchPreferences: args.startupLaunchPreferences,
+              startupPromptFactory: args.startupPromptFactory
+            }
+          : {}),
         ...(effectiveDraftPaste ? { startupDraftPaste: effectiveDraftPaste } : {})
       })
       const recordedLineage = this.recordCreatedWorktreeLineage(result.worktree, lineageResolution)
@@ -25884,6 +25929,10 @@ export class OrcaRuntimeService {
       warnings: lineageWarnings
     } = this.recordCreatedWorktreeLineage(worktree, lineageResolution)
 
+    this.invalidateResolvedWorktreeCache()
+    this.invalidateWorktreeScanCacheForRepo(repo.id)
+    await resolveDeferredStartup(worktree.id)
+
     const symlinkPaths = repo.symlinkPaths ?? []
     if (symlinkPaths.length > 0) {
       await createWorktreeLinkedPaths(repo.path, created.path, symlinkPaths)
@@ -26052,6 +26101,10 @@ export class OrcaRuntimeService {
           env: sequencedStartup.env,
           ...(sequencedStartup.launchConfig ? { launchConfig: sequencedStartup.launchConfig } : {}),
           ...(effectiveCreatedWithAgent ? { launchAgent: effectiveCreatedWithAgent } : {}),
+          ...(args.startupLaunchToken ? { launchToken: args.startupLaunchToken } : {}),
+          ...(args.startupPreAllocatedHandle
+            ? { preAllocatedHandle: args.startupPreAllocatedHandle }
+            : {}),
           ...(sequencedStartup.viewMode ? { viewMode: sequencedStartup.viewMode } : {}),
           startupCommandDelivery: sequencedStartup.startupCommandDelivery,
           telemetry: sequencedStartup.telemetry,
@@ -26275,6 +26328,11 @@ export class OrcaRuntimeService {
       awaitTerminalProvisioning?: boolean
       observeSetupCompletion?: boolean
       createdWithAgent?: TuiAgent
+      startupAgent?: TuiAgent
+      startupLaunchPreferences?: AgentLaunchPreferences
+      startupPromptFactory?: (worktreeId: string) => Promise<string>
+      startupLaunchToken?: string
+      startupPreAllocatedHandle?: string
       pendingFirstAgentMessageRename?: boolean
       automationProvenance?: AutomationWorkspaceProvenance
       cliProvenance?: CliWorkspaceProvenance
@@ -26342,6 +26400,22 @@ export class OrcaRuntimeService {
       headlessWindow
     )
 
+    this.invalidateResolvedWorktreeCache()
+    this.invalidateWorktreeScanCacheForRepo(repo.id)
+    let effectiveStartup = args.startup
+    let effectiveStartupFollowup = args.startupFollowup
+    if (!effectiveStartup && args.startupPromptFactory && args.startupAgent) {
+      const startupPrompt = await args.startupPromptFactory(result.worktree.id)
+      const startup = this.buildStartupForAgent(
+        repo,
+        args.startupAgent,
+        startupPrompt,
+        args.startupLaunchPreferences
+      )
+      effectiveStartup = startup.startup
+      effectiveStartupFollowup = startup.followup
+    }
+
     if (args.comment !== undefined) {
       this.store.setWorktreeMeta(result.worktree.id, { comment: args.comment })
       result.worktree.comment = args.comment
@@ -26363,20 +26437,22 @@ export class OrcaRuntimeService {
     let startupTerminalPaneKey: string | null = null
     let startupTerminalPtyId: string | null = null
 
-    let sequencedStartup = args.startup
+    let sequencedStartup = effectiveStartup
     let wrappedSetupCommandStr: string | undefined
-    if (args.startup && result.setup?.waitForAgentStartup === true) {
+    if (effectiveStartup && result.setup?.waitForAgentStartup === true) {
       const platform = getSetupRunnerCommandPlatformForLaunch(result.setup, 'posix')
       const sequenced = createSequencedSetupAgentCommands({
         runnerScriptPath: result.setup.runnerScriptPath,
-        startupCommand: args.startup.command,
+        startupCommand: effectiveStartup.command,
         platform,
         shell: result.setup.shell
       })
       sequencedStartup = {
-        ...args.startup,
+        ...effectiveStartup,
         command: sequenced.startupCommand,
-        ...(sequenced.startupEnv ? { env: { ...args.startup.env, ...sequenced.startupEnv } } : {})
+        ...(sequenced.startupEnv
+          ? { env: { ...effectiveStartup.env, ...sequenced.startupEnv } }
+          : {})
       }
       wrappedSetupCommandStr = sequenced.setupCommand
     }
@@ -26393,12 +26469,16 @@ export class OrcaRuntimeService {
         }
         const terminal = await this.createTerminal(`path:${result.worktree.path}`, {
           command: sequencedStartup.command,
-          ...(result.setup && args.startup
-            ? { claudeAgentTeamsSourceCommand: args.startup.command }
+          ...(result.setup && effectiveStartup
+            ? { claudeAgentTeamsSourceCommand: effectiveStartup.command }
             : {}),
           env: sequencedStartup.env,
           ...(sequencedStartup.launchConfig ? { launchConfig: sequencedStartup.launchConfig } : {}),
           ...(args.createdWithAgent ? { launchAgent: args.createdWithAgent } : {}),
+          ...(args.startupLaunchToken ? { launchToken: args.startupLaunchToken } : {}),
+          ...(args.startupPreAllocatedHandle
+            ? { preAllocatedHandle: args.startupPreAllocatedHandle }
+            : {}),
           ...(sequencedStartup.viewMode ? { viewMode: sequencedStartup.viewMode } : {}),
           startupCommandDelivery: sequencedStartup.startupCommandDelivery,
           telemetry: sequencedStartup.telemetry,
@@ -26407,8 +26487,8 @@ export class OrcaRuntimeService {
         if (args.startupDraftPaste) {
           this.pasteStartupDraftWhenReady(terminal.handle, args.startupDraftPaste)
         }
-        if (args.startupFollowup) {
-          this.sendStartupFollowupWhenReady(terminal.handle, args.startupFollowup)
+        if (effectiveStartupFollowup) {
+          this.sendStartupFollowupWhenReady(terminal.handle, effectiveStartupFollowup)
         }
         didSpawnStartup = true
         startupTerminalHandle = terminal.handle
@@ -26460,10 +26540,10 @@ export class OrcaRuntimeService {
             }
           : undefined
       const activationDefaultTabs = runtimeWillProvisionTerminals ? undefined : result.defaultTabs
-      if (args.startup && !didSpawnStartup) {
+      if (effectiveStartup && !didSpawnStartup) {
         this.notifyActivateWorktree(repo.id, result.worktree.id, {
           setup: activationSetup,
-          startup: args.startup,
+          startup: effectiveStartup,
           defaultTabs: activationDefaultTabs,
           navigationTarget: args.navigation
         })
@@ -28508,7 +28588,7 @@ export class OrcaRuntimeService {
     const sessionOptions = this.toAgentSessionOptions(opts.launchPreferences)
     const startupPlan = buildAgentStartupPlan({
       agent,
-      prompt: '',
+      prompt: opts.agentPrompt ?? '',
       cmdOverrides: settings.agentCmdOverrides ?? {},
       agentArgs: resolveTuiAgentLaunchArgs(agent, settings.agentDefaultArgs),
       agentEnv: resolveTuiAgentLaunchEnv(agent, settings.agentDefaultEnv),
@@ -28526,6 +28606,13 @@ export class OrcaRuntimeService {
         throw new Error(`Could not build launch command for ${opts.startupAgent}.`)
       }
       return opts
+    }
+    // Why: a deferred followupPrompt means the plan could NOT embed the prompt
+    // in the launch and expects a post-start paste — exactly the submission
+    // race agentPrompt exists to avoid. Refuse loudly instead of silently
+    // degrading to the paste path.
+    if (opts.agentPrompt && startupPlan.followupPrompt) {
+      throw new Error(`Agent ${agent} cannot embed a startup prompt in its launch command.`)
     }
 
     await this.markWorkspaceTrustedForAgent(agent, workspace.connectionId, workspace.path)
