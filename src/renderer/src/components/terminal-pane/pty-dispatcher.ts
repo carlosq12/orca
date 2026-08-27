@@ -248,7 +248,18 @@ export function subscribeToPtyExit(
 // ─── Eager PTY buffer for reconnection on restart ────────────────────
 // Why: PTYs spawn before TerminalPane mounts; buffer the early shell output (prompt/MOTD) so attach() can replay it.
 
-export type EagerPtyHandle = { flush: () => string; dispose: () => void }
+export type EagerPtyCaptureDims = { cols: number; rows: number }
+export type EagerPtyHandle = {
+  // Non-destructive read of buffered bytes so adopt can inspect DECTCEM / screen
+  // shape before flush() empties the buffer inside transport.attach().
+  peek: () => string
+  flush: () => string
+  dispose: () => void
+  // Grid the PTY was spawned at while buffering. Attach replays the buffer at
+  // these dims so inline-TUI cursor math survives adoption into a
+  // differently-sized pane.
+  captureDims?: EagerPtyCaptureDims
+}
 const eagerPtyHandles = new Map<string, EagerPtyHandle>()
 
 export function getEagerPtyBufferHandle(ptyId: string): EagerPtyHandle | undefined {
@@ -260,7 +271,8 @@ const EAGER_BUFFER_MAX_BYTES = TERMINAL_SCROLLBACK_SESSION_BUFFER_BYTE_LIMIT
 
 export function registerEagerPtyBuffer(
   ptyId: string,
-  onExit: (ptyId: string, code: number) => void
+  onExit: (ptyId: string, code: number) => void,
+  options?: { captureDims?: EagerPtyCaptureDims }
 ): EagerPtyHandle {
   ensurePtyDispatcher()
   // Why: head index instead of Array.shift() (O(n)) so pre-attach buffering isn't quadratic under many small chunks.
@@ -299,12 +311,17 @@ export function registerEagerPtyBuffer(
   ptyDataHandlers.set(ptyId, dataHandler)
   ptyExitHandlers.set(ptyId, exitHandler)
 
+  const readBufferedData = (): string =>
+    chunks
+      .slice(head)
+      .map((chunk) => chunk.data)
+      .join('')
+
   const handle: EagerPtyHandle = {
+    ...(options?.captureDims ? { captureDims: options.captureDims } : {}),
+    peek: readBufferedData,
     flush() {
-      const data = chunks
-        .slice(head)
-        .map((chunk) => chunk.data)
-        .join('')
+      const data = readBufferedData()
       chunks.length = 0
       head = 0
       bufferBytes = 0
