@@ -40,10 +40,9 @@ function resolveQuickCommandGroupId(
  * the command runs (mirrors the agent quick-launch path in
  * `launchAgentInNewTab`).
  *
- * Terminal-command quick commands always append Enter — the split-button is
- * a "run" affordance, distinct from the right-click "Insert" mode where
- * `appendEnter: false` is honored. Agent-prompt quick commands use the
- * agent's normal prompt launch command instead of post-launch TUI paste.
+ * Terminal-command quick commands preserve their append-Enter setting. Agent-
+ * prompt quick commands use the agent's normal prompt launch command instead
+ * of post-launch TUI paste.
  */
 export function runQuickCommandInNewTab({
   command,
@@ -88,7 +87,10 @@ export function runQuickCommandInNewTab({
   })
 
   store.queueTabStartupCommand(tab.id, {
-    command: flattenTerminalQuickCommand(command).command
+    // Why: startup delivery owns the terminator; `submit` adds the only `\r`,
+    // so the queued text must stay unterminated.
+    command: flattenTerminalQuickCommand(command).command,
+    ...(command.appendEnter === false ? { submit: false, delivery: 'terminal-paste' as const } : {})
   })
 
   // Why: match `+` button's createNewTerminalTab — without this, a worktree

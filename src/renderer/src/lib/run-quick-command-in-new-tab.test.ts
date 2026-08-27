@@ -119,6 +119,26 @@ describe('runQuickCommandInNewTab', () => {
     })
   })
 
+  it('does not append Enter when the quick command is insertion-only', () => {
+    runQuickCommandInNewTab({
+      command: {
+        id: 'status',
+        label: 'Status',
+        action: 'terminal-command',
+        command: 'git status',
+        appendEnter: false
+      },
+      worktreeId: 'wt-1',
+      groupId: 'group-1'
+    })
+
+    expect(mockState.queueTabStartupCommand).toHaveBeenCalledWith('tab-new', {
+      command: 'git status',
+      submit: false,
+      delivery: 'terminal-paste'
+    })
+  })
+
   it('launches agent quick commands through the programmatic agent prompt path', () => {
     mocks.launchAgentInNewTab.mockReturnValue({ tabId: 'tab-agent' })
     mockState.unifiedTabsByWorktree['repo::worktree'] = [
