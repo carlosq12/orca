@@ -1,6 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { Image, Pressable, Text, View } from 'react-native'
-import * as Clipboard from 'expo-clipboard'
 import { ArrowUp, ChevronDown, Copy, SquareChevronRight } from 'lucide-react-native'
 import { diffFromText, diffFromToolCall } from '../../../src/shared/native-chat-diff'
 import type { NativeChatDiffLine as DiffLine } from '../../../src/shared/native-chat-diff'
@@ -138,12 +137,14 @@ function Prose({
   block,
   invert,
   fontScale,
-  onOpenFile
+  onOpenFile,
+  onOpenLink
 }: {
   block: NativeChatBlock
   invert?: boolean
   fontScale: number
   onOpenFile?: (relativePath: string) => void
+  onOpenLink?: (url: string) => void
 }): React.JSX.Element | null {
   if (isTextBlock(block)) {
     // Inverted (user) bubbles use a fixed dark-on-light text rather than the
@@ -154,7 +155,12 @@ function Prose({
       )
     }
     return (
-      <MobileMarkdown content={block.text} textScale={1.25 * fontScale} onOpenFile={onOpenFile} />
+      <MobileMarkdown
+        content={block.text}
+        textScale={1.25 * fontScale}
+        onOpenFile={onOpenFile}
+        onOpenLink={onOpenLink}
+      />
     )
   }
   if (isImageRefBlock(block)) {
@@ -280,7 +286,9 @@ function MobileNativeChatMessageImpl({
   fontScale = 1,
   messageIndex,
   onScrollToMessage,
-  onOpenFile
+  onOpenFile,
+  onOpenLink,
+  onCopyText
 }: {
   message: NativeChatMessage
   toolsExpanded?: boolean
@@ -291,6 +299,8 @@ function MobileNativeChatMessageImpl({
   /** Ask the list to align this message's top to the top of the viewport. */
   onScrollToMessage?: (index: number) => void
   onOpenFile?: (relativePath: string) => void
+  onOpenLink?: (url: string) => void
+  onCopyText?: (text: string) => Promise<unknown>
 }): React.JSX.Element {
   const isUser = message.role === 'user'
   const isReasoning = message.role === 'reasoning'
@@ -311,12 +321,12 @@ function MobileNativeChatMessageImpl({
   // an inverted (filled accent) bubble so they stand apart from agent prose.
   const { prose, tools } = splitNativeChatBlocks(message.blocks)
 
-  const handleCopy = (): void => {
+  const handleCopy = async (): Promise<void> => {
     const text = nativeChatMessageText(message.blocks)
-    if (!text) {
+    if (!text || !onCopyText) {
       return
     }
-    void Clipboard.setStringAsync(text)
+    await onCopyText(text)
     setCopied(true)
     if (copyTimer.current) {
       clearTimeout(copyTimer.current)
@@ -328,7 +338,7 @@ function MobileNativeChatMessageImpl({
   // prose when there are no tools).
   const controls = isAgent ? (
     <AgentControls
-      onCopy={handleCopy}
+      onCopy={() => void handleCopy().catch(() => {})}
       onScrollToTop={
         onScrollToMessage && messageIndex !== undefined
           ? () => onScrollToMessage(messageIndex)
@@ -354,6 +364,7 @@ function MobileNativeChatMessageImpl({
             invert={isUser}
             fontScale={fontScale}
             onOpenFile={onOpenFile}
+            onOpenLink={onOpenLink}
           />
         ))}
         {tools.length > 0 ? (

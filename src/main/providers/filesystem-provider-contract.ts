@@ -19,9 +19,20 @@ export type FileReadResult = {
   mimeType?: string
 }
 
+export type FileChunkReadResult = {
+  contentBase64: string
+  bytesRead: number
+  eof: boolean
+}
+
 export type FileReadLimits = {
   maxBinaryBytes?: number
   maxTextBytes?: number
+}
+
+export type FilesystemDirectoryReadOptions = {
+  maxEntries?: number
+  maxRetainedBytes?: number
 }
 
 export type FileRangeReadResult = {
@@ -46,8 +57,9 @@ export class FileRangeReadUnsupportedError extends Error {
 }
 
 export type IFilesystemProvider = {
-  readDir(dirPath: string): Promise<DirEntry[]>
+  readDir(dirPath: string, options?: FilesystemDirectoryReadOptions): Promise<DirEntry[]>
   readFile(filePath: string, limits?: FileReadLimits): Promise<FileReadResult>
+  readFileChunk?(filePath: string, offset: number, length: number): Promise<FileChunkReadResult>
   /** Positional read. Optional because an older remote host cannot serve one.
    *  Strict by design: it throws `FileRangeReadUnsupportedError` rather than
    *  silently degrading, so a caller cannot accidentally pay a whole-file
@@ -69,6 +81,12 @@ export type IFilesystemProvider = {
     filePath: string,
     options: TerminalArtifactAccessOptions
   ): Promise<FileReadResult>
+  readTerminalArtifactChunk?(
+    filePath: string,
+    offset: number,
+    length: number,
+    options: TerminalArtifactAccessOptions
+  ): Promise<FileChunkReadResult>
   downloadFile?(sourcePath: string, destinationPath: string): Promise<void>
   downloadFolder?: (src: string, dest: string, options?: { signal?: AbortSignal }) => Promise<void>
   openFileUploadSession?(): Promise<FileUploadSession>
@@ -101,6 +119,7 @@ export type IFilesystemProvider = {
       searchQuery?: string
     }
   ): Promise<string[]>
+  listMarkdownDocuments?(rootPath: string): Promise<string[]>
   supportsQuickOpenSearch?(options?: { signal?: AbortSignal }): Promise<boolean>
   scanWorkspaceSpace?(
     rootPath: string,

@@ -1,16 +1,11 @@
 import type { NativeChatMessage, NativeChatTurnLifecycle } from '../../shared/native-chat-types'
+import { transcriptFileVersionChanged, type TranscriptFileVersion } from './transcript-file-version'
 import {
-  boundaryFingerprint,
-  readTranscriptFileVersion,
-  transcriptFileVersionChanged,
-  type TranscriptFileVersion
-} from './transcript-file-version'
-import {
+  createIncrementalTranscriptState,
   readIncrementalTranscriptMessages,
-  resetIncrementalTranscriptState,
-  type IncrementalTranscriptState
+  resetIncrementalTranscriptState
 } from './transcript-incremental-reader'
-import { createTranscriptNativeWatcher } from './transcript-native-watcher'
+import { withNativeChatTranscriptWatchDrainAdmission } from './transcript-read-admission'
 import { readNativeChatTranscriptTailFile } from './transcript-tail-reader'
 import { nativeChatTurnLifecycleDecoderForAgent } from './transcript-turn-lifecycle'
 import type {
@@ -18,7 +13,13 @@ import type {
   SubscribeNativeChatTranscriptArgs
 } from './transcript-watch-contract'
 import { createTranscriptWatchScheduler } from './transcript-watch-scheduler'
-import { wslGatedStat } from './wsl-transcript-fs-access'
+import { createTranscriptWatchDrainController } from './transcript-watch-drain-controller'
+import {
+  createSourceAwareTranscriptNativeWatcher,
+  probeTranscriptWatchFile,
+  readTranscriptWatchBoundary,
+  readTranscriptWatchFileVersion
+} from './transcript-watch-source-access'
 import { WslTranscriptFsError } from './wsl-transcript-fs-gate'
 
 const ROTATION_RETRY_MS = 25
@@ -43,8 +44,9 @@ export async function installTranscriptWatcher(
    *  waiter immediately instead of at the 30s deadline. */
   signal?: AbortSignal
 ): Promise<NativeChatTranscriptSubscription | null> {
+  const fileSource = args.fileSource
   try {
-    await wslGatedStat(filePath, 'exact', signal)
+    await probeTranscriptWatchFile(filePath, fileSource, signal)
   } catch (error) {
     // Why: "not flushed yet" degrades to resolve-polling, but a stalled distro
     // must reach the caller so it can surface a retryable message instead of
@@ -57,13 +59,7 @@ export async function installTranscriptWatcher(
   const { onAppend, onInitialSnapshot, onReplace, initialLimit } = args
   const decodeLifecycle = nativeChatTurnLifecycleDecoderForAgent(args.agent)
 
-  const state: IncrementalTranscriptState = {
-    offset: 0,
-    pendingChunks: [],
-    pendingStart: 0,
-    pendingBytes: 0,
-    droppingOversizedRecord: false
-  }
+  const state = createIncrementalTranscriptState()
   let watchedVersion: TranscriptFileVersion | null = null
   let watchedBoundary = ''
   let initialDrain = true
@@ -76,8 +72,6 @@ export async function installTranscriptWatcher(
   // aborted signal also makes the gate refuse admission for anything the
   // in-flight drain would start after teardown.
   const gateAbort = new AbortController()
-  let reading = false
-  let pendingReadRequested = false
   let rotationRetryCount = 0
 
   function scheduleRotationRetry(): void {
@@ -108,7 +102,7 @@ export async function installTranscriptWatcher(
       (nextLifecycle) => {
         lifecycle = nextLifecycle
       },
-      gateAbort.signal
+      { fileSource, signal: gateAbort.signal }
     )
     if (!closed && (remaining.length > 0 || lifecycle)) {
       onAppend(remaining, lifecycle)
@@ -116,13 +110,22 @@ export async function installTranscriptWatcher(
   }
 
   async function finishSuccessfulDrain(startVersion: TranscriptFileVersion): Promise<void> {
-    watchedBoundary = await boundaryFingerprint(filePath, state.offset, gateAbort.signal)
-    const completedVersion = await readTranscriptFileVersion(filePath, gateAbort.signal)
+    watchedBoundary = await readTranscriptWatchBoundary(
+      filePath,
+      state.offset,
+      fileSource,
+      gateAbort.signal
+    )
+    const completedVersion = await readTranscriptWatchFileVersion(
+      filePath,
+      fileSource,
+      gateAbort.signal
+    )
     if (transcriptFileVersionChanged(completedVersion, startVersion)) {
       // Why: a write racing this drain needs another pass even when the reader
       // happened to reach its new EOF; timestamp-only rewrites may need replace.
       watchedVersion = startVersion
-      pendingReadRequested = true
+      drainController.requestAnotherPass()
     } else {
       watchedVersion = completedVersion
     }
@@ -136,9 +139,14 @@ export async function installTranscriptWatcher(
     scheduleRotationRetry()
   }
 
-  async function drainOnce(): Promise<void> {
-    const current = await readTranscriptFileVersion(filePath, gateAbort.signal)
-    const currentBoundary = await boundaryFingerprint(filePath, state.offset, gateAbort.signal)
+  async function drainOnceAdmitted(): Promise<void> {
+    const current = await readTranscriptWatchFileVersion(filePath, fileSource, gateAbort.signal)
+    const currentBoundary = await readTranscriptWatchBoundary(
+      filePath,
+      state.offset,
+      fileSource,
+      gateAbort.signal
+    )
     if (closed) {
       return
     }
@@ -173,7 +181,8 @@ export async function installTranscriptWatcher(
             false,
             undefined,
             decodeLifecycle,
-            gateAbort.signal
+            fileSource ?? gateAbort.signal,
+            fileSource ? gateAbort.signal : undefined
           )
         : null
     if (closed) {
@@ -202,7 +211,8 @@ export async function installTranscriptWatcher(
             false,
             undefined,
             decodeLifecycle,
-            gateAbort.signal
+            fileSource ?? gateAbort.signal,
+            fileSource ? gateAbort.signal : undefined
           )
         : null
     if (closed) {
@@ -232,7 +242,7 @@ export async function installTranscriptWatcher(
           (nextLifecycle) => {
             lifecycle = nextLifecycle
           },
-          gateAbort.signal
+          { fileSource, signal: gateAbort.signal }
         )
         if (closed) {
           return
@@ -246,73 +256,62 @@ export async function installTranscriptWatcher(
     await finishSuccessfulDrain(current)
   }
 
-  async function drain(): Promise<void> {
-    if (closed) {
-      return
-    }
-    if (reading) {
-      pendingReadRequested = true
-      return
-    }
-    reading = true
-    try {
-      do {
-        pendingReadRequested = false
-        try {
-          await drainOnce()
-        } catch (error) {
-          // Why: unlink/recreate can detach fs.watch from the pathname. Keep one
-          // capped-backoff retry alive until a successor appears or we unsubscribe.
-          // A still-pending initial drain also surfaces one error snapshot so a
-          // watching client isn't stranded at 'loading' when the read keeps
-          // throwing; initialDrain stays true so a recovered read can still win.
-          if (!closed && initialDrain && onInitialSnapshot && !initialErrorEmitted) {
-            initialErrorEmitted = true
-            onInitialSnapshot(
-              [],
-              false,
-              0,
-              error instanceof WslTranscriptFsError ? error.message : 'Transcript unavailable'
-            )
-          }
-          scheduleRotationRetry()
-          break
-        }
-      } while (pendingReadRequested && !closed)
-    } finally {
-      reading = false
-    }
+  async function drainOnce(): Promise<void> {
+    await withNativeChatTranscriptWatchDrainAdmission(gateAbort.signal, async () => {
+      if (!closed) {
+        await drainOnceAdmitted()
+      }
+    })
   }
+
+  const drainController = createTranscriptWatchDrainController({
+    isClosed: () => closed,
+    drainOnce,
+    onError: (error) => {
+      // Why: a still-pending initial drain reports once while retries continue.
+      if (!closed && initialDrain && onInitialSnapshot && !initialErrorEmitted) {
+        initialErrorEmitted = true
+        onInitialSnapshot(
+          [],
+          false,
+          0,
+          error instanceof WslTranscriptFsError ? error.message : 'Transcript unavailable'
+        )
+      }
+      scheduleRotationRetry()
+    }
+  })
 
   async function reconcile(): Promise<void> {
     if (closed) {
       return
     }
     try {
-      const current = await readTranscriptFileVersion(filePath, gateAbort.signal)
+      const current = await readTranscriptWatchFileVersion(filePath, fileSource, gateAbort.signal)
       if (closed) {
         return
       }
       const versionChanged =
         watchedVersion === null || transcriptFileVersionChanged(current, watchedVersion)
       if (versionChanged || current.size !== state.offset || nativeWatcher.needsRebind()) {
-        await drain()
+        await drainController.drain()
       }
     } catch {
       // Why: a missing/replaced path needs the existing capped rotation retry,
       // even when fs.watch stayed silent about the transition.
-      await drain()
+      await drainController.drain()
     }
   }
 
   const scheduler = createTranscriptWatchScheduler({
     debounceMs: args.debounceMs,
     reconciliationIntervalMs: args.reconciliationIntervalMs,
-    drain: () => void drain(),
+    drain: () => void drainController.drain(),
     reconcile
   })
-  const nativeWatcher = createTranscriptNativeWatcher(
+  const nativeWatcher = createSourceAwareTranscriptNativeWatcher(
     filePath,
+    fileSource,
     () => scheduler.scheduleEventDrain(),
     scheduleRotationRetry
   )

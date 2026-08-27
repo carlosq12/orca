@@ -889,12 +889,17 @@ import type {
   HostedReviewCreationEligibilityArgs,
   HostedReviewInfo
 } from '../../shared/hosted-review'
+import type {
+  HostedReviewSubmissionInput,
+  HostedReviewSubmissionResult
+} from '../../shared/hosted-review-submission'
 import { getHostedReviewForBranch as getHostedReviewForBranchFromRepo } from '../source-control/hosted-review'
 import {
   createHostedReview as createHostedReviewFromRepo,
   getHostedReviewCreationEligibility as getHostedReviewCreationEligibilityFromRepo
 } from '../source-control/hosted-review-creation'
 import { createStackedHostedReview as createStackedHostedReviewFromRepo } from '../source-control/stacked-hosted-review-creation'
+import { submitHostedReview as submitHostedReviewFromRepo } from '../source-control/hosted-review-submission'
 import {
   getLocalProjectGitExecOptions,
   getLocalProjectWorktreeGitOptions,
@@ -1711,6 +1716,13 @@ type PtyForegroundProcessReadEntry = {
   controller: RuntimePtyController
   startedAfterTitleObservation: number
   promise: Promise<PtyForegroundProcessRead>
+}
+
+export type RuntimeNativeChatTranscriptBinding = {
+  worktreeId: string
+  connectionId: string | null
+  agent: string | null
+  providerSession: AgentProviderSessionMetadata | null
 }
 
 function copySleepingAgentLaunchConfig(
@@ -6850,6 +6862,13 @@ export class OrcaRuntimeService {
     this.emitClientEvent({ type: 'sshStateChanged', targetId, state: getPublicSshState(state)! })
   }
 
+  notifySshRelayUnavailable(targetId: string): void {
+    this.bumpSshRelayRecoveryGeneration(targetId)
+    for (const worktreeId of this.collectMobileSessionWorktreeIdsForSshTarget(targetId)) {
+      this.notifyMobileSessionTabsChangedNow(worktreeId)
+    }
+  }
+
   notifySshRelayReady(targetId: string): void {
     const generation = this.bumpSshRelayRecoveryGeneration(targetId)
     const publish = async (): Promise<void> => {
@@ -6892,6 +6911,28 @@ export class OrcaRuntimeService {
     const generation = (this.sshRelayRecoveryGenerationByTargetId.get(targetId) ?? 0) + 1
     this.sshRelayRecoveryGenerationByTargetId.set(targetId, generation)
     return generation
+  }
+
+  private collectMobileSessionWorktreeIdsForSshTarget(targetId: string): Set<string> {
+    const repoIds = new Set(
+      (this.store?.getRepos() ?? [])
+        .filter((repo) => repo.connectionId === targetId)
+        .map((repo) => repo.id)
+    )
+    if (repoIds.size === 0) {
+      return new Set()
+    }
+    const worktreeIds = new Set<string>()
+    for (const worktreeId of [
+      ...this.getKnownWorkspaceSessionWorktreeIds(),
+      ...this.mobileSessionTabsByWorktree.keys()
+    ]) {
+      const parsed = splitWorktreeId(worktreeId)
+      if (parsed && repoIds.has(parsed.repoId)) {
+        worktreeIds.add(worktreeId)
+      }
+    }
+    return worktreeIds
   }
 
   private async publishRecoveredSshMobileSessionTabs(
@@ -10853,6 +10894,8 @@ export class OrcaRuntimeService {
     this.fileCommands.readTerminalArtifactFile.bind(this.fileCommands)
   readTerminalArtifactPreview: RuntimeFileCommands['readTerminalArtifactPreview'] =
     this.fileCommands.readTerminalArtifactPreview.bind(this.fileCommands)
+  readTerminalArtifactChunk: RuntimeFileCommands['readTerminalArtifactChunk'] =
+    this.fileCommands.readTerminalArtifactChunk.bind(this.fileCommands)
   writeTerminalArtifactFile: RuntimeFileCommands['writeTerminalArtifactFile'] =
     this.fileCommands.writeTerminalArtifactFile.bind(this.fileCommands)
   revokeTerminalFileGrantsForClient: RuntimeFileCommands['revokeTerminalFileGrantsForClient'] =
@@ -14766,6 +14809,27 @@ export class OrcaRuntimeService {
     const ptyId = this.resolveLeafForHandle(handle)?.ptyId
     const pty = ptyId ? this.ptysById.get(ptyId) : null
     return pty ? { worktreeId: pty.worktreeId, connectionId: pty.connectionId } : null
+  }
+
+  resolveNativeChatTranscriptBinding(handle: string): RuntimeNativeChatTranscriptBinding | null {
+    const terminalContext = this.resolveTerminalContext(handle)
+    const snapshot = terminalContext
+      ? this.mobileSessionTabsByWorktree.get(terminalContext.worktreeId)
+      : null
+    if (!terminalContext || !snapshot) {
+      return null
+    }
+    const terminal = this.toMobileSessionTabsResult(snapshot).tabs.find(
+      (tab) => tab.type === 'terminal' && tab.status === 'ready' && tab.terminal === handle
+    )
+    if (!terminal || terminal.type !== 'terminal') {
+      return null
+    }
+    return {
+      ...terminalContext,
+      agent: terminal.agentStatus?.agentType ?? terminal.launchAgent ?? null,
+      providerSession: terminal.agentStatus?.providerSession ?? null
+    }
   }
 
   // Why: remote clients cannot resolve this runtime's WSL project preference,
@@ -22940,6 +23004,20 @@ export class OrcaRuntimeService {
       })
     }
     return result
+  }
+
+  async submitHostedReview(
+    args: HostedReviewSubmissionInput & { repoSelector: string }
+  ): Promise<HostedReviewSubmissionResult> {
+    const repo = await this.resolveRepoSelector(args.repoSelector)
+    const { repoSelector: _repoSelector, ...input } = args
+    return submitHostedReviewFromRepo(
+      repo.path,
+      input,
+      repo.issueSourcePreference,
+      repo.connectionId ?? null,
+      this.getHostedReviewExecutionOptions(repo)
+    )
   }
 
   async createStackedHostedReview(

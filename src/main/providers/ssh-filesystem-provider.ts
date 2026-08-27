@@ -1,6 +1,5 @@
 import type { SshChannelMultiplexer } from '../ssh/ssh-channel-multiplexer'
 import { isMethodNotFoundError, readFileViaStream } from '../ssh/ssh-filesystem-stream-reader'
-import { uploadBuffer } from '../ssh/sftp-upload'
 import { lstatViaSftp } from './ssh-filesystem-provider-sftp'
 import {
   downloadFileViaSftp,
@@ -37,6 +36,13 @@ import {
   readSshTerminalArtifact,
   writeSshTerminalArtifact
 } from './ssh-filesystem-terminal-artifact'
+import {
+  readSshFileChunk,
+  readSshTerminalArtifactChunk
+} from './ssh-filesystem-bounded-file-reader'
+import { SshFilesystemDirectoryReader } from './ssh-filesystem-directory-reader'
+import { requestSshMarkdownDocumentPaths } from './ssh-markdown-document-listing'
+import { writeSshFileBase64Chunk } from './ssh-filesystem-binary-write'
 const WORKSPACE_SPACE_SCAN_TIMEOUT_MS = 130_000
 export class SshFilesystemProvider implements IFilesystemProvider {
   private connectionId: string
@@ -46,6 +52,7 @@ export class SshFilesystemProvider implements IFilesystemProvider {
   private tempDirPromise: Promise<string> | null = null
   private disposed = false
   private loggedStreamFallback = false
+  private readonly directoryReader: SshFilesystemDirectoryReader
   readonly downloadFolder?: IFilesystemProvider['downloadFolder']
 
   constructor(
@@ -57,6 +64,7 @@ export class SshFilesystemProvider implements IFilesystemProvider {
   ) {
     this.connectionId = connectionId
     this.mux = mux
+    this.directoryReader = new SshFilesystemDirectoryReader(mux)
 
     if (createSftp) {
       // Why: system SSH has raw single-file transfer but no ssh2 SFTP channel;
@@ -94,8 +102,11 @@ export class SshFilesystemProvider implements IFilesystemProvider {
     return this.connectionId
   }
 
-  async readDir(dirPath: string): Promise<DirEntry[]> {
-    return (await this.mux.request('fs.readDir', { dirPath })) as DirEntry[]
+  async readDir(
+    dirPath: string,
+    options?: { maxEntries?: number; maxRetainedBytes?: number }
+  ): Promise<DirEntry[]> {
+    return this.directoryReader.readDir(dirPath, options)
   }
 
   async readFile(filePath: string, limits?: FileReadLimits): Promise<FileReadResult> {
@@ -120,6 +131,10 @@ export class SshFilesystemProvider implements IFilesystemProvider {
     }
   }
 
+  readFileChunk(filePath: string, offset: number, length: number) {
+    return readSshFileChunk(this.mux, filePath, offset, length)
+  }
+
   readFileRange(
     filePath: string,
     position: number,
@@ -138,6 +153,15 @@ export class SshFilesystemProvider implements IFilesystemProvider {
     options: TerminalArtifactAccessOptions
   ): Promise<FileReadResult> {
     return readSshTerminalArtifact(this.mux, filePath, options)
+  }
+
+  readTerminalArtifactChunk(
+    filePath: string,
+    offset: number,
+    length: number,
+    options: TerminalArtifactAccessOptions
+  ) {
+    return readSshTerminalArtifactChunk(this.mux, filePath, offset, length, options)
   }
 
   writeTerminalArtifact(
@@ -188,25 +212,13 @@ export class SshFilesystemProvider implements IFilesystemProvider {
     contentBase64: string,
     append: boolean
   ): Promise<void> {
-    const contents = Buffer.from(contentBase64, 'base64')
-    if (this.rawTransfer?.writeBuffer) {
-      await this.rawTransfer.writeBuffer(filePath, contents, { append, exclusive: !append })
-      return
-    }
-    if (!this.createSftp) {
-      throw new Error('remote_binary_upload_unavailable')
-    }
-    const sftp = await this.createSftp()
-    try {
-      // Why: relay fs.writeFile is text-only. SFTP writes the decoded bytes
-      // directly so runtime uploads do not corrupt images, PDFs, or archives.
-      await uploadBuffer(sftp, contents, filePath, {
-        append,
-        exclusive: !append
-      })
-    } finally {
-      sftp.end()
-    }
+    await writeSshFileBase64Chunk({
+      createSftp: this.createSftp,
+      rawTransfer: this.rawTransfer,
+      filePath,
+      contentBase64,
+      append
+    })
   }
 
   async stat(filePath: string): Promise<FileStat> {
@@ -311,6 +323,8 @@ export class SshFilesystemProvider implements IFilesystemProvider {
       signal: options?.signal
     })) as string[]
   }
+
+  listMarkdownDocuments = (rootPath: string) => requestSshMarkdownDocumentPaths(this.mux, rootPath)
 
   supportsQuickOpenSearch = (options: { signal?: AbortSignal } = {}): Promise<boolean> =>
     probeSshQuickOpenSearchCapability(this.mux, options.signal)

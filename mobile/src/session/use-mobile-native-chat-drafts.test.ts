@@ -2,6 +2,8 @@ import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NativeChatMessage } from '../../../src/shared/native-chat-types'
+import type { HostSessionChatDraftOperations } from './host-session-chat-draft-operations'
+import type { HostSessionChatPendingDeliveryOperations } from './host-session-chat-pending-delivery-operations'
 import { useMobileNativeChatDrafts } from './use-mobile-native-chat-drafts'
 
 type DraftState = ReturnType<typeof useMobileNativeChatDrafts>
@@ -43,6 +45,8 @@ describe('useMobileNativeChatDrafts', () => {
     launchDraft = null,
     chatActive = true,
     transcriptLoading = false,
+    persistence,
+    pendingPersistence,
     transcriptSettled = !transcriptLoading
   }: {
     tabId: string
@@ -51,6 +55,8 @@ describe('useMobileNativeChatDrafts', () => {
     launchDraft?: string | null
     chatActive?: boolean
     transcriptLoading?: boolean
+    persistence?: HostSessionChatDraftOperations
+    pendingPersistence?: HostSessionChatPendingDeliveryOperations
     transcriptSettled?: boolean
   }): null {
     state = useMobileNativeChatDrafts({
@@ -62,6 +68,8 @@ describe('useMobileNativeChatDrafts', () => {
       launchDraft,
       chatActive,
       transcriptLoading,
+      persistence,
+      pendingPersistence,
       transcriptSettled
     })
     return null
@@ -194,6 +202,107 @@ describe('useMobileNativeChatDrafts', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('hydrates and coalesces shell-owned draft persistence without changing composer state', async () => {
+    vi.useFakeTimers()
+    const persistence: HostSessionChatDraftOperations = {
+      load: vi.fn().mockResolvedValue('restored draft'),
+      save: vi.fn().mockResolvedValue(undefined)
+    }
+    try {
+      const original = console.error
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+        if (typeof args[0] === 'string' && args[0].includes('react-test-renderer is deprecated')) {
+          return
+        }
+        original(...args)
+      })
+      try {
+        await act(async () => {
+          renderer = create(createElement(Harness, { tabId: 'a', persistence }))
+        })
+      } finally {
+        consoleSpy.mockRestore()
+      }
+
+      expect(state?.composerText).toBe('restored draft')
+      act(() => state?.setComposerText('edited draft'))
+      await act(async () => vi.advanceTimersByTimeAsync(250))
+      expect(persistence.save).toHaveBeenLastCalledWith('worktree', 'a', 'edited draft')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hydrates and reconciles shell-owned pending delivery state', async () => {
+    const pendingPersistence: HostSessionChatPendingDeliveryOperations = {
+      load: vi.fn().mockResolvedValue([{ text: 'restored pending', expectedOccurrence: 1 }]),
+      save: vi.fn().mockResolvedValue(undefined)
+    }
+    const original = console.error
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+      if (typeof args[0] === 'string' && args[0].includes('react-test-renderer is deprecated')) {
+        return
+      }
+      original(...args)
+    })
+    try {
+      await act(async () => {
+        renderer = create(createElement(Harness, { tabId: 'a', pendingPersistence }))
+      })
+    } finally {
+      consoleSpy.mockRestore()
+    }
+
+    expect(state?.pending.map((pending) => pending.text)).toEqual(['restored pending'])
+    await act(async () =>
+      renderer?.update(
+        createElement(Harness, {
+          tabId: 'a',
+          pendingPersistence,
+          messages: [userTextMessage('landed', 'restored pending')]
+        })
+      )
+    )
+    expect(state?.pending).toEqual([])
+    expect(pendingPersistence.save).toHaveBeenLastCalledWith('worktree', 'a', 'session-a', [])
+  })
+
+  it('persists an accepted send under its originating session after a tab switch', async () => {
+    const pendingPersistence: HostSessionChatPendingDeliveryOperations = {
+      load: vi.fn().mockResolvedValue([]),
+      save: vi.fn().mockResolvedValue(undefined)
+    }
+    const original = console.error
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+      if (typeof args[0] === 'string' && args[0].includes('react-test-renderer is deprecated')) {
+        return
+      }
+      original(...args)
+    })
+    try {
+      await act(async () => {
+        renderer = create(createElement(Harness, { tabId: 'a', pendingPersistence }))
+      })
+    } finally {
+      consoleSpy.mockRestore()
+    }
+    const origin = state?.captureSendOrigin('from a')
+    await act(async () =>
+      renderer?.update(createElement(Harness, { tabId: 'b', pendingPersistence }))
+    )
+    await act(async () => {
+      if (origin) {
+        state?.acceptSend(origin, 'from a')
+      }
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(pendingPersistence.save).toHaveBeenCalledWith('worktree', 'a', 'session-a', [
+      { text: 'from a', expectedOccurrence: 1 }
+    ])
   })
 
   it('clears one pending per landed message so duplicate sends are not all dropped', async () => {
@@ -763,61 +872,5 @@ describe('useMobileNativeChatDrafts', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('preserves first-send images through session assignment and transcript replacement', async () => {
-    await mount('a')
-    await act(async () => renderer?.update(createElement(Harness, { tabId: 'a', sessionId: null })))
-    const images = ['file:///a.jpg', 'file:///b.jpg', 'file:///c.jpg']
-    act(() => state?.setComposerText('look'))
-
-    const origin = state?.captureSendOrigin('look')
-    expect(origin).toMatchObject({ pendingKey: null })
-    act(() => {
-      if (origin) {
-        state?.clearDraftForSend(origin, 'look')
-        state?.acceptSend(origin, 'look', images)
-      }
-    })
-
-    expect(state?.composerText).toBe('')
-    expect(state?.pending.map((pending) => pending.images)).toEqual([images])
-
-    await act(async () =>
-      renderer?.update(createElement(Harness, { tabId: 'a', sessionId: 'assigned' }))
-    )
-    expect(state?.pending.map((pending) => pending.images)).toEqual([images])
-
-    await act(async () =>
-      renderer?.update(
-        createElement(Harness, {
-          tabId: 'a',
-          sessionId: 'assigned',
-          messages: [
-            userTextMessage('source-1', '[Image: source: /tmp/a.png]'),
-            userTextMessage('source-2', '[Image: source: /tmp/b.png]'),
-            userTextMessage('source-3', '[Image: source: /tmp/c.png]')
-          ]
-        })
-      )
-    )
-    expect(state?.pending.map((pending) => pending.images)).toEqual([images])
-
-    await act(async () =>
-      renderer?.update(
-        createElement(Harness, {
-          tabId: 'a',
-          sessionId: 'assigned',
-          messages: [
-            userTextMessage('source-1', '[Image: source: /tmp/a.png]'),
-            userTextMessage('source-2', '[Image: source: /tmp/b.png]'),
-            userTextMessage('source-3', '[Image: source: /tmp/c.png]'),
-            userTextMessage('prompt', '[Image #1] [Image #2] [Image #3] look')
-          ]
-        })
-      )
-    )
-    expect(state?.pending).toEqual([])
-    expect(state?.imagePreviewsByMessageId).toEqual({ prompt: images })
   })
 })

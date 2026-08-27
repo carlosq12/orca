@@ -252,7 +252,15 @@ export const FILE_METHODS: RpcAnyMethod[] = [
   defineMethod({
     name: 'files.unwatch',
     params: FileUnwatch,
-    handler: async (params, { runtime }) => {
+    handler: async (params, { runtime, connectionId }) => {
+      if (connectionId) {
+        return {
+          unsubscribed: runtime.cleanupSubscriptionIfOwnedByConnection(
+            params.subscriptionId,
+            connectionId
+          )
+        }
+      }
       await runtime.cleanupSubscriptionAndWait(params.subscriptionId)
       return { unsubscribed: true }
     }

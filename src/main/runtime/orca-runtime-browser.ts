@@ -687,7 +687,11 @@ export class RuntimeBrowserCommands {
         },
         onEvent: (event) => {
           for (const subscriber of record.subscribers.values()) {
-            subscriber.emit?.(event)
+            // Navigation events are a browser-stream implementation detail; the
+            // RPC contract forwards dialog lifecycle events only.
+            if (event.type === 'dialog' || event.type === 'dialogClosed') {
+              subscriber.emit?.(event)
+            }
           }
         },
         onError: (message) => {

@@ -108,6 +108,8 @@ type Props = {
   onRespondPermission?: (send: string) => Promise<boolean>
   /** Open a worktree file tapped in agent markdown. */
   onOpenFile?: (relativePath: string) => void
+  onOpenLink?: (url: string) => void
+  onCopyText?: (text: string) => Promise<unknown>
   /** Pixels to lift the composer by when the soft keyboard is open. The route
    *  owns keyboard tracking (the app uses manual lift, not KeyboardAvoidingView). */
   keyboardInset?: number
@@ -155,6 +157,8 @@ export function MobileNativeChatView({
   permission,
   onRespondPermission,
   onOpenFile,
+  onOpenLink,
+  onCopyText,
   keyboardInset = 0
 }: Props): React.JSX.Element {
   const insets = useSafeAreaInsets()
@@ -252,9 +256,11 @@ export function MobileNativeChatView({
         messageIndex={index}
         onScrollToMessage={onScrollToMessage}
         onOpenFile={onOpenFile}
+        onOpenLink={onOpenLink}
+        onCopyText={onCopyText}
       />
     ),
-    [toolsExpanded, fontScale, onScrollToMessage, onOpenFile]
+    [toolsExpanded, fontScale, onScrollToMessage, onOpenFile, onOpenLink, onCopyText]
   )
 
   const emptyState = mobileNativeChatEmptyState(status, agent ?? null, error)

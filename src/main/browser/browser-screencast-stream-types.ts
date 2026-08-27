@@ -39,6 +39,10 @@ export type BrowserScreencastSession = {
 export type BrowserScreencastEvent =
   | { type: 'dialog'; dialogType: string; message: string }
   | { type: 'dialogClosed' }
+  | {
+      type: 'navigation'
+      tab: { url: string; title: string; canGoBack: boolean; canGoForward: boolean }
+    }
 
 export type PendingScreencastFrame = {
   metadata: BrowserScreencastFrameMetadata

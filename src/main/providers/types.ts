@@ -18,6 +18,8 @@ export type {
 // ─── Filesystem Provider ────────────────────────────────────────────
 
 export type {
+  FileChunkReadResult,
+  FilesystemDirectoryReadOptions,
   FileRangeReadResult,
   FileReadLimits,
   FileReadResult,

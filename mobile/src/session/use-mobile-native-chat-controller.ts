@@ -1,13 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, type MutableRefObject } from 'react'
-import { encodeNativeChatTranscriptIdentity } from '../../../src/shared/native-chat-transcript-retention'
+import { useCallback, useEffect, useLayoutEffect, useRef, type MutableRefObject } from 'react'
 import { useMobileSessionViewMode } from './use-mobile-session-view-mode'
-import type { RpcClient } from '../transport/rpc-client'
-import type { ConnectionState } from '../transport/types'
 import { type MobileNativeChatTab, resolveMobileNativeChat } from './mobile-native-chat-eligibility'
+import type { HostSessionNativeChatOperations } from './host-session-native-chat-operations'
 import { useMobileNativeChatPermissionSend } from './mobile-native-chat-permission-send'
 import { useMobileNativeChatAnswerSend } from './use-mobile-native-chat-answer-send'
 import { useMobileNativeChatAskDismiss } from './use-mobile-native-chat-ask-dismiss'
-import { useMobileNativeChatCancelAsk } from './use-mobile-native-chat-cancel-ask'
 import { useMobileNativeChatDrafts } from './use-mobile-native-chat-drafts'
 import { useMobileNativeChatFileSearch } from './use-mobile-native-chat-file-search'
 import { useMobileNativeChatMessageSend } from './use-mobile-native-chat-message-send'
@@ -16,10 +13,17 @@ import { useMobileNativeChatSession } from './use-mobile-native-chat-session'
 import { useMobileNativeChatSessionOptions } from './use-mobile-native-chat-session-options'
 import { useMobileNativeChatPrompts } from './use-mobile-native-chat-prompts'
 import { useMobileNativeChatStop } from './use-mobile-native-chat-stop'
+import { useMobileNativeChatTarget } from './use-mobile-native-chat-target'
 import { useNativeChatAcceptedAction } from './use-native-chat-action-outcomes'
 import { useThrottledLatestValue } from './use-throttled-latest-value'
+import { isMobileNativeChatAgentWorking } from './mobile-native-chat-working-state'
+import type { HostSessionChatDraftOperations } from './host-session-chat-draft-operations'
+import type { HostSessionChatPendingDeliveryOperations } from './host-session-chat-pending-delivery-operations'
+import {
+  resolveMobileNativeChatDuringDisconnect,
+  type MobileNativeChatDisconnectRetention
+} from './mobile-native-chat-disconnect-retention'
 import type { MobileNativeChatController } from './mobile-native-chat-controller-contract'
-
 export type { MobileNativeChatController } from './mobile-native-chat-controller-contract'
 
 const NATIVE_CHAT_STREAM_THROTTLE_MS = 50
@@ -27,7 +31,10 @@ const NATIVE_CHAT_STREAM_THROTTLE_MS = 50
 /** Owns mobile native-chat state and teardown outside the already dense session
  *  route. The route remains responsible only for choosing and rendering the view. */
 export function useMobileNativeChatController(args: {
-  client: RpcClient | null
+  operations: HostSessionNativeChatOperations | null
+  draftOperations?: HostSessionChatDraftOperations | null
+  pendingDeliveryOperations?: HostSessionChatPendingDeliveryOperations | null
+  connected: boolean
   hostId: string
   worktreeId: string
   activeSessionTab: MobileNativeChatTab | null
@@ -36,15 +43,16 @@ export function useMobileNativeChatController(args: {
   deviceTokenRef: MutableRefObject<string | null>
   nativeChatTranscriptIsLocalReadable: boolean
   nativeChatInputLeaseReady: boolean
-  /** Live socket state; the lease collapses on disconnect but one render later. */
-  connState: ConnectionState
   onSendError: (message: string) => void
   /** Retires a held failure banner. Any accepted chat write clears it — a delivered
    *  answer or permission reply must not sit under a stale "not sent". */
   onSendResolved: () => void
 }): MobileNativeChatController {
   const {
-    client,
+    operations,
+    draftOperations = null,
+    pendingDeliveryOperations = null,
+    connected,
     hostId,
     worktreeId,
     activeSessionTab,
@@ -53,39 +61,62 @@ export function useMobileNativeChatController(args: {
     deviceTokenRef,
     nativeChatTranscriptIsLocalReadable,
     nativeChatInputLeaseReady,
-    connState,
     onSendError,
     onSendResolved
   } = args
   const { isTabChatView, toggleTabChatView } = useMobileSessionViewMode({ hostId, worktreeId })
 
-  const activeChatResolution =
-    activeSessionTab && activeSessionTabId && isTabChatView(activeSessionTabId)
+  const chatViewSelected = activeSessionTabId ? isTabChatView(activeSessionTabId) : false
+  const currentChatResolution =
+    activeSessionTab && activeSessionTabId && chatViewSelected
       ? resolveMobileNativeChat(activeSessionTab, nativeChatTranscriptIsLocalReadable)
       : null
+  const disconnectRetentionRef = useRef<MobileNativeChatDisconnectRetention | null>(null)
+  const retainedChat = resolveMobileNativeChatDuringDisconnect({
+    connected,
+    hostId,
+    worktreeId,
+    tabId: activeSessionTabId,
+    terminalTabPresent: activeSessionTab?.type === 'terminal',
+    chatViewSelected,
+    currentResolution: currentChatResolution,
+    retained: disconnectRetentionRef.current
+  })
+  useEffect(() => {
+    disconnectRetentionRef.current = retainedChat.retained
+  }, [retainedChat.retained])
+  const activeChatResolution = retainedChat.resolution
   const showNativeChat = activeChatResolution != null
   const showNativeChatRef = useRef(showNativeChat)
-  const activeChatAgent = activeChatResolution?.agent ?? null
-  const activeChatAgentRef = useRef<string | null>(activeChatAgent)
-  useLayoutEffect(() => {
+  const activeChatAgentRef = useRef<string | null>(activeChatResolution?.agent ?? null)
+  useEffect(() => {
     showNativeChatRef.current = showNativeChat
-    activeChatAgentRef.current = activeChatAgent
-  }, [activeChatAgent, showNativeChat])
+    activeChatAgentRef.current = activeChatResolution?.agent ?? null
+  }, [activeChatResolution?.agent, showNativeChat])
 
   const activeChatSessionId = activeChatResolution?.sessionId ?? null
+  const activeTerminalId = activeHandleRef.current
+  const nativeClientId = deviceTokenRef.current
   const routeKey = `${hostId}\0${worktreeId}\0${activeSessionTabId ?? ''}`
-  const streamIdentity = `${routeKey}\0${activeChatSessionId ?? ''}\0${activeHandleRef.current ?? ''}`
-  // Same chat, but keyed off the tab rather than the view-gated resolution:
-  // `streamIdentity` goes session-less the moment the user peeks at the terminal,
-  // and a scope that flips on a view toggle throws the gate's baseline away.
-  const streamScopeKey = `${routeKey}\0${activeSessionTab?.agentStatus?.providerSession?.id ?? ''}\0${activeHandleRef.current ?? ''}`
+  const streamIdentity = `${routeKey}\0${activeChatSessionId ?? ''}\0${activeTerminalId ?? ''}`
+  const streamScopeKey = `${routeKey}\0${activeSessionTab?.agentStatus?.providerSession?.id ?? ''}\0${activeTerminalId ?? ''}`
 
+  const { target: nativeChatTarget, targetRef: nativeChatTargetRef } = useMobileNativeChatTarget({
+    workspaceId: worktreeId,
+    agent: activeChatResolution?.agent ?? null,
+    sessionId: activeChatResolution?.sessionId ?? null,
+    transcriptPath: activeChatResolution?.transcriptPath ?? null,
+    terminalId: activeTerminalId,
+    clientId: nativeClientId
+  })
   const nativeChatSession = useMobileNativeChatSession({
-    client,
-    sourceIdentity: encodeNativeChatTranscriptIdentity([hostId, worktreeId]),
+    operations,
+    workspaceId: worktreeId,
     agent: activeChatResolution?.agent ?? null,
     sessionId: activeChatSessionId,
-    transcriptPath: activeChatResolution?.transcriptPath ?? null
+    transcriptPath: activeChatResolution?.transcriptPath ?? null,
+    terminalId: nativeChatTarget?.terminalId ?? null,
+    clientId: nativeChatTarget?.clientId ?? null
   })
   const {
     composerText: chatComposerText,
@@ -112,17 +143,17 @@ export function useMobileNativeChatController(args: {
     // terminal view would permanently decline the prefill.
     chatActive: showNativeChat,
     transcriptLoading: nativeChatSession.transcriptLoading,
+    persistence: draftOperations,
+    pendingPersistence: pendingDeliveryOperations,
     transcriptSettled: nativeChatSession.status === 'ready'
   })
 
-  const activeTabStatus = activeSessionTab?.agentStatus
-  const activeTabAgentWorking =
-    activeTabStatus?.state === 'working' && activeTabStatus.workingMode !== 'monitoring'
-  const nativeChatStatus = activeChatResolution ? activeTabStatus : null
-  const nativeChatAgentWorking = activeChatResolution != null && activeTabAgentWorking
-  // Deliberately not gated on the chat view being visible: the streaming gate
-  // has to tell "hidden mid-turn" from "the turn ended".
-  const nativeChatStreamLive = activeTabAgentWorking
+  const nativeChatStatus = activeChatResolution ? activeSessionTab?.agentStatus : null
+  const nativeChatAgentWorking = isMobileNativeChatAgentWorking(
+    nativeChatStatus,
+    nativeChatSession.lifecycle
+  )
+  const nativeChatStreamLive = activeSessionTab?.agentStatus?.state === 'working'
   // Throttle the streaming bubble: OpenCode emits a status frame per streamed
   // part, and each one re-renders and re-parses the whole accumulated markdown.
   const nativeChatStreamingText = useThrottledLatestValue(
@@ -158,52 +189,57 @@ export function useMobileNativeChatController(args: {
     observing: nativeChatAskObservable
   })
 
-  // Every chat write gates on both: the lease proves the input floor is ours, and
-  // `connState` collapses a render before the lease does on disconnect.
-  const inputSendable = nativeChatInputLeaseReady && connState === 'connected'
+  // The explicit transport state collapses before the input lease on disconnect.
+  const inputSendable = nativeChatInputLeaseReady && connected
 
   const { answerAsk: handleNativeChatAnswerAsk, cancelPending: cancelNativeChatAnswer } =
     useMobileNativeChatAnswerSend({
-      client,
+      operations,
       enabled: inputSendable,
-      handleRef: activeHandleRef,
-      deviceTokenRef,
+      targetRef: nativeChatTargetRef,
       agentRef: activeChatAgentRef,
       sessionId: activeChatSessionId,
       streamIdentity,
       onSendError
     })
 
-  const handleNativeChatCancelAsk = useMobileNativeChatCancelAsk({
-    client,
-    enabled: inputSendable,
-    handleRef: activeHandleRef,
-    deviceTokenRef,
-    cancelPending: cancelNativeChatAnswer,
-    onSendError
-  })
+  const handleNativeChatCancelAsk = useCallback(async (): Promise<boolean> => {
+    const target = nativeChatTargetRef.current
+    if (!operations || !target || !inputSendable) {
+      onSendError('Cancel not sent (disconnected)')
+      return false
+    }
+    cancelNativeChatAnswer()
+    const outcome = await operations.respond(target, String.fromCharCode(27), false)
+    if (outcome === 'unknown') {
+      // Why: the Escape may have landed (ack lost / path cutover) — a definite
+      // "not sent" would invite a second Escape into a changed prompt state.
+      onSendError('Cancel unconfirmed — check chat before retrying')
+    } else if (outcome === 'rejected') {
+      onSendError('Cancel not sent')
+    }
+    return outcome === 'accepted'
+  }, [cancelNativeChatAnswer, inputSendable, onSendError, operations])
 
   const handleNativeChatRespondPermission = useMobileNativeChatPermissionSend({
-    client,
+    operations,
+    targetRef: nativeChatTargetRef,
     enabled: inputSendable,
-    handleRef: activeHandleRef,
-    deviceTokenRef,
     onSendError
   })
 
   const handleNativeChatStop = useMobileNativeChatStop({
-    client,
+    operations,
+    targetRef: nativeChatTargetRef,
     enabled: inputSendable,
-    handleRef: activeHandleRef,
-    deviceTokenRef,
     streamIdentity,
     cancelPending: cancelNativeChatAnswer,
     onSendError
   })
 
   const { nativeChatFilePaths, loadNativeChatFiles } = useMobileNativeChatFileSearch({
-    client,
-    worktreeId
+    operations,
+    target: nativeChatTarget
   })
 
   // Why: the send seam reports outgoing catalog commands to session-option
@@ -217,10 +253,9 @@ export function useMobileNativeChatController(args: {
     answerQuestion: handleNativeChatQuestionAnswer,
     dispatchCommand: handleNativeChatDispatchCommand
   } = useMobileNativeChatMessageSend({
-    client,
+    operations,
     enabled: inputSendable,
-    handleRef: activeHandleRef,
-    deviceTokenRef,
+    targetRef: nativeChatTargetRef,
     agentRef: activeChatAgentRef,
     commandSendRef: recordSessionOptionCommandRef,
     captureSendOrigin,
@@ -266,6 +301,7 @@ export function useMobileNativeChatController(args: {
     chatImagePreviewsByMessageId,
     nativeChatSession,
     nativeChatAgentWorking,
+    nativeChatTargetRef,
     nativeChatStreamingText,
     nativeChatStreamLive,
     nativeChatStreamScopeKey: streamScopeKey,

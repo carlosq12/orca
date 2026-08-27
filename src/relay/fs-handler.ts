@@ -26,10 +26,12 @@ import {
 } from './fs-path-mutation-requests'
 import { buildExcludePathPrefixes } from '../shared/quick-open-filter'
 import { readRelayFileContent, readRelayFileStreamMetadata } from './fs-handler-file-read'
+import { readRelayFileChunk } from './fs-handler-file-chunk'
 import { readRelayFileRange } from './fs-handler-file-range'
 import { FileRangeReadRequestError } from '../shared/file-range-read'
 import {
   readVerifiedTerminalArtifact,
+  readVerifiedTerminalArtifactChunk,
   writeVerifiedTerminalArtifact
 } from './fs-handler-terminal-artifact'
 import { RelayStreamRegistry } from './fs-stream-registry'
@@ -37,6 +39,26 @@ import { scanWorkspaceSpaceDirectory } from './workspace-space-scan'
 import { RipgrepUnavailableError } from '../shared/ripgrep-process-availability'
 import { RelayFilesystemWatchRegistry } from './relay-filesystem-watch-registry'
 import type { RelayWatcherProcessPool } from './relay-watcher-process-pool'
+import {
+  MOBILE_FILE_DIRECTORY_MAX_ENTRIES,
+  MOBILE_FILE_DIRECTORY_MAX_RETAINED_BYTES
+} from '../shared/mobile-file-directory-limit'
+import { readMobileRelayDirectory } from './mobile-file-directory-reader'
+import { readRelayFilesystemDirectory } from './filesystem-directory-reader'
+import type { FilesystemDirectoryListingLimits } from '../shared/filesystem-directory-listing-limit'
+import { listRelayMarkdownDocumentPaths } from './markdown-document-listing'
+import { sortDirEntries } from '../shared/file-name-sort'
+
+function readDirectoryLimitsFromParams(
+  params: Record<string, unknown>
+): Partial<FilesystemDirectoryListingLimits> {
+  return {
+    ...(typeof params.maxEntries === 'number' ? { maxEntries: params.maxEntries } : {}),
+    ...(typeof params.maxRetainedBytes === 'number'
+      ? { maxRetainedBytes: params.maxRetainedBytes }
+      : {})
+  }
+}
 
 export class FsHandler {
   private dispatcher: RelayDispatcher
@@ -66,10 +88,15 @@ export class FsHandler {
 
   private registerHandlers(): void {
     this.dispatcher.onRequest('fs.readDir', (p) => readRelayDir(p))
+    this.dispatcher.onRequest('fs.readDirBounded', (p) => this.readDirBounded(p))
     this.dispatcher.onRequest('fs.readFile', (p) => this.readFile(p))
+    this.dispatcher.onRequest('fs.readFileChunk', (p) => this.readFileChunk(p))
     this.dispatcher.onRequest('fs.readFileStream', (p, c) => this.readFileStream(p, c))
     this.dispatcher.onRequest('fs.readFileRange', (p) => this.readFileRange(p))
     this.dispatcher.onRequest('fs.readTerminalArtifact', (p) => this.readTerminalArtifact(p))
+    this.dispatcher.onRequest('fs.readTerminalArtifactChunk', (p) =>
+      this.readTerminalArtifactChunk(p)
+    )
     this.dispatcher.onRequest('fs.tempDir', () => this.tempDir())
     this.dispatcher.onRequest('fs.writeFile', (p) => writeRelayFile(p))
     this.dispatcher.onRequest('fs.writeTerminalArtifact', (p) => this.writeTerminalArtifact(p))
@@ -89,6 +116,9 @@ export class FsHandler {
       rangedReadVersion: 1
     }))
     this.dispatcher.onRequest('fs.listFiles', (p, c) => this.listFiles(p, c))
+    this.dispatcher.onRequest('fs.listMarkdownDocuments', (p, c) =>
+      listRelayMarkdownDocumentPaths(expandTilde(p.rootPath as string), c.signal)
+    )
     this.dispatcher.onRequest('fs.workspaceSpaceScan', (p, c) => this.workspaceSpaceScan(p, c))
     this.dispatcher.onRequest('fs.watch', (p, context) =>
       this.watchRegistry.watch(
@@ -107,9 +137,28 @@ export class FsHandler {
     this.dispatcher.onNotification('fs.streamAck', (p) => this.streamAck(p))
   }
 
+  private async readDirBounded(params: Record<string, unknown>) {
+    const dirPath = expandTilde(params.dirPath as string)
+    if (
+      params.maxEntries === MOBILE_FILE_DIRECTORY_MAX_ENTRIES &&
+      params.maxRetainedBytes === MOBILE_FILE_DIRECTORY_MAX_RETAINED_BYTES
+    ) {
+      return sortDirEntries(await readMobileRelayDirectory(dirPath))
+    }
+    return readRelayFilesystemDirectory(dirPath, readDirectoryLimitsFromParams(params))
+  }
+
   private async readFile(params: Record<string, unknown>) {
     const filePath = expandTilde(params.filePath as string)
     return readRelayFileContent(filePath)
+  }
+
+  private async readFileChunk(params: Record<string, unknown>) {
+    return readRelayFileChunk({
+      filePath: expandTilde(params.filePath as string),
+      offset: params.offset as number,
+      length: params.length as number
+    })
   }
 
   // Why hand-checked: relay params arrive as raw casts with no schema. The
@@ -123,6 +172,13 @@ export class FsHandler {
 
   private async readTerminalArtifact(params: Record<string, unknown>) {
     return readVerifiedTerminalArtifact({
+      ...params,
+      filePath: expandTilde(params.filePath as string)
+    })
+  }
+
+  private async readTerminalArtifactChunk(params: Record<string, unknown>) {
+    return readVerifiedTerminalArtifactChunk({
       ...params,
       filePath: expandTilde(params.filePath as string)
     })
