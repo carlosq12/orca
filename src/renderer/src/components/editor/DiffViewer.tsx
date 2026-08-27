@@ -298,6 +298,10 @@ export default function DiffViewer({
 
       const originalEditor = diffEditor.getOriginalEditor()
       const modifiedEditor = diffEditor.getModifiedEditor()
+      const cleanupOriginalCommandPaletteShortcut =
+        installMonacoEditorCommandPaletteShortcut(originalEditor)
+      const cleanupModifiedCommandPaletteShortcut =
+        installMonacoEditorCommandPaletteShortcut(modifiedEditor)
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
 
       setupCopy(originalEditor, monaco, filePath, propsRef)
@@ -320,10 +324,6 @@ export default function DiffViewer({
         )
         const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(originalEditor)
         const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modifiedEditor)
-        const cleanupOriginalCommandPaletteShortcut =
-          installMonacoEditorCommandPaletteShortcut(originalEditor)
-        const cleanupModifiedCommandPaletteShortcut =
-          installMonacoEditorCommandPaletteShortcut(modifiedEditor)
 
         // Track changes
         const modelContentSub = modifiedEditor.onDidChangeModelContent(() => {
@@ -334,8 +334,6 @@ export default function DiffViewer({
           cleanupSaveShortcut()
           cleanupOriginalFindShortcut()
           cleanupModifiedFindShortcut()
-          cleanupOriginalCommandPaletteShortcut()
-          cleanupModifiedCommandPaletteShortcut()
           modelContentSub.dispose()
         })
 
@@ -346,6 +344,8 @@ export default function DiffViewer({
 
       // Why: clear modifiedEditor on dispose so decorator effects don't call into a disposed Monaco editor.
       diffEditor.onDidDispose(() => {
+        cleanupOriginalCommandPaletteShortcut()
+        cleanupModifiedCommandPaletteShortcut()
         lineNumberOptionsSubRef.current?.dispose()
         lineNumberOptionsSubRef.current = null
         diffEditorRef.current = null
