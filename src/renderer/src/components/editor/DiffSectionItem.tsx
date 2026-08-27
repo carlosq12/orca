@@ -15,7 +15,11 @@ import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-opti
 import { DiffSectionHeader } from './DiffSectionHeader'
 import type { DiffComment } from '../../../../shared/diff-comment-types'
 import { isDiffComment } from '@/lib/diff-comment-compat'
-import { installEditorSaveShortcut, installMonacoEditorFindShortcut } from './editor-shortcuts'
+import {
+  installEditorSaveShortcut,
+  installMonacoEditorCommandPaletteShortcut,
+  installMonacoEditorFindShortcut
+} from './editor-shortcuts'
 import { DiffSectionBody } from './DiffSectionBody'
 import { useDiffSectionLayoutMetrics } from './useDiffSectionLayoutMetrics'
 import { getLiveDiffSectionRenderLimit } from './diff-section-live-render-limit'
@@ -283,6 +287,10 @@ export function DiffSectionItem({
     )
     const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(original)
     const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modified)
+    const cleanupOriginalCommandPaletteShortcut =
+      installMonacoEditorCommandPaletteShortcut(original)
+    const cleanupModifiedCommandPaletteShortcut =
+      installMonacoEditorCommandPaletteShortcut(modified)
     const modelContentSub = modified.onDidChangeModelContent(() => {
       const current = modified.getValue()
       setSections((prev) => {
@@ -322,6 +330,8 @@ export function DiffSectionItem({
       cleanupSaveShortcut()
       cleanupOriginalFindShortcut()
       cleanupModifiedFindShortcut()
+      cleanupOriginalCommandPaletteShortcut()
+      cleanupModifiedCommandPaletteShortcut()
       modelContentSub.dispose()
     })
   }

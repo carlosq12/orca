@@ -16,7 +16,11 @@ import {
 import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-options'
 import type { DiffComment } from '../../../../shared/diff-comment-types'
 import { isDiffComment } from '@/lib/diff-comment-compat'
-import { installEditorSaveShortcut, installMonacoEditorFindShortcut } from './editor-shortcuts'
+import {
+  installEditorSaveShortcut,
+  installMonacoEditorCommandPaletteShortcut,
+  installMonacoEditorFindShortcut
+} from './editor-shortcuts'
 import { diffEditorScrollbarOptions } from './diff-editor-scrollbar-options'
 import { LargeDiffFallback } from './LargeDiffFallback'
 import { getLargeDiffRenderLimit } from './large-diff-render-limit'
@@ -316,6 +320,10 @@ export default function DiffViewer({
         )
         const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(originalEditor)
         const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modifiedEditor)
+        const cleanupOriginalCommandPaletteShortcut =
+          installMonacoEditorCommandPaletteShortcut(originalEditor)
+        const cleanupModifiedCommandPaletteShortcut =
+          installMonacoEditorCommandPaletteShortcut(modifiedEditor)
 
         // Track changes
         const modelContentSub = modifiedEditor.onDidChangeModelContent(() => {
@@ -326,6 +334,8 @@ export default function DiffViewer({
           cleanupSaveShortcut()
           cleanupOriginalFindShortcut()
           cleanupModifiedFindShortcut()
+          cleanupOriginalCommandPaletteShortcut()
+          cleanupModifiedCommandPaletteShortcut()
           modelContentSub.dispose()
         })
 

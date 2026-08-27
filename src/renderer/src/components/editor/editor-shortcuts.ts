@@ -137,3 +137,31 @@ export function installMonacoEditorFindShortcut(editor: MonacoFindShortcutEditor
     void editor.getAction('actions.find')?.run()
   })
 }
+
+export function installEditorCommandPaletteShortcut(
+  target: HTMLElement,
+  onCommandPalette: () => void
+): () => void {
+  const handleKeyDown = (event: KeyboardEvent): void => {
+    if (!editorShortcutMatches('editor.commandPalette', event)) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    // Why: matched repeats must stay consumed so Monaco cannot reopen or toggle the palette on hold.
+    if (!event.repeat) {
+      onCommandPalette()
+    }
+  }
+
+  target.addEventListener('keydown', handleKeyDown, true)
+  return () => target.removeEventListener('keydown', handleKeyDown, true)
+}
+
+export function installMonacoEditorCommandPaletteShortcut(
+  editor: MonacoFindShortcutEditor
+): () => void {
+  return installEditorCommandPaletteShortcut(editor.getContainerDomNode(), () => {
+    void editor.getAction('editor.action.quickCommand')?.run()
+  })
+}
