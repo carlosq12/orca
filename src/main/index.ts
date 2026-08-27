@@ -168,10 +168,11 @@ import { enableRendererHeapHeadroom } from './startup/renderer-heap-headroom'
 import { argvRequestsServeMode, normalizeServeModeArgv } from './startup/serve-mode-argv'
 import { ensureVirtualDisplayForHeadlessServe } from './startup/ensure-virtual-display'
 import {
+  isGpuFallbackPlatform,
   readActiveGpuFallbackMarker,
   writeGpuFallbackMarker,
   type GpuFallbackEnvironment,
-  type WindowsGpuFallbackEnvironment
+  type SupportedGpuFallbackEnvironment
 } from './startup/gpu-fallback-marker'
 import { applyGpuFallbackCommandLineSwitches } from './startup/gpu-fallback-switches'
 import {
@@ -1832,17 +1833,17 @@ function getGpuFallbackEnvironment(): GpuFallbackEnvironment {
   }
 }
 
-function getWindowsGpuFallbackEnvironment(): WindowsGpuFallbackEnvironment | null {
+function getSupportedGpuFallbackEnvironment(): SupportedGpuFallbackEnvironment | null {
   const environment = getGpuFallbackEnvironment()
-  if (environment.platform !== 'win32') {
+  if (!isGpuFallbackPlatform(environment.platform)) {
     return null
   }
-  return { ...environment, platform: 'win32' }
+  return { ...environment, platform: environment.platform }
 }
 
-// Why: read the GPU-fallback marker before app.whenReady() so app.disableHardwareAcceleration() takes effect. Windows desktop only.
+// Why: read the GPU-fallback marker before app.whenReady() so app.disableHardwareAcceleration() takes effect.
 function maybeApplyGpuFallbackForThisLaunch(): void {
-  if (isServeMode || process.platform !== 'win32') {
+  if (isServeMode || !isGpuFallbackPlatform(process.platform)) {
     return
   }
   const marker = readActiveGpuFallbackMarker(app.getPath('userData'), getGpuFallbackEnvironment())
@@ -1896,7 +1897,7 @@ async function handleGpuChildCrash(reason: string, exitCode: number | null): Pro
     recordDurableCrashBreadcrumb('gpu_fallback_restart_deferred', fallbackData)
     return
   }
-  const environment = getWindowsGpuFallbackEnvironment()
+  const environment = getSupportedGpuFallbackEnvironment()
   if (!environment) {
     return
   }

@@ -12,10 +12,15 @@ import {
 
 describe('gpu-fallback-marker', () => {
   let userDataPath: string
-  const environment = {
+  const win32Environment = {
     appVersion: '1.2.3',
     electronVersion: '42.3.3',
     platform: 'win32' as const
+  }
+  const linuxEnvironment = {
+    appVersion: '1.2.3',
+    electronVersion: '42.3.3',
+    platform: 'linux' as const
   }
 
   beforeEach(() => {
@@ -26,8 +31,8 @@ describe('gpu-fallback-marker', () => {
     rmSync(userDataPath, { recursive: true, force: true })
   })
 
-  it('round-trips a written marker', () => {
-    writeGpuFallbackMarker(userDataPath, { engagedAt: 123, crashesInWindow: 3 }, environment)
+  it('round-trips a written Windows marker', () => {
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 123, crashesInWindow: 3 }, win32Environment)
     expect(readGpuFallbackMarker(userDataPath)).toEqual({
       schemeVersion: 2,
       engagedAt: 123,
@@ -38,44 +43,75 @@ describe('gpu-fallback-marker', () => {
     })
   })
 
-  it('returns null when no marker exists', () => {
-    expect(readGpuFallbackMarker(userDataPath)).toBeNull()
-    expect(readActiveGpuFallbackMarker(userDataPath, environment)).toBeNull()
+  it('round-trips a written Linux marker', () => {
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 456, crashesInWindow: 5 }, linuxEnvironment)
+    expect(readGpuFallbackMarker(userDataPath)).toEqual({
+      schemeVersion: 2,
+      engagedAt: 456,
+      crashesInWindow: 5,
+      appVersion: '1.2.3',
+      electronVersion: '42.3.3',
+      platform: 'linux'
+    })
   })
 
-  it('keeps an active marker for repeated launches on the same build', () => {
-    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, environment)
+  it('returns null when no marker exists', () => {
+    expect(readGpuFallbackMarker(userDataPath)).toBeNull()
+    expect(readActiveGpuFallbackMarker(userDataPath, win32Environment)).toBeNull()
+    expect(readActiveGpuFallbackMarker(userDataPath, linuxEnvironment)).toBeNull()
+  })
+
+  it('keeps an active marker for repeated launches on the same build (Windows)', () => {
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, win32Environment)
     expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(true)
 
-    const firstRead = readActiveGpuFallbackMarker(userDataPath, environment)
+    const firstRead = readActiveGpuFallbackMarker(userDataPath, win32Environment)
     expect(firstRead?.crashesInWindow).toBe(4)
     expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(true)
 
-    const secondRead = readActiveGpuFallbackMarker(userDataPath, environment)
+    const secondRead = readActiveGpuFallbackMarker(userDataPath, win32Environment)
+    expect(secondRead?.crashesInWindow).toBe(4)
+  })
+
+  it('keeps an active marker for repeated launches on the same build (Linux)', () => {
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, linuxEnvironment)
+    expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(true)
+
+    const firstRead = readActiveGpuFallbackMarker(userDataPath, linuxEnvironment)
+    expect(firstRead?.crashesInWindow).toBe(4)
+
+    const secondRead = readActiveGpuFallbackMarker(userDataPath, linuxEnvironment)
     expect(secondRead?.crashesInWindow).toBe(4)
   })
 
   it('clears an active marker when the app build changes', () => {
-    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, environment)
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, win32Environment)
 
     expect(
       readActiveGpuFallbackMarker(userDataPath, {
-        ...environment,
+        ...win32Environment,
         appVersion: '1.2.4'
       })
     ).toBeNull()
     expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(false)
   })
 
-  it('clears an active marker outside Windows', () => {
-    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, environment)
+  it('clears a Linux marker when the app build changes', () => {
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, linuxEnvironment)
 
     expect(
       readActiveGpuFallbackMarker(userDataPath, {
-        ...environment,
-        platform: 'linux'
+        ...linuxEnvironment,
+        appVersion: '1.2.4'
       })
     ).toBeNull()
+    expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(false)
+  })
+
+  it('clears a marker when the platform changes between supported platforms', () => {
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, win32Environment)
+
+    expect(readActiveGpuFallbackMarker(userDataPath, linuxEnvironment)).toBeNull()
     expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(false)
   })
 
@@ -83,11 +119,11 @@ describe('gpu-fallback-marker', () => {
   // carries the macOS disable-skia-graphite fix. A marker that survived on darwin would silently
   // strip the fix from the Macs it targets, so pin the platform gate for darwin specifically.
   it('clears an active marker on macOS so the Graphite fix is never skipped', () => {
-    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, environment)
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, win32Environment)
 
     expect(
       readActiveGpuFallbackMarker(userDataPath, {
-        ...environment,
+        ...win32Environment,
         platform: 'darwin'
       })
     ).toBeNull()
@@ -97,7 +133,7 @@ describe('gpu-fallback-marker', () => {
   it('clears a corrupt or wrong-version marker', () => {
     writeFileSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE), '{ not json')
     expect(readGpuFallbackMarker(userDataPath)).toBeNull()
-    expect(readActiveGpuFallbackMarker(userDataPath, environment)).toBeNull()
+    expect(readActiveGpuFallbackMarker(userDataPath, win32Environment)).toBeNull()
     expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(false)
 
     writeFileSync(
@@ -105,12 +141,27 @@ describe('gpu-fallback-marker', () => {
       JSON.stringify({ schemeVersion: 999, engagedAt: 1, crashesInWindow: 1 })
     )
     expect(readGpuFallbackMarker(userDataPath)).toBeNull()
-    expect(readActiveGpuFallbackMarker(userDataPath, environment)).toBeNull()
+    expect(readActiveGpuFallbackMarker(userDataPath, win32Environment)).toBeNull()
     expect(existsSync(join(userDataPath, GPU_FALLBACK_MARKER_FILE))).toBe(false)
   })
 
+  it('rejects a marker with an unsupported platform value', () => {
+    writeFileSync(
+      join(userDataPath, GPU_FALLBACK_MARKER_FILE),
+      JSON.stringify({
+        schemeVersion: 2,
+        engagedAt: 1,
+        crashesInWindow: 3,
+        appVersion: '1.2.3',
+        electronVersion: '42.3.3',
+        platform: 'darwin'
+      })
+    )
+    expect(readGpuFallbackMarker(userDataPath)).toBeNull()
+  })
+
   it('can explicitly clear the marker', () => {
-    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, environment)
+    writeGpuFallbackMarker(userDataPath, { engagedAt: 1, crashesInWindow: 4 }, win32Environment)
     clearGpuFallbackMarker(userDataPath)
     expect(readGpuFallbackMarker(userDataPath)).toBeNull()
   })
