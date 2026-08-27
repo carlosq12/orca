@@ -168,12 +168,21 @@ import { enableRendererHeapHeadroom } from './startup/renderer-heap-headroom'
 import { argvRequestsServeMode, normalizeServeModeArgv } from './startup/serve-mode-argv'
 import { ensureVirtualDisplayForHeadlessServe } from './startup/ensure-virtual-display'
 import {
+  markGpuFallbackUserNotified,
   readActiveGpuFallbackMarker,
   writeGpuFallbackMarker,
   type GpuFallbackEnvironment,
   type WindowsGpuFallbackEnvironment
 } from './startup/gpu-fallback-marker'
 import { applyGpuFallbackCommandLineSwitches } from './startup/gpu-fallback-switches'
+import {
+  applyWindowsSoftwareGpuFallback,
+  buildSoftwareGpuFallbackNotice,
+  isSoftwareGpuEnvRequested,
+  shouldPresentSoftwareGpuFallbackNotice,
+  WINDOWS_SOFTWARE_GPU_SWITCHES,
+  type SoftwareGpuFallbackSource
+} from './startup/windows-software-gpu'
 import {
   DEFAULT_GPU_CRASH_FALLBACK_THRESHOLD,
   DEFAULT_GPU_CRASH_FALLBACK_WINDOW_MS,
@@ -456,6 +465,9 @@ const gpuCrashFallbackTracker = new GpuCrashFallbackTracker({
 })
 let gpuFallbackActiveThisLaunch = false
 let gpuFeatureStatus: Electron.GPUFeatureStatus | null = null
+let gpuFallbackSourceThisLaunch: SoftwareGpuFallbackSource | null = null
+let gpuFallbackMarkerAlreadyNotified = false
+let gpuFallbackNoticePresentedThisSession = false
 let localPtyStartupReady: Promise<void> = Promise.resolve()
 let localPtyProviderStartupReady: Promise<void> = Promise.resolve()
 const AGENT_STATE_CRASH_BREADCRUMB_MIN_INTERVAL_MS = 30_000
@@ -1551,6 +1563,16 @@ function openMainWindow(options: { revealOnDidFinishLoad?: boolean } = {}): Brow
   window.once('ready-to-show', () => {
     logStartupMilestone('ready-to-show')
     setImmediate(createSystemTrayDeferred)
+    // Why: inform once after first paint so software-GPU recovery is not silent (#10097 review).
+    setImmediate(() => {
+      void maybePresentSoftwareGpuFallbackNotice(window)
+    })
+  })
+  // Why: ready-to-show can stall on broken GPUs; the reveal fallback still emits show.
+  window.once('show', () => {
+    setImmediate(() => {
+      void maybePresentSoftwareGpuFallbackNotice(window)
+    })
   })
   window.once('show', () => {
     logStartupMilestone('window-shown')
@@ -1840,24 +1862,100 @@ function getWindowsGpuFallbackEnvironment(): WindowsGpuFallbackEnvironment | nul
   return { ...environment, platform: 'win32' }
 }
 
-// Why: read the GPU-fallback marker before app.whenReady() so app.disableHardwareAcceleration() takes effect. Windows desktop only.
+// Why: software GPU flags must be set before app.whenReady(); marker is sticky for this build, ORCA_SOFTWARE_GPU opts in without a crash burst.
 function maybeApplyGpuFallbackForThisLaunch(): void {
   if (isServeMode || process.platform !== 'win32') {
     return
   }
-  const marker = readActiveGpuFallbackMarker(app.getPath('userData'), getGpuFallbackEnvironment())
-  if (!marker) {
+  const envRequested = isSoftwareGpuEnvRequested()
+  const marker = envRequested
+    ? null
+    : readActiveGpuFallbackMarker(app.getPath('userData'), getGpuFallbackEnvironment())
+  if (!envRequested && !marker) {
     return
   }
-  app.disableHardwareAcceleration()
-  const appliedSwitches = applyGpuFallbackCommandLineSwitches(app.commandLine, process.platform)
+  let appliedSwitches: readonly string[] = []
+  if (envRequested) {
+    // Why: #10093 — operator first-launch opt-in for virtual displays (ORCA_SOFTWARE_GPU).
+    // Post-crash marker path keeps main's non-SwiftShader switches (security: in-process + no untrusted WebGL parse).
+    applyWindowsSoftwareGpuFallback(app)
+    appliedSwitches = WINDOWS_SOFTWARE_GPU_SWITCHES.map((flag) =>
+      'value' in flag && flag.value !== undefined ? `${flag.name}=${flag.value}` : flag.name
+    )
+  } else {
+    app.disableHardwareAcceleration()
+    appliedSwitches = applyGpuFallbackCommandLineSwitches(app.commandLine, process.platform)
+  }
   gpuFallbackActiveThisLaunch = true
+  gpuFallbackSourceThisLaunch = envRequested ? 'env' : 'marker'
+  gpuFallbackMarkerAlreadyNotified =
+    typeof marker?.userNotifiedAt === 'number' && Number.isFinite(marker.userNotifiedAt)
   // Why: with no GPU child left, child-process-gone can't report a GPU fault, so
   // name the applied switches in the trail any later crash report carries.
   recordCrashBreadcrumb('gpu_fallback_applied', {
-    crashesInWindow: marker.crashesInWindow,
+    crashesInWindow: marker?.crashesInWindow ?? 0,
+    source: gpuFallbackSourceThisLaunch,
     switches: appliedSwitches.join(',')
   })
+}
+
+// Why: software GPU is a silent recovery path unless we tell the user once (marker sticky / env per session).
+async function maybePresentSoftwareGpuFallbackNotice(
+  targetWindow?: BrowserWindow | null
+): Promise<void> {
+  if (
+    !shouldPresentSoftwareGpuFallbackNotice({
+      active: gpuFallbackActiveThisLaunch,
+      source: gpuFallbackSourceThisLaunch,
+      alreadyPresentedThisSession: gpuFallbackNoticePresentedThisSession,
+      markerAlreadyNotified: gpuFallbackMarkerAlreadyNotified
+    }) ||
+    isQuitting
+  ) {
+    return
+  }
+  const source = gpuFallbackSourceThisLaunch
+  if (!source) {
+    return
+  }
+  gpuFallbackNoticePresentedThisSession = true
+  const notice = buildSoftwareGpuFallbackNotice(source)
+  const options = {
+    type: 'info' as const,
+    buttons: ['OK'],
+    defaultId: 0,
+    title: notice.title,
+    message: notice.message,
+    detail: notice.detail
+  }
+  try {
+    const window =
+      targetWindow && !targetWindow.isDestroyed()
+        ? targetWindow
+        : mainWindow && !mainWindow.isDestroyed()
+          ? mainWindow
+          : undefined
+    if (window) {
+      await dialog.showMessageBox(window, options)
+    } else {
+      await dialog.showMessageBox(options)
+    }
+  } catch (error) {
+    console.warn('[gpu-fallback] failed to present software GPU notice:', error)
+    // Why: allow a later show/ready-to-show retry if the first dialog attempt failed.
+    gpuFallbackNoticePresentedThisSession = false
+    return
+  }
+  if (source === 'marker') {
+    try {
+      if (markGpuFallbackUserNotified(app.getPath('userData'))) {
+        gpuFallbackMarkerAlreadyNotified = true
+      }
+    } catch (error) {
+      console.warn('[gpu-fallback] failed to persist notice acknowledgment:', error)
+    }
+  }
+  recordCrashBreadcrumb('gpu_fallback_notice_presented', { source })
 }
 
 // Why: a burst of GPU child crashes means HW acceleration is unusable — persist a build-scoped marker and offer software rendering.
