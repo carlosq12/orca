@@ -6,6 +6,7 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n/i18n'
 import { getDefaultSettings } from '../../../../shared/constants'
+import { resetSystemPrefersDarkSubscriptionForTests } from '../terminal-pane/use-system-prefers-dark'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import type { StatusBarItem } from '../../../../shared/ui-chrome-types'
 
@@ -133,6 +134,17 @@ function createWarpThemesStub() {
   }
 }
 
+/** The hook caches its MediaQueryList module-wide, so the reset must precede the stub. */
+function stubSystemPrefersDark(prefersDark: boolean): void {
+  resetSystemPrefersDarkSubscriptionForTests()
+  ;(window as unknown as { matchMedia: unknown }).matchMedia = (query: string) => ({
+    matches: query.includes('prefers-color-scheme: dark') ? prefersDark : false,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn()
+  })
+}
+
 async function renderAppearancePane(
   settings: GlobalSettings,
   updateSettings: (updates: Partial<GlobalSettings>) => void = vi.fn(),
@@ -237,7 +249,87 @@ describe('AppearancePane', () => {
   })
 
   afterEach(() => {
+    resetSystemPrefersDarkSubscriptionForTests()
     delete (window as unknown as { api?: unknown }).api
+  })
+
+  it('offers the Dark Appearance choice while the dark theme is active', async () => {
+    mocks.state.settingsSearchQuery = ''
+    stubSystemPrefersDark(false)
+    const container = await renderAppearancePane({
+      ...getDefaultSettings('/tmp'),
+      theme: 'dark'
+    })
+
+    expect(
+      container.querySelector('[role="radiogroup"][aria-label="Dark Appearance"]')
+    ).not.toBeNull()
+  })
+
+  it('hides the inert Dark Appearance choice in light mode', async () => {
+    mocks.state.settingsSearchQuery = ''
+    stubSystemPrefersDark(true)
+    const container = await renderAppearancePane({
+      ...getDefaultSettings('/tmp'),
+      theme: 'light'
+    })
+
+    expect(container.querySelector('[role="radiogroup"][aria-label="Dark Appearance"]')).toBeNull()
+  })
+
+  it('follows the OS color scheme while the theme is System', async () => {
+    mocks.state.settingsSearchQuery = ''
+    stubSystemPrefersDark(false)
+    const lightContainer = await renderAppearancePane({
+      ...getDefaultSettings('/tmp'),
+      theme: 'system'
+    })
+    expect(
+      lightContainer.querySelector('[role="radiogroup"][aria-label="Dark Appearance"]')
+    ).toBeNull()
+
+    stubSystemPrefersDark(true)
+    const darkContainer = await renderAppearancePane({
+      ...getDefaultSettings('/tmp'),
+      theme: 'system'
+    })
+    expect(
+      darkContainer.querySelector('[role="radiogroup"][aria-label="Dark Appearance"]')
+    ).not.toBeNull()
+  })
+
+  it('keeps Dark Appearance reachable from search while light mode hides it', async () => {
+    mocks.state.settingsSearchQuery = 'oled'
+    stubSystemPrefersDark(false)
+    const container = await renderAppearancePane({
+      ...getDefaultSettings('/tmp'),
+      theme: 'light'
+    })
+
+    expect(
+      container.querySelector('[role="radiogroup"][aria-label="Dark Appearance"]')
+    ).not.toBeNull()
+  })
+
+  it('writes the pure-black variant when the choice is picked', async () => {
+    mocks.state.settingsSearchQuery = ''
+    stubSystemPrefersDark(true)
+    const updateSettings = vi.fn()
+    const container = await renderAppearancePane(
+      { ...getDefaultSettings('/tmp'), theme: 'dark' },
+      updateSettings
+    )
+    const pureBlack = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[role="radiogroup"][aria-label="Dark Appearance"] button[role="radio"]'
+      )
+    ).find((button) => button.textContent === 'Pure Black')
+
+    await act(async () => {
+      pureBlack?.click()
+    })
+
+    expect(updateSettings).toHaveBeenCalledWith({ darkAppearanceVariant: 'pure-black' })
   })
 
   it('shows language as a primary interface control without opening Advanced', async () => {
