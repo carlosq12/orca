@@ -14,11 +14,17 @@ import type { OrchestrationDb } from '../../orchestration/db'
 import { OrchestrationError } from '../../orchestration/orchestration-error'
 import type { WorkerStartInput } from './orchestration-worker-start-schema'
 import {
+  federatedUnknownReceipt,
+  isKnownFederatedWorkerStartFailure,
+  type FederatedWorkerStartReceipt
+} from './orchestration-federated-worker-start-receipt'
+import {
   assertWorkerLaunchPreferencesRuntimeSupported,
   assertWorkerLaunchPreferencesCreateTerminal,
   createPendingWorkerLaunchReceipt,
+  resolveFederatedWorkerLaunchParams,
   resolveFederatedWorkerLaunchReceipt,
-  type OrchestrationWorkerLaunchReceipt
+  type OrchestrationWorkerLaunchDefaultsApplied
 } from './orchestration-worker-launch-preferences'
 import { validateFederatedWorkerStartPlacement } from './orchestration-worker-start-validation'
 import { resolveDispatchCreator } from './orchestration-dispatch-creator'
@@ -35,6 +41,7 @@ export async function startFederatedWorker(args: {
     method: string
     payloadHash: string
   }
+  defaultsApplied?: OrchestrationWorkerLaunchDefaultsApplied
 }): Promise<unknown> {
   const { params, runtime, db, task, runId, orchestrationMutation } = args
   if (!orchestrationMutation) {
@@ -53,12 +60,6 @@ export async function startFederatedWorker(args: {
   const createsWorktree = worktree === 'new-top-level'
   assertWorkerLaunchPreferencesCreateTerminal(params)
   validateFederatedWorkerStartPlacement(params, createsWorktree)
-  const requestedLaunch = createPendingWorkerLaunchReceipt({
-    agent: isTuiAgent(params.agent) ? params.agent : null,
-    model: params.model,
-    effort: params.effort
-  })
-
   const server = runtime.resolveOrchestrationWorkerServer(params.on as string)
   const status = (await runtime.callOrchestrationWorkerServer(
     server.environmentId,
@@ -79,11 +80,21 @@ export async function startFederatedWorker(args: {
       `Connected server ${server.name} does not support orchestration federation.`
     )
   }
+  const launchParams = resolveFederatedWorkerLaunchParams({
+    params,
+    capabilities: status.capabilities,
+    defaultsApplied: args.defaultsApplied
+  })
   assertWorkerLaunchPreferencesRuntimeSupported({
-    model: params.model,
-    effort: params.effort,
+    model: launchParams.model,
+    effort: launchParams.effort,
     capabilities: status.capabilities,
     serverName: server.name
+  })
+  const requestedLaunch = createPendingWorkerLaunchReceipt({
+    agent: isTuiAgent(launchParams.agent) ? launchParams.agent : null,
+    model: launchParams.model,
+    effort: launchParams.effort
   })
   const supportsControlMail = status.capabilities?.includes(
     ORCHESTRATION_FEDERATION_CONTROL_MAIL_RUNTIME_CAPABILITY
@@ -110,7 +121,7 @@ export async function startFederatedWorker(args: {
       repo: params.repo ?? null,
       baseBranch: params.baseBranch ?? null,
       terminal: params.terminal ?? null,
-      agent: params.agent ?? null,
+      agent: launchParams.agent ?? null,
       launch: requestedLaunch,
       timeoutMs: params.timeoutMs ?? 60_000,
       setup: setupDecision,
@@ -155,15 +166,15 @@ export async function startFederatedWorker(args: {
             : 'orchestration_default'
           : undefined,
         terminal: params.terminal,
-        agent: params.agent,
-        model: params.model,
-        effort: params.effort,
+        agent: launchParams.agent,
+        model: launchParams.model,
+        effort: launchParams.effort,
         timeoutMs: params.timeoutMs,
         devMode: params.devMode
       },
       (params.timeoutMs ?? 60_000) + 15_000,
       { orchestrationRequestId: orchestrationMutation.requestId }
-    )) as RemoteStartReceipt
+    )) as FederatedWorkerStartReceipt
     if (remote.dispatchId !== started.dispatch.id) {
       throw new OrchestrationError(
         'resource_server_mismatch',
@@ -236,7 +247,7 @@ export async function startFederatedWorker(args: {
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
-    if (error instanceof OrchestrationError && isKnownRemoteStartFailure(error.code)) {
+    if (error instanceof OrchestrationError && isKnownFederatedWorkerStartFailure(error.code)) {
       const worker = db.failWorkerStart(started.dispatch.id, 'remote_attach', reason)
       return {
         runId,
@@ -254,53 +265,5 @@ export async function startFederatedWorker(args: {
     }
     const worker = db.markWorkerStartUnknown(started.dispatch.id, 'remote_attach', reason)
     return federatedUnknownReceipt(worker, task.id, server.name, requestedLaunch)
-  }
-}
-
-type RemoteStartReceipt = {
-  dispatchId: string
-  state: string
-  runtimeEpoch: string
-  worktreeId?: string
-  terminalHandle?: string
-  setup?: { state: string }
-  launch?: OrchestrationWorkerLaunchReceipt
-  effects?: unknown[]
-  residualResources?: unknown[]
-  failedStage?: string
-  lastError?: string
-}
-
-function isKnownRemoteStartFailure(code: string): boolean {
-  return [
-    'invalid_argument',
-    'agent_unconfigured',
-    'worktree_not_found_on_server',
-    'terminal_worktree_mismatch',
-    'capability_unsupported'
-  ].includes(code)
-}
-
-function federatedUnknownReceipt(
-  worker: { dispatch_id: string; state: string; stage: string; last_error: string | null },
-  taskId: string,
-  serverName: string,
-  launch: OrchestrationWorkerLaunchReceipt
-): unknown {
-  return {
-    taskId,
-    dispatchId: worker.dispatch_id,
-    state: 'outcome_unknown',
-    stage: worker.stage,
-    server: { name: serverName },
-    launch,
-    failedStage: worker.stage,
-    lastError: worker.last_error,
-    effects: [],
-    residualResources: [],
-    nextCommands: [
-      `orca orchestration worker-show --dispatch ${worker.dispatch_id} --json`,
-      `orca orchestration worker-abandon --dispatch ${worker.dispatch_id} --json`
-    ]
   }
 }
