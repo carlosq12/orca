@@ -39656,6 +39656,12 @@ export class OrcaRuntimeService {
     this.emulatorCommands.emulatorLogcat.bind(this.emulatorCommands)
   emulatorUnregisterActive: RuntimeEmulatorCommands['emulatorUnregisterActive'] =
     this.emulatorCommands.emulatorUnregisterActive.bind(this.emulatorCommands)
+  emulatorAdbConnect: RuntimeEmulatorCommands['emulatorAdbConnect'] =
+    this.emulatorCommands.emulatorAdbConnect.bind(this.emulatorCommands)
+  emulatorAdbDisconnect: RuntimeEmulatorCommands['emulatorAdbDisconnect'] =
+    this.emulatorCommands.emulatorAdbDisconnect.bind(this.emulatorCommands)
+  emulatorAdbConnectionStatus: RuntimeEmulatorCommands['emulatorAdbConnectionStatus'] =
+    this.emulatorCommands.emulatorAdbConnectionStatus.bind(this.emulatorCommands)
 
   private getAuthoritativeWindow(): BrowserWindow {
     const win = this.getAvailableAuthoritativeWindow()
