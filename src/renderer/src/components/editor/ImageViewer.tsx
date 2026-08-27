@@ -19,6 +19,7 @@ import {
   type ImageViewerSurfaceSize,
   getZoomedImageLayoutSize
 } from './image-viewer-zoom'
+import { useImageViewerPanSurface } from './use-image-viewer-pan'
 import { translate } from '@/i18n/i18n'
 import { buildImageDataUri } from '../../../../shared/image-data-uri'
 
@@ -50,6 +51,7 @@ export default function ImageViewer({
   const [popupSurfaceSize, setPopupSurfaceSize] = useState<ImageViewerSurfaceSize | null>(null)
   const [imageDimensions, setImageDimensions] = useState<ImageViewerImageDimensions | null>(null)
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<string | null>(null)
+  const imagePan = useImageViewerPanSurface()
 
   const filename = useMemo(() => filePath.split(/[/\\]/).pop() || filePath, [filePath])
   const cleanedContent = useMemo(() => content.replace(/\s/g, ''), [content])
@@ -63,6 +65,7 @@ export default function ImageViewer({
   }
   const isPdf = mimeType === 'application/pdf'
   const isIntrinsicLayout = layout === 'intrinsic'
+  const inlinePan = isIntrinsicLayout ? null : imagePan
   const previewSrc = useMemo(
     () => buildImageDataUri(mimeType, cleanedContent),
     [cleanedContent, mimeType]
@@ -258,12 +261,17 @@ export default function ImageViewer({
         <div
           ref={setInlineSurfaceRef}
           className={cn(
-            'cursor-pointer bg-muted/20',
+            'bg-muted/20',
+            inlinePan?.cursorClassName ?? 'cursor-pointer',
             isIntrinsicLayout
               ? 'flex justify-center overflow-visible p-4'
               : 'flex-1 overflow-auto scrollbar-editor'
           )}
           onClick={openPopup}
+          onClickCapture={inlinePan?.onClickCapture}
+          onPointerDown={inlinePan?.onPointerDown}
+          onPointerEnter={inlinePan?.onPointerEnter}
+          onPointerLeave={inlinePan?.onPointerLeave}
           title={translate('auto.components.editor.ImageViewer.77bfc9b35a', 'Open image in popup')}
         >
           <div
@@ -285,6 +293,7 @@ export default function ImageViewer({
               <img
                 src={previewSrc}
                 alt={filename}
+                draggable={false}
                 className={cn(
                   'object-contain',
                   isIntrinsicLayout
@@ -357,6 +366,7 @@ export default function ImageViewer({
         imageLayoutStyle={popupImageLayoutStyle}
         isOpen={isPopupOpen}
         onOpenChange={handlePopupOpenChange}
+        pan={imagePan}
         previewUrl={previewSrc}
         setSurfaceRef={setPopupSurfaceRef}
         zoomPercent={Math.round(popupZoom * 100)}
