@@ -39,7 +39,11 @@ import {
   type TerminalTitleTracker
 } from '../../shared/terminal-output-side-effects'
 import { getDecorativeAgentTitleSignature } from '../../shared/agent-decorative-title-signature'
-import { createCommandCodeOutputStatusDetector } from '../../shared/command-code-output-status'
+import {
+  AGENT_OUTPUT_DONE_SETTLE_MS,
+  AGENT_OUTPUT_STATUS_PROFILES,
+  createAgentOutputStatusObserver
+} from '../../shared/agent-output-status-profiles'
 import type {
   TerminalSideEffectBatch,
   TerminalSideEffectFact
@@ -1808,6 +1812,9 @@ type RuntimePtyTitleTrackerEntry = {
   // TUI output. Null when no side-effect consumer exists (headless serve) —
   // the scrape produces facts only.
   commandCodeDetector: { observe: (data: string) => boolean } | null
+  // Why: feeds recordAgentPromptLifecycleState for scraped agents that emit no
+  // hooks or title status (IBM Bob); independent of fact consumers.
+  promptLifecycleDetector: { observe: (data: string) => boolean } | null
 }
 
 // Why: the full OSC 9999 payload flows through emitTerminalAgentStatusEvents and
@@ -3432,6 +3439,7 @@ export class OrcaRuntimeService {
   private titleObservationSequence = 0
   private headlessTerminals = new Map<string, RuntimeHeadlessTerminal>()
   private ptyOutputSequenceById = new Map<string, number>()
+  private agentOutputIdleSettleTimersByPtyId = new Map<string, ReturnType<typeof setTimeout>>()
   private agentPromptLifecycleByPtyId = new Map<
     string,
     { status: AgentStatus | null; workingSequence: number; updatedAt: number }
@@ -11865,6 +11873,7 @@ export class OrcaRuntimeService {
       // detector's bounded recent-text window; the detector strips remaining
       // control sequences itself, exactly like the renderer byte path.
       titleTrackerEntry.commandCodeDetector?.observe(agentStatusChunk.cleanData)
+      titleTrackerEntry.promptLifecycleDetector?.observe(agentStatusChunk.cleanData)
     } finally {
       titleTrackerEntry.applyingChunk = false
       try {
@@ -12407,13 +12416,16 @@ export class OrcaRuntimeService {
       lastMobileTitleGateKey: null,
       chunkTouchedSessionTabs: false,
       pendingFacts: [],
-      // Why: command-code facts exist only for the pty:sideEffect channel —
-      // headless serve skips the per-chunk scrape entirely. The detector
-      // self-arms on the Command Code banner; the spawn command (when main
-      // saw one) mirrors the renderer detector's startupCommand fast-arm.
+      // Why: scrape facts exist only for the pty:sideEffect channel — headless
+      // serve skips the per-chunk fact scrape. Detectors self-arm on their
+      // banner; the spawn command (when main saw one) mirrors the renderer
+      // detector's startupCommand fast-arm.
       commandCodeDetector: this.terminalSideEffectConsumerAvailable
         ? this.createTerminalSideEffectCommandCodeDetector(ptyId)
-        : null
+        : null,
+      // Why separate: IBM Bob has no hooks or title status, so prompt-submission
+      // verification depends on this scrape even when no consumer wants facts.
+      promptLifecycleDetector: this.createPromptLifecycleOutputObserver(ptyId)
     }
     this.ptyTitleTrackersByPtyId.set(ptyId, entry)
     return entry
@@ -12538,7 +12550,18 @@ export class OrcaRuntimeService {
 
   /** Cancel the per-PTY title tracker (stale-title timer included) on PTY
    *  teardown so it cannot fire into pruned records. */
+  // Why: a pending idle settle belongs to one process generation; it must not
+  // stamp a replacement process (same PTY id) as idle.
+  private clearAgentOutputIdleSettle(ptyId: string): void {
+    const timer = this.agentOutputIdleSettleTimersByPtyId.get(ptyId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.agentOutputIdleSettleTimersByPtyId.delete(ptyId)
+    }
+  }
+
   private disposePtyTitleTracker(ptyId: string): void {
+    this.clearAgentOutputIdleSettle(ptyId)
     this.ptyTitleTrackersByPtyId.get(ptyId)?.tracker.dispose()
     this.ptyTitleTrackersByPtyId.delete(ptyId)
     this.ptyDelayedForegroundSnapshotTitleObservations.delete(ptyId)
@@ -12610,15 +12633,61 @@ export class OrcaRuntimeService {
   private createTerminalSideEffectCommandCodeDetector(
     ptyId: string
   ): NonNullable<RuntimePtyTitleTrackerEntry['commandCodeDetector']> {
-    return createCommandCodeOutputStatusDetector({
-      startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
-      onWorking: (prompt) => {
-        this.recordTerminalSideEffectFact(ptyId, { kind: 'command-code-working', prompt })
+    // Why: profiles that feed the prompt lifecycle are scraped by the always-on
+    // lifecycle observer (which also emits their facts), so each chunk is scanned
+    // once per profile. Command Code keeps its legacy fact kinds so what hosts
+    // publish for it is unchanged for older clients.
+    return createAgentOutputStatusObserver(
+      {
+        startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
+        onWorking: (_agent, prompt) => {
+          this.recordTerminalSideEffectFact(ptyId, { kind: 'command-code-working', prompt })
+        },
+        onDone: (_agent, prompt) => {
+          this.recordTerminalSideEffectFact(ptyId, { kind: 'command-code-done', prompt })
+        }
       },
-      onDone: (prompt) => {
-        this.recordTerminalSideEffectFact(ptyId, { kind: 'command-code-done', prompt })
-      }
-    })
+      AGENT_OUTPUT_STATUS_PROFILES.filter((profile) => !profile.feedsPromptLifecycle)
+    )
+  }
+
+  private createPromptLifecycleOutputObserver(
+    ptyId: string
+  ): RuntimePtyTitleTrackerEntry['promptLifecycleDetector'] {
+    const profiles = AGENT_OUTPUT_STATUS_PROFILES.filter((profile) => profile.feedsPromptLifecycle)
+    if (profiles.length === 0) {
+      return null
+    }
+    const clearIdleSettle = (): void => this.clearAgentOutputIdleSettle(ptyId)
+    return createAgentOutputStatusObserver(
+      {
+        startupCommand: this.terminalSpawnCommandsByPtyId.get(ptyId) ?? null,
+        onWorking: (agent, prompt) => {
+          clearIdleSettle()
+          this.recordTerminalSideEffectFact(ptyId, { kind: 'agent-output-working', agent, prompt })
+          this.recordAgentPromptLifecycleState(ptyId, 'working')
+        },
+        onDone: (agent, prompt) => {
+          this.recordTerminalSideEffectFact(ptyId, { kind: 'agent-output-done', agent, prompt })
+          // Why: the composer repaints mid-turn; like the renderer's done settle,
+          // only record idle if no working/waiting repaint arrives in the window.
+          clearIdleSettle()
+          this.agentOutputIdleSettleTimersByPtyId.set(
+            ptyId,
+            setTimeout(() => {
+              this.agentOutputIdleSettleTimersByPtyId.delete(ptyId)
+              this.recordAgentPromptLifecycleState(ptyId, 'idle')
+            }, AGENT_OUTPUT_DONE_SETTLE_MS)
+          )
+        },
+        onWaiting: (agent, prompt) => {
+          clearIdleSettle()
+          this.recordTerminalSideEffectFact(ptyId, { kind: 'agent-output-waiting', agent, prompt })
+          this.recordAgentPromptLifecycleState(ptyId, 'permission')
+        }
+      },
+      profiles
+    )
   }
 
   private extractLastOsc7CwdForPty(
@@ -12887,6 +12956,7 @@ export class OrcaRuntimeService {
     this.stopRequestedPtyIds.delete(ptyId)
     this.agentPromptLifecycleByPtyId.delete(ptyId)
     this.agentPromptPermissionSequenceByPtyId.delete(ptyId)
+    this.clearAgentOutputIdleSettle(ptyId)
     this.agentPromptExplicitStatusFloorByPtyId.set(ptyId, Date.now())
     this.legacyWorkerRecoveredPtys.delete(ptyId)
     // Why: a respawn under the same session id needs its own subscriber-driven attach.
