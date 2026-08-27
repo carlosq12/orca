@@ -42,10 +42,8 @@ vi.mock('../tab-group/use-pane-canvas-workspace-state', () => ({
     mocks.workspaceStateInput = input
     return {
       canvasState: {
-        version: 2,
         mode: 'canvas',
-        boundsByTerminalTabId: {},
-        preferences: { snap: true }
+        boundsByTerminalTabId: {}
       },
       updateCanvasState: vi.fn()
     }

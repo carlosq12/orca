@@ -39,10 +39,8 @@ export function usePaneCanvasWorkspaceState({
         })
       : reconcilePaneCanvasWorkspaceState(
           {
-            version: 2,
             mode: 'split',
-            boundsByTerminalTabId: {},
-            preferences: { snap: true }
+            boundsByTerminalTabId: {}
           },
           terminalTabIds,
           undefined,

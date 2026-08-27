@@ -5,8 +5,7 @@ import {
   createPaneCanvasWorkspaceState,
   reconcilePaneCanvasWorkspaceState,
   resolvePaneCanvasDrop,
-  resolvePaneCanvasOverlaps,
-  snapPaneCanvasBounds
+  resolvePaneCanvasOverlaps
 } from './pane-canvas-layout-state'
 import {
   paneCanvasStorageKey,
@@ -129,27 +128,20 @@ describe('pane canvas layout state', () => {
     )
 
     const restored = readPaneCanvasWorkspaceState(storage, 'legacy-overlap', ['first', 'second'])
-    expect(restored.preferences).toEqual({ snap: true })
+    expect(restored).not.toHaveProperty('preferences')
     expect(restored.boundsByTerminalTabId.first).toEqual(shared)
     expect(restored.boundsByTerminalTabId.second).not.toEqual(shared)
   })
 
-  it('round-trips mode, bounds, and preferences per owner', () => {
+  it('round-trips mode and bounds per owner', () => {
     const storage = memoryStorage()
     const state = createPaneCanvasWorkspaceState(['a'])
     state.mode = 'canvas'
-    state.preferences.snap = false
     state.boundsByTerminalTabId.a.x = 88
     writePaneCanvasWorkspaceState(storage, 'ssh:host/worktree', state)
 
     expect(readPaneCanvasWorkspaceState(storage, 'ssh:host/worktree', ['a'])).toEqual(state)
     expect(storage.getItem(paneCanvasStorageKey('another-owner'))).toBeNull()
-  })
-
-  it('does not share mutable default preferences between workspaces', () => {
-    const first = createPaneCanvasWorkspaceState(['a'])
-    first.preferences.snap = false
-    expect(createPaneCanvasWorkspaceState(['b']).preferences.snap).toBe(true)
   })
 
   it('falls back safely for corrupt storage and sanitizes individual bounds', () => {
@@ -167,7 +159,7 @@ describe('pane canvas layout state', () => {
     )
     const partial = readPaneCanvasWorkspaceState(storage, 'partial', ['a'])
     expect(partial.mode).toBe('canvas')
-    expect(partial.preferences).toEqual({ snap: false })
+    expect(partial).not.toHaveProperty('preferences')
     expect(partial.boundsByTerminalTabId.a).toMatchObject({
       x: 8,
       y: 12,
@@ -190,23 +182,6 @@ describe('pane canvas layout state', () => {
     const reconciled = reconcilePaneCanvasWorkspaceState(original, ['a', 'new-terminal'])
     expect(reconciled.boundsByTerminalTabId.a).toEqual(original.boundsByTerminalTabId.a)
     expect(reconciled.boundsByTerminalTabId['new-terminal'].y).toBeGreaterThan(500)
-  })
-
-  it('snaps local aligned edges but does not pull a distant pane upward', () => {
-    const other = { x: 8, y: 8, width: 560, height: 360 }
-    const aligned = snapPaneCanvasBounds(
-      { x: 574, y: 13, width: 560, height: 360 },
-      [other],
-      'move'
-    )
-    expect(aligned).toMatchObject({ x: 576, y: 8 })
-
-    const belowAndAside = snapPaneCanvasBounds(
-      { x: 700, y: 500, width: 560, height: 360 },
-      [other],
-      'move'
-    )
-    expect(belowAndAside.y).toBe(504)
   })
 
   it('allows travel across panes but resolves an overlapping drop down or right', () => {

@@ -30,10 +30,8 @@ describe('TabGroupCanvasLayout titlebar', () => {
     document.body.appendChild(container)
     root = createRoot(container)
     const canvasState: PaneCanvasWorkspaceState = {
-      version: 2,
       mode: 'canvas',
-      boundsByTerminalTabId: {},
-      preferences: { snap: true }
+      boundsByTerminalTabId: {}
     }
     await act(async () => {
       root.render(
@@ -61,8 +59,33 @@ describe('TabGroupCanvasLayout titlebar', () => {
     const splits = container.querySelector('button') as HTMLButtonElement
 
     expect(toolbar.dataset.terminalFocusReleaseSurface).toBe('true')
+    expect(toolbar.classList.contains('pane-canvas-toolbar-window-controls-inset')).toBe(true)
     expect(toolbar.dataset.paneCanvasToolbarControls).toBeUndefined()
     expect(controls.dataset.paneCanvasToolbarControls).toBe('true')
+    expect(controls.classList.contains('ml-auto')).toBe(true)
+    expect(splits.getAttribute('aria-label')).toBe('Splits')
     expect(splits.dataset.paneCanvasToolbarControl).toBe('true')
+  })
+
+  it('omits the window-control inset when another surface owns the right edge', async () => {
+    const canvasState: PaneCanvasWorkspaceState = {
+      mode: 'canvas',
+      boundsByTerminalTabId: {}
+    }
+    await act(async () => {
+      root.render(
+        <TabGroupCanvasLayout
+          terminalItems={[]}
+          canvasState={canvasState}
+          updateCanvasState={vi.fn()}
+          onVisibleTerminalTabIdsChange={vi.fn()}
+          allowTerminalCreation={false}
+          trailingChromeInset="none"
+        />
+      )
+    })
+
+    const toolbar = container.querySelector('[data-pane-canvas-toolbar]') as HTMLElement
+    expect(toolbar.classList.contains('pane-canvas-toolbar-window-controls-inset')).toBe(false)
   })
 })

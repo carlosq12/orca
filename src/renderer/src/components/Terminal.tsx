@@ -83,7 +83,6 @@ import TabGroupCanvasLayout from './tab-group/TabGroupCanvasLayout'
 import type { CanvasTerminalItem } from './tab-group/CanvasTerminalCard'
 import { collectPaneCanvasGroupIds } from './tab-group/pane-canvas-layout-state'
 import { usePaneCanvasWorkspaceState } from './tab-group/use-pane-canvas-workspace-state'
-import PaneCanvasEntryToolbar from './tab-group/PaneCanvasEntryToolbar'
 import AiVaultSessionDropLayer from './tab-group/AiVaultSessionDropLayer'
 import { shouldAutoCreateInitialTerminal } from './terminal/initial-terminal'
 import { useActiveTerminalRepair } from './terminal/use-active-terminal-repair'
@@ -2970,6 +2969,7 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
     getResolvedExecutionHostIdForWorktree(state, worktreeId)
   )
   const isSelectedWorktree = useAppStore((state) => state.activeWorktreeId === worktreeId)
+  const rightSidebarOpen = useAppStore((state) => state.rightSidebarOpen)
   const canvasGroupIds = useMemo(() => collectPaneCanvasGroupIds(layout), [layout])
   const canvasGroups = useAppStore((state) => state.groupsByWorktree[worktreeId])
   const canvasUnifiedTabs = useAppStore((state) => state.unifiedTabsByWorktree[worktreeId])
@@ -3102,22 +3102,19 @@ const WorktreeSplitSurface = React.memo(function WorktreeSplitSurface({
           canvasState={canvasState}
           updateCanvasState={updateCanvasState}
           onVisibleTerminalTabIdsChange={handleVisibleCanvasTerminalTabIdsChange}
+          trailingChromeInset={rightSidebarOpen ? 'none' : 'window-controls-and-sidebar-toggle'}
         />
       ) : (
-        <div className="flex flex-1 min-h-0 min-w-0 flex-col">
-          <PaneCanvasEntryToolbar
-            onOpenCanvas={() => {
-              setVisibleCanvasTerminalTabIds(null)
-              updateCanvasState((current) => ({ ...current, mode: 'canvas' as const }))
-            }}
-          />
-          <TabGroupSplitLayout
-            layout={layout}
-            worktreeId={worktreeId}
-            focusedGroupId={focusedGroupId}
-            isWorktreeActive={isVisible}
-          />
-        </div>
+        <TabGroupSplitLayout
+          layout={layout}
+          worktreeId={worktreeId}
+          focusedGroupId={focusedGroupId}
+          isWorktreeActive={isVisible}
+          onOpenCanvas={() => {
+            setVisibleCanvasTerminalTabIds(null)
+            updateCanvasState((current) => ({ ...current, mode: 'canvas' as const }))
+          }}
+        />
       )}
       <TerminalPaneOverlayLayer
         worktreeId={worktreeId}

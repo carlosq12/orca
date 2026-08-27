@@ -230,8 +230,7 @@ export default function ControlRoomTerminalCanvas({
       )}
       showSplitsButton={false}
       allowTerminalCreation={false}
-      compactToolbarControls
-      alignToolbarActionsEnd
+      trailingChromeInset="window-controls"
       onActivateItem={activateTerminal}
       onTogglePinned={togglePinned}
       toolbarContent={

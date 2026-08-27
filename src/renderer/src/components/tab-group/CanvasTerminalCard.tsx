@@ -8,9 +8,7 @@ import {
   PANE_CANVAS_MIN_HEIGHT,
   PANE_CANVAS_MIN_WIDTH,
   resolvePaneCanvasDrop,
-  snapPaneCanvasBounds,
-  type PaneCanvasBounds,
-  type PaneCanvasWorkspaceState
+  type PaneCanvasBounds
 } from './pane-canvas-layout-state'
 
 export type CanvasTerminalItem = {
@@ -46,7 +44,6 @@ export default function CanvasTerminalCard({
   bounds,
   otherBounds,
   isFocused,
-  canvasState,
   onActivate,
   onCreateTerminal,
   onTogglePinned,
@@ -58,7 +55,6 @@ export default function CanvasTerminalCard({
   bounds: PaneCanvasBounds
   otherBounds: readonly PaneCanvasBounds[]
   isFocused: boolean
-  canvasState: PaneCanvasWorkspaceState
   onActivate: (item: CanvasTerminalItem) => void
   onCreateTerminal?: (groupId: string) => void
   onTogglePinned?: (item: CanvasTerminalItem) => void
@@ -112,7 +108,7 @@ export default function CanvasTerminalCard({
         const deltaY = moveEvent.clientY - startPointer.y
         const resizingX = gesture === 'resize-x' || gesture === 'resize-both'
         const resizingY = gesture === 'resize-y' || gesture === 'resize-both'
-        let next: PaneCanvasBounds = {
+        const next: PaneCanvasBounds = {
           x: gesture === 'move' ? Math.max(0, startBounds.x + deltaX) : startBounds.x,
           y: gesture === 'move' ? Math.max(0, startBounds.y + deltaY) : startBounds.y,
           width: resizingX
@@ -121,9 +117,6 @@ export default function CanvasTerminalCard({
           height: resizingY
             ? Math.max(PANE_CANVAS_MIN_HEIGHT, startBounds.height + deltaY)
             : startBounds.height
-        }
-        if (canvasState.preferences.snap) {
-          next = snapPaneCanvasBounds(next, otherBounds, gesture === 'move' ? 'move' : 'resize')
         }
         liveBoundsRef.current = next
         applyCardBounds(card, next)
@@ -177,7 +170,7 @@ export default function CanvasTerminalCard({
       handle.addEventListener('lostpointercapture', finish)
       gestureCleanupRef.current = cleanup
     },
-    [canvasState.preferences, item, onActivate, onCommitBounds, otherBounds]
+    [item, onActivate, onCommitBounds, otherBounds]
   )
 
   const moveFromHeader = useCallback(
@@ -221,7 +214,7 @@ export default function CanvasTerminalCard({
       event.stopPropagation()
       onActivate(item)
       const current = liveBoundsRef.current
-      let next: PaneCanvasBounds = {
+      const resized: PaneCanvasBounds = {
         ...current,
         width:
           axis === 'width' ? Math.max(PANE_CANVAS_MIN_WIDTH, current.width + delta) : current.width,
@@ -230,10 +223,7 @@ export default function CanvasTerminalCard({
             ? Math.max(PANE_CANVAS_MIN_HEIGHT, current.height + delta)
             : current.height
       }
-      if (canvasState.preferences.snap) {
-        next = snapPaneCanvasBounds(next, otherBounds, 'resize')
-      }
-      next = resolvePaneCanvasDrop(next, otherBounds)
+      const next = resolvePaneCanvasDrop(resized, otherBounds)
       liveBoundsRef.current = next
       const card = cardRef.current
       if (card) {
@@ -241,7 +231,7 @@ export default function CanvasTerminalCard({
       }
       onCommitBounds(next)
     },
-    [canvasState.preferences, item, onActivate, onCommitBounds, otherBounds]
+    [item, onActivate, onCommitBounds, otherBounds]
   )
 
   return (

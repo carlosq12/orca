@@ -12,6 +12,7 @@ import { useAppStore } from '../../store'
 import { closeTerminalTab } from '../terminal/terminal-tab-actions'
 import { activateCanvasTerminal } from './activate-canvas-terminal'
 import CanvasTerminalCard, { type CanvasTerminalItem } from './CanvasTerminalCard'
+import type { PaneCanvasToolbarTrailingInset } from './pane-canvas-toolbar-chrome'
 import { PaneCanvasToolbar } from './PaneCanvasToolbar'
 import { paneCanvasExtent } from './pane-canvas-extent'
 import {
@@ -19,7 +20,6 @@ import {
   PANE_CANVAS_DEFAULT_HEIGHT,
   PANE_CANVAS_DEFAULT_WIDTH,
   resolvePaneCanvasDrop,
-  snapPaneCanvasBounds,
   type PaneCanvasBounds,
   type PaneCanvasWorkspaceState
 } from './pane-canvas-layout-state'
@@ -36,8 +36,7 @@ export default function TabGroupCanvasLayout({
   showSplitsButton = true,
   allowTerminalCreation = true,
   toolbarContent,
-  compactToolbarControls = false,
-  alignToolbarActionsEnd = false,
+  trailingChromeInset = 'window-controls',
   emptyState,
   onActivateItem,
   onTogglePinned,
@@ -56,8 +55,8 @@ export default function TabGroupCanvasLayout({
   showSplitsButton?: boolean
   allowTerminalCreation?: boolean
   toolbarContent?: ReactNode
-  compactToolbarControls?: boolean
-  alignToolbarActionsEnd?: boolean
+  /** Reserve fixed titlebar controls when this surface reaches the window edge. */
+  trailingChromeInset?: PaneCanvasToolbarTrailingInset
   emptyState?: ReactNode
   onActivateItem?: (item: CanvasTerminalItem) => void
   onTogglePinned?: (item: CanvasTerminalItem) => void
@@ -169,9 +168,6 @@ export default function TabGroupCanvasLayout({
           width: PANE_CANVAS_DEFAULT_WIDTH,
           height: PANE_CANVAS_DEFAULT_HEIGHT
         }
-        if (current.preferences.snap) {
-          nextBounds = snapPaneCanvasBounds(nextBounds, others, 'move')
-        }
         nextBounds = resolvePaneCanvasDrop(nextBounds, others)
         return {
           ...current,
@@ -273,9 +269,7 @@ export default function TabGroupCanvasLayout({
       <PaneCanvasToolbar
         title={title}
         showSplitsButton={showSplitsButton}
-        compactControls={compactToolbarControls}
-        alignActionsEnd={alignToolbarActionsEnd}
-        snapEnabled={canvasState.preferences.snap}
+        trailingChromeInset={trailingChromeInset}
         toolbarContent={toolbarContent}
         onShowSplits={() => updateCanvasState((current) => ({ ...current, mode: 'split' }))}
         onArrange={() => {
@@ -289,12 +283,6 @@ export default function TabGroupCanvasLayout({
             )
           }))
         }}
-        onToggleSnap={() =>
-          updateCanvasState((current) => ({
-            ...current,
-            preferences: { ...current.preferences, snap: !current.preferences.snap }
-          }))
-        }
       />
       <div
         ref={viewportRef}
@@ -365,7 +353,6 @@ export default function TabGroupCanvasLayout({
                 bounds={bounds}
                 otherBounds={otherBoundsByTerminalTabId[item.terminalTabId] ?? []}
                 isFocused={item.terminalTabId === focusedTerminalTabId}
-                canvasState={canvasState}
                 onActivate={activateTerminal}
                 onCreateTerminal={allowTerminalCreation && worktreeId ? createTerminal : undefined}
                 onTogglePinned={onTogglePinned}

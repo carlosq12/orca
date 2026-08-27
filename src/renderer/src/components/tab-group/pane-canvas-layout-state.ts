@@ -7,15 +7,9 @@ export type PaneCanvasBounds = {
   height: number
 }
 
-export type PaneCanvasPreferences = {
-  snap: boolean
-}
-
 export type PaneCanvasWorkspaceState = {
-  version: 2
   mode: 'split' | 'canvas'
   boundsByTerminalTabId: Record<string, PaneCanvasBounds>
-  preferences: PaneCanvasPreferences
 }
 
 export type PaneCanvasReconcileOptions = {
@@ -23,18 +17,12 @@ export type PaneCanvasReconcileOptions = {
   maxPreservedBounds?: number
 }
 
-export const PANE_CANVAS_GRID_SIZE = 8
 export const PANE_CANVAS_GAP = 8
 export const PANE_CANVAS_MIN_WIDTH = 320
 export const PANE_CANVAS_MIN_HEIGHT = 220
 export const PANE_CANVAS_DEFAULT_WIDTH = 560
 export const PANE_CANVAS_DEFAULT_HEIGHT = 360
-const LOCAL_EDGE_SNAP_THRESHOLD = 10
 const DEFAULT_MAX_PRESERVED_BOUNDS = 500
-
-const DEFAULT_PREFERENCES: PaneCanvasPreferences = {
-  snap: true
-}
 
 function finiteNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
@@ -107,10 +95,8 @@ export function createPaneCanvasWorkspaceState(
   viewportWidth?: number
 ): PaneCanvasWorkspaceState {
   return {
-    version: 2,
     mode: 'split',
-    boundsByTerminalTabId: arrangePaneCanvasBounds(terminalTabIds, viewportWidth),
-    preferences: { ...DEFAULT_PREFERENCES }
+    boundsByTerminalTabId: arrangePaneCanvasBounds(terminalTabIds, viewportWidth)
   }
 }
 
@@ -173,88 +159,6 @@ export function reconcilePaneCanvasWorkspaceState(
     // return with the same tab id. Keep a bounded dormant tail so that restart
     // restores its previous location without allowing localStorage to grow forever.
     boundsByTerminalTabId: { ...Object.fromEntries(dormantEntries), ...activeBounds }
-  }
-}
-
-function rangesOverlapOrNear(startA: number, endA: number, startB: number, endB: number): boolean {
-  const proximity = PANE_CANVAS_GAP + LOCAL_EDGE_SNAP_THRESHOLD
-  return startA < endB + proximity && endA + proximity > startB
-}
-
-function nearestWithinThreshold(value: number, candidates: readonly number[]): number {
-  let nearest = value
-  let nearestDelta = LOCAL_EDGE_SNAP_THRESHOLD + 1
-  for (const candidate of candidates) {
-    const delta = Math.abs(candidate - value)
-    if (delta <= LOCAL_EDGE_SNAP_THRESHOLD && delta < nearestDelta) {
-      nearest = candidate
-      nearestDelta = delta
-    }
-  }
-  return nearest
-}
-
-function snapToGrid(value: number): number {
-  return Math.round(value / PANE_CANVAS_GRID_SIZE) * PANE_CANVAS_GRID_SIZE
-}
-
-export function snapPaneCanvasBounds(
-  bounds: PaneCanvasBounds,
-  otherBounds: readonly PaneCanvasBounds[],
-  mode: 'move' | 'resize'
-): PaneCanvasBounds {
-  let next = {
-    x: Math.max(0, snapToGrid(bounds.x)),
-    y: Math.max(0, snapToGrid(bounds.y)),
-    width: Math.max(PANE_CANVAS_MIN_WIDTH, snapToGrid(bounds.width)),
-    height: Math.max(PANE_CANVAS_MIN_HEIGHT, snapToGrid(bounds.height))
-  }
-
-  if (mode === 'move') {
-    const xCandidates: number[] = []
-    const yCandidates: number[] = []
-    for (const other of otherBounds) {
-      if (rangesOverlapOrNear(next.y, next.y + next.height, other.y, other.y + other.height)) {
-        xCandidates.push(
-          other.x,
-          other.x + other.width - next.width,
-          other.x - next.width - PANE_CANVAS_GAP,
-          other.x + other.width + PANE_CANVAS_GAP
-        )
-      }
-      if (rangesOverlapOrNear(next.x, next.x + next.width, other.x, other.x + other.width)) {
-        yCandidates.push(
-          other.y,
-          other.y + other.height - next.height,
-          other.y - next.height - PANE_CANVAS_GAP,
-          other.y + other.height + PANE_CANVAS_GAP
-        )
-      }
-    }
-    next = {
-      ...next,
-      x: Math.max(0, nearestWithinThreshold(next.x, xCandidates)),
-      y: Math.max(0, nearestWithinThreshold(next.y, yCandidates))
-    }
-    return next
-  }
-
-  const rightCandidates: number[] = []
-  const bottomCandidates: number[] = []
-  for (const other of otherBounds) {
-    if (rangesOverlapOrNear(next.y, next.y + next.height, other.y, other.y + other.height)) {
-      rightCandidates.push(other.x - PANE_CANVAS_GAP, other.x + other.width)
-    }
-    if (rangesOverlapOrNear(next.x, next.x + next.width, other.x, other.x + other.width)) {
-      bottomCandidates.push(other.y - PANE_CANVAS_GAP, other.y + other.height)
-    }
-  }
-  const right = nearestWithinThreshold(next.x + next.width, rightCandidates)
-  const bottom = nearestWithinThreshold(next.y + next.height, bottomCandidates)
-  return {
-    ...next,
-    width: Math.max(PANE_CANVAS_MIN_WIDTH, right - next.x),
-    height: Math.max(PANE_CANVAS_MIN_HEIGHT, bottom - next.y)
   }
 }
 

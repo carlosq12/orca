@@ -1,38 +1,34 @@
 import type { ReactNode } from 'react'
-import { AlignStartVertical, Columns3, LayoutDashboard, Magnet } from 'lucide-react'
+import { AlignStartVertical, Columns3, LayoutDashboard } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { translate } from '@/i18n/i18n'
+import {
+  paneCanvasToolbarTrailingInsetClassName,
+  type PaneCanvasToolbarTrailingInset
+} from './pane-canvas-toolbar-chrome'
 
-function CanvasToolbarAction({
-  compact,
+export function PaneCanvasToolbarAction({
   label,
   icon,
-  pressed,
   onClick
 }: {
-  compact: boolean
   label: string
   icon: ReactNode
-  pressed?: boolean
   onClick: () => void
 }): React.JSX.Element {
   const button = (
     <Button
       type="button"
-      variant={pressed ? 'secondary' : 'ghost'}
-      size={compact ? 'icon-xs' : 'xs'}
-      aria-label={compact ? label : undefined}
-      aria-pressed={pressed}
+      variant="ghost"
+      size="icon-xs"
+      aria-label={label}
+      data-pane-canvas-toolbar-control="true"
       onClick={onClick}
     >
       {icon}
-      {compact ? null : label}
     </Button>
   )
-  if (!compact) {
-    return button
-  }
   return (
     <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
@@ -44,27 +40,23 @@ function CanvasToolbarAction({
 export function PaneCanvasToolbar({
   title,
   showSplitsButton,
-  compactControls,
-  alignActionsEnd,
-  snapEnabled,
+  trailingChromeInset,
   toolbarContent,
   onShowSplits,
-  onArrange,
-  onToggleSnap
+  onArrange
 }: {
   title?: string
   showSplitsButton: boolean
-  compactControls: boolean
-  alignActionsEnd: boolean
-  snapEnabled: boolean
+  trailingChromeInset: PaneCanvasToolbarTrailingInset
   toolbarContent?: ReactNode
   onShowSplits: () => void
   onArrange: () => void
-  onToggleSnap: () => void
 }): React.JSX.Element {
   return (
     <div
-      className="relative z-50 flex h-8 shrink-0 items-center gap-1 border-b border-border bg-card px-2"
+      className={`relative z-50 flex h-8 shrink-0 items-center gap-1 border-b border-border bg-card px-2${paneCanvasToolbarTrailingInsetClassName(
+        trailingChromeInset
+      )}`}
       data-pane-canvas-toolbar="true"
       data-terminal-focus-release-surface="true"
     >
@@ -72,34 +64,18 @@ export function PaneCanvasToolbar({
       <span className="mr-2 text-xs font-medium text-foreground">
         {title ?? translate('auto.components.tab.group.TabGroupCanvasLayout.canvas', 'Canvas')}
       </span>
-      {showSplitsButton ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          data-pane-canvas-toolbar-control="true"
-          onClick={onShowSplits}
-        >
-          <Columns3 />
-          {translate('auto.components.tab.group.TabGroupCanvasLayout.splits', 'Splits')}
-        </Button>
-      ) : null}
-      <div
-        className={`flex items-center gap-1${alignActionsEnd ? ' ml-auto' : ''}`}
-        data-pane-canvas-toolbar-controls="true"
-      >
-        <CanvasToolbarAction
-          compact={compactControls}
+      <div className="ml-auto flex items-center gap-1" data-pane-canvas-toolbar-controls="true">
+        {showSplitsButton ? (
+          <PaneCanvasToolbarAction
+            label={translate('auto.components.tab.group.TabGroupCanvasLayout.splits', 'Splits')}
+            icon={<Columns3 />}
+            onClick={onShowSplits}
+          />
+        ) : null}
+        <PaneCanvasToolbarAction
           label={translate('auto.components.tab.group.TabGroupCanvasLayout.arrange', 'Arrange')}
           icon={<AlignStartVertical />}
           onClick={onArrange}
-        />
-        <CanvasToolbarAction
-          compact={compactControls}
-          label={translate('auto.components.tab.group.TabGroupCanvasLayout.snap', 'Snap')}
-          icon={<Magnet />}
-          pressed={snapEnabled}
-          onClick={onToggleSnap}
         />
         {toolbarContent}
       </div>

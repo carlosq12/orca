@@ -1,7 +1,6 @@
 import {
   createPaneCanvasWorkspaceState,
   reconcilePaneCanvasWorkspaceState,
-  type PaneCanvasPreferences,
   type PaneCanvasReconcileOptions,
   type PaneCanvasWorkspaceState
 } from './pane-canvas-layout-state'
@@ -25,18 +24,12 @@ export function readPaneCanvasWorkspaceState(
       return fallback
     }
     const parsed = JSON.parse(raw) as Partial<PaneCanvasWorkspaceState>
-    const parsedPreferences: Partial<PaneCanvasPreferences> =
-      parsed.preferences && typeof parsed.preferences === 'object' ? parsed.preferences : {}
     const state: PaneCanvasWorkspaceState = {
-      version: 2,
       mode: parsed.mode === 'canvas' ? 'canvas' : 'split',
       boundsByTerminalTabId:
         parsed.boundsByTerminalTabId && typeof parsed.boundsByTerminalTabId === 'object'
           ? parsed.boundsByTerminalTabId
-          : {},
-      preferences: {
-        snap: typeof parsedPreferences.snap === 'boolean' ? parsedPreferences.snap : true
-      }
+          : {}
     }
     return reconcilePaneCanvasWorkspaceState(state, terminalTabIds, undefined, options)
   } catch {

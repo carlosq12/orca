@@ -3,7 +3,6 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PaneCanvasWorkspaceState } from './pane-canvas-layout-state'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -30,13 +29,6 @@ function pointerEvent(
     button: { value: init.button ?? 0 }
   })
   return event
-}
-
-const canvasState: PaneCanvasWorkspaceState = {
-  version: 2,
-  mode: 'canvas',
-  boundsByTerminalTabId: {},
-  preferences: { snap: false }
 }
 
 const terminalItem: CanvasTerminalItem = {
@@ -67,7 +59,6 @@ describe('CanvasTerminalCard gestures', () => {
           bounds={{ x: 8, y: 8, width: 320, height: 220 }}
           otherBounds={[{ x: 200, y: 8, width: 320, height: 220 }]}
           isFocused={true}
-          canvasState={canvasState}
           onActivate={activateMock}
           onCreateTerminal={vi.fn()}
           onClose={vi.fn()}
