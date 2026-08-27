@@ -29019,6 +29019,10 @@ export class OrcaRuntimeService {
                 createTeamEnv: (shimDir, shimBin) =>
                   this.claudeAgentTeams.createLaunchEnv({
                     leaderHandle: preAllocatedHandle,
+                    // Why: only an adopted pane identity is final here — a random one can be
+                    // replaced by the canonical surface after spawn, and a wrong key would
+                    // remint the leader onto the wrong pane.
+                    leaderPaneKey: canAdoptPaneIdentity ? paneKey : undefined,
                     baseEnv: {
                       ...process.env,
                       ...baseEnv
@@ -31104,7 +31108,8 @@ export class OrcaRuntimeService {
       sendTerminal: (handle, action) => this.sendTerminal(handle, action),
       focusTerminal: (handle) => this.focusTerminal(handle),
       closeTerminal: (handle) => this.closeTerminal(handle),
-      showTerminal: (handle) => this.showTerminal(handle)
+      showTerminal: (handle) => this.showTerminal(handle),
+      resolveTerminalHandleForPaneKey: (paneKey) => this.getTerminalHandleForPaneKey(paneKey)
     })
   }
 
@@ -31118,12 +31123,14 @@ export class OrcaRuntimeService {
     }
     return await this.prepareClaudeAgentTeamsLeaderForHandle({
       handle,
+      paneKey: args.paneKey,
       baseEnv: args.baseEnv
     })
   }
 
   async prepareClaudeAgentTeamsLeaderForHandle(args: {
     handle: string
+    paneKey?: string
     baseEnv?: Record<string, string>
   }): Promise<{ env: Record<string, string> }> {
     const baseEnv = {
@@ -31134,6 +31141,7 @@ export class OrcaRuntimeService {
     const shimBin = resolveClaudeAgentTeamsShimBin(baseEnv)
     return this.claudeAgentTeams.createLaunchEnv({
       leaderHandle: args.handle,
+      leaderPaneKey: args.paneKey,
       baseEnv,
       shimDir,
       shimBin
