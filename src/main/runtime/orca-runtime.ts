@@ -233,6 +233,12 @@ import {
 } from '../skills/skill-ssh-relay-service'
 import { ORCHESTRATION_MESSAGE_WAIT_DEFAULT_TIMEOUT_MS } from '../../shared/orchestration-message-wait-timeout'
 import { shouldForwardHeadlessTerminalQueryReply } from './headless-terminal-query-reply-policy'
+import {
+  AgentPromptPendingInputError,
+  COMPOSER_CURSOR_CONTEXT_ROWS,
+  detectPendingComposerInput,
+  type TerminalCursorContext
+} from '../../shared/agent-composer-pending-input'
 import type { TerminalRevealIdentity } from '../../shared/terminal-reveal-identity'
 import type {
   OrchestrationCompatibilityEvidence,
@@ -1895,6 +1901,7 @@ type RuntimeVisibleTerminalState = {
   isAlternateScreen: boolean
   sequence: number
   generation: number
+  cursorContext?: TerminalCursorContext | null
 }
 
 type ProviderBufferAcquisition = {
@@ -14202,7 +14209,7 @@ export class OrcaRuntimeService {
         return liveState
       }
     }
-    const lines = await this.parseVisibleSnapshotLines(snapshot)
+    const { lines, cursorContext } = await this.parseVisibleSnapshot(snapshot)
     if (
       this.getPtyLifecycleGeneration(ptyId) !== generation ||
       this.getPtyOutputSequence(ptyId) > snapshot.seq
@@ -14213,7 +14220,8 @@ export class OrcaRuntimeService {
       lines,
       isAlternateScreen: snapshot.alternateScreen ?? false,
       sequence: snapshot.seq,
-      generation
+      generation,
+      cursorContext
     }
     this.providerVisibleStateByPtyId.set(ptyId, visibleState)
     return visibleState
@@ -14238,7 +14246,8 @@ export class OrcaRuntimeService {
       lines: visibleNonBlankTerminalLines(state.emulator.getVisibleLines()),
       isAlternateScreen: state.emulator.isAlternateScreen,
       sequence: state.outputSequence,
-      generation
+      generation,
+      cursorContext: state.emulator.getCursorLineContext(COMPOSER_CURSOR_CONTEXT_ROWS)
     }
   }
 
@@ -14247,8 +14256,16 @@ export class OrcaRuntimeService {
     cols: number
     rows: number
   }): Promise<string[]> {
+    return (await this.parseVisibleSnapshot(snapshot)).lines
+  }
+
+  private async parseVisibleSnapshot(snapshot: {
+    data: string
+    cols: number
+    rows: number
+  }): Promise<{ lines: string[]; cursorContext: TerminalCursorContext | null }> {
     if (snapshot.data.length === 0) {
-      return []
+      return { lines: [], cursorContext: null }
     }
     const emulator = new HeadlessEmulator({
       cols: snapshot.cols,
@@ -14257,7 +14274,10 @@ export class OrcaRuntimeService {
     })
     try {
       await emulator.write(`\x1b[2J\x1b[3J\x1b[H${snapshot.data}`)
-      return visibleNonBlankTerminalLines(emulator.getVisibleLines())
+      return {
+        lines: visibleNonBlankTerminalLines(emulator.getVisibleLines()),
+        cursorContext: emulator.getCursorLineContext(COMPOSER_CURSOR_CONTEXT_ROWS)
+      }
     } finally {
       emulator.dispose()
     }
@@ -19402,6 +19422,8 @@ export class OrcaRuntimeService {
       beforeWrite?: (ptyId: string) => void | Promise<void>
       suffixFailureError?: string
       signal?: AbortSignal
+      /** Append to unsent composer text instead of refusing with AgentPromptPendingInputError. */
+      allowPendingInput?: boolean
     } = {}
   ): Promise<RuntimeTerminalSend> {
     const payload = buildAgentPromptPasteBytes(prompt)
@@ -19449,6 +19471,53 @@ export class OrcaRuntimeService {
     })
     const bytesWritten = Buffer.byteLength(payload, 'utf8') + submits
     return { handle, accepted: true, bytesWritten }
+  }
+
+  // Why: the paste lands wherever the composer cursor is, and Enter submits the whole
+  // row — a user's half-typed draft would ship glued to the prompt (#16289). Only a
+  // rendered draft refuses; an unreadable screen is unknown and never blocks a send.
+  private async assertNoPendingComposerInput(
+    ptyId: string,
+    options: { allowPendingInput?: boolean; signal?: AbortSignal }
+  ): Promise<void> {
+    if (options.allowPendingInput === true) {
+      return
+    }
+    const pty = this.ptysById.get(ptyId)
+    // Why: the launch agent is stale once the user swaps agents in the pane.
+    const agent = pty?.foregroundAgent ?? pty?.launchAgent
+    if (!isTerminalSendSettlementAgent(agent)) {
+      return
+    }
+    const cursorContext = await this.readComposerCursorContext(ptyId, options.signal)
+    const pendingInput = detectPendingComposerInput(agent, cursorContext, {
+      trustStyle: !isNativeWindowsConptyPty(ptyId)
+    })
+    if (pendingInput !== null) {
+      throw new AgentPromptPendingInputError(pendingInput)
+    }
+  }
+
+  // Why: a provider frame is discarded when output advanced past it — which is exactly
+  // what a user's keystroke echo does — so retry briefly before giving up on evidence.
+  private async readComposerCursorContext(
+    ptyId: string,
+    signal?: AbortSignal
+  ): Promise<TerminalCursorContext | null> {
+    const attempts = this.providerSnapshotPreferredPtys.has(ptyId)
+      ? COMPOSER_CURSOR_CONTEXT_READ_ATTEMPTS
+      : 1
+    for (let attempt = 0; ; attempt += 1) {
+      assertAgentPromptRequestActive(signal)
+      const visibleState = await this.readVisibleTerminalState(ptyId)
+      if (visibleState) {
+        return visibleState.cursorContext ?? null
+      }
+      if (attempt >= attempts - 1) {
+        return null
+      }
+      await waitForAgentPromptDelay(COMPOSER_CURSOR_CONTEXT_RETRY_MS, signal)
+    }
   }
 
   async getTerminalAgentStatus(handle: string): Promise<RuntimeTerminalAgentStatus> {
@@ -20160,12 +20229,21 @@ export class OrcaRuntimeService {
       beforeWrite?: (ptyId: string) => void | Promise<void>
       suffixFailureError?: string
       signal?: AbortSignal
+      allowPendingInput?: boolean
     } = {}
   ): Promise<number> {
     assertAgentPromptRequestActive(options.signal)
     this.assertAgentPromptGeneration(ptyId, generation)
     const permissionBaseline = this.getAgentPromptActivity(handle, ptyId)
     this.assertAgentPromptPermissionSafe(permissionBaseline, permissionBaseline)
+    // Why: after the permission check — a dialog's selected option row also starts with `❯`.
+    await this.assertNoPendingComposerInput(ptyId, options)
+    assertAgentPromptRequestActive(options.signal)
+    this.assertAgentPromptGeneration(ptyId, generation)
+    this.assertAgentPromptPermissionSafe(
+      permissionBaseline,
+      this.getAgentPromptActivity(handle, ptyId)
+    )
     // Why: the floor for every wait below. Enter must never overtake bytes the execution
     // host is still feeding the child, and that cost is proportional to the payload.
     const writeHostPlatform = this.getPtyWriteHostPlatform(ptyId)
@@ -39689,6 +39767,8 @@ const MAX_TERMINAL_PREVIEW_CHARS = 32 * 1024
 export const AUTHORITATIVE_TERMINAL_SNAPSHOT_TIMEOUT_MS = 8_000
 const VISIBLE_TERMINAL_SNAPSHOT_TIMEOUT_MS = 750
 const VISIBLE_TERMINAL_SNAPSHOT_RETRY_MS = 1_000
+const COMPOSER_CURSOR_CONTEXT_READ_ATTEMPTS = 3
+const COMPOSER_CURSOR_CONTEXT_RETRY_MS = 50
 const TUI_IDLE_VISIBLE_PROBE_SETTLE_MARGIN_MS = 10
 const MAX_PREVIEW_LINES = 6
 const MAX_PREVIEW_CHARS = 300
