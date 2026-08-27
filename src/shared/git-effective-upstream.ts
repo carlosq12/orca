@@ -1,3 +1,4 @@
+import { readGitCurrentBranchName } from './git-current-branch-name'
 import { isNoUpstreamError } from './git-remote-error'
 import type { GitUpstreamStatus } from './git-status-types'
 import {
@@ -55,16 +56,6 @@ async function splitRemoteBranchNameByKnownRemote(
     }
     const branchName = refName.slice(bestRemoteName.length + 1)
     return branchName ? { remoteName: bestRemoteName, branchName } : null
-  } catch {
-    return null
-  }
-}
-
-async function getCurrentBranchName(runGit: GitCommandRunner): Promise<string | null> {
-  try {
-    const { stdout } = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
-    const branchName = stdout.trim()
-    return branchName || null
   } catch {
     return null
   }
@@ -185,14 +176,14 @@ async function resolveEffectiveGitUpstreamForBranch(
 export async function resolveEffectiveGitUpstream(
   runGit: GitCommandRunner
 ): Promise<EffectiveGitUpstream | null> {
-  return resolveEffectiveGitUpstreamForBranch(runGit, await getCurrentBranchName(runGit))
+  return resolveEffectiveGitUpstreamForBranch(runGit, await readGitCurrentBranchName(runGit))
 }
 
 export async function getEffectiveGitUpstreamStatus(
   runGit: GitCommandRunner,
   getBehindCommitsArePatchEquivalent?: (upstreamName: string) => Promise<boolean>
 ): Promise<GitUpstreamStatus> {
-  const currentBranchName = await getCurrentBranchName(runGit)
+  const currentBranchName = await readGitCurrentBranchName(runGit)
   const upstream = await resolveEffectiveGitUpstreamForBranch(runGit, currentBranchName)
   if (!upstream) {
     const hasConfiguredPushTarget = currentBranchName
